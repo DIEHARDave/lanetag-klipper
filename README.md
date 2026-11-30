@@ -23,6 +23,10 @@ as one plugin:
   AD5X**.
 * **FLSUN T1 / T1 Pro** (formerly FLSUN_NFC), through
   [FLSUN_Updater](https://github.com/DIEHARDave/FLSUN_Updater).
+* **[OpenCreator](https://opencreatorcfw.github.io/)** on the **Flashforge
+  Creator 5 / 5 Pro**, as an `oc-plugin` plugin (AFC tool lanes). See
+  [OpenCreator](#opencreator-creator-5--5-pro). New; not yet run on
+  OpenCreator.
 * **Any other Klipper printer with Moonraker** (Sovol, Voron, RatRig, ...):
   one toolhead, or the lanes of the
   [AFC-Klipper-Add-On](https://github.com/AFCProject/AFC-Klipper-Add-On).
@@ -211,6 +215,38 @@ is on, FLSUN_Updater's next run swaps it for lanetag-nfc by itself. The
 Klipper section stays `[flsun_nfc]`, and your `flsun_nfc_user.cfg` keeps
 working. By hand, as the pi user: clone this repository to `~/lanetag-nfc`
 and run `~/lanetag-nfc/flsun/install.sh`.
+
+### OpenCreator (Creator 5 / 5 Pro)
+
+[OpenCreator](https://opencreatorcfw.github.io/) installs it as a plugin
+([`opencreator-plugin.json`](opencreator-plugin.json)). Over SSH on the
+printer:
+
+```sh
+oc-plugin install https://github.com/DIEHARDave/lanetag-nfc.git
+```
+
+`oc-plugin` links the Klipper module and `ff_nfc.cfg`, restarts Klipper, and
+adds the plugin to Fluidd/Mainsail's Software Updates as
+**oc-plugin-lanetag-nfc** (`oc-plugin update lanetag-nfc` works too). It runs
+the generic Klipper platform, so everything under
+[Other Klipper printers](#other-klipper-printers) applies: a scan asks which
+tool (or goes to the tool you insert filament into), and the tool's AFC lane
+gets the Spoolman spool with `SET_SPOOL_ID`, or a plain tag's material and
+color. Then plug a reader into the printer's USB port and run `NFC_STATUS`.
+
+* Klipper runs as root on the printer, so no udev rule or group is needed.
+* Your own settings go in a `[ff_nfc]` section in `printer.cfg`. OpenCreator
+  includes plugin configs after `printer.cfg`, but the plugin's own
+  `[ff_nfc]` sets no options, so yours still apply.
+* With Klipper on a Raspberry Pi (tunneled printer), plug the reader into
+  the Pi and run `oc-plugin install` there, or use
+  [`klipper/install.sh`](#other-klipper-printers).
+* Camera QR labels use `http://127.0.0.1/webcam/?action=snapshot`; set
+  `qr_snapshot_url` if your camera is elsewhere.
+
+`oc-plugin remove lanetag-nfc` removes it again (`oc-plugin disable
+lanetag-nfc` keeps it installed).
 
 ### Other Klipper printers
 
