@@ -1,15 +1,15 @@
 """The Klipper object `lane_tags ff_nfc` (lane-status-spec, SPEC.md section
-2.4): what FF_NFC's reader sees, for a UI that shows tag readers beside the
-lanes. FF_NFC is a tag reader, not the producer of the lanes, so it
+2.4): what LaneTag for Klipper's reader sees, for a UI that shows tag readers beside the
+lanes. LaneTag for Klipper is a tag reader, not the producer of the lanes, so it
 publishes the spec's `tags` object in an object of its own.
 
-    {"spec_version": "0.1", "version": "<FF_NFC>",
+    {"spec_version": "0.1", "version": "<LaneTag for Klipper>",
      "tags": {"readers": {"ff_nfc": {"type", "alive", "lanes", "port"}},
               "lanes": {},
               "pending": {"uid", "spool"} or None},
      "assign": "NFC_ASSIGN", "cancel": "NFC_CANCEL"}
 
-FF_NFC has one shared reader that tags are held up to, so it serves no
+LaneTag for Klipper has one shared reader that tags are held up to, so it serves no
 lane (`lanes` []) and `tags.lanes` stays empty: the tag of a spool that
 went to a lane is that lane's record's business (section 6). `pending` is
 a scan still waiting for a lane: the tag's UID (None for a QR label) and

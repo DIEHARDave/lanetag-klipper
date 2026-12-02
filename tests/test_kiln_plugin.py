@@ -307,7 +307,7 @@ class PluginTest(unittest.TestCase):
         self.assertEqual(objects["webhooks"].calls, [])
 
     def test_lane_data_left_to_kiln_lanes(self):
-        # lane_data: auto (True): kiln_lanes mirrors the slot FF_NFC just set.
+        # lane_data: auto (True): kiln_lanes mirrors the slot LaneTag for Klipper just set.
         plugin, gcode, _ = make_plugin({"lane_data": True})
         written = []
         plugin.lane_data.write_later = lambda slot, info: written.append((slot, info))
@@ -365,7 +365,7 @@ class PluginTest(unittest.TestCase):
             "IFS_SET_MATERIAL SLOT=3 TYPE=PLA COLOR=112233 TEMP=215 SPOOL_ID=5"
             ' VENDOR="Sunlu" NAME="PLA+ 2.0 Red"'), cmd)
         self.assertTrue(cmd.endswith(' FILAMENT_ID="OFDSrzZ8" BED_TEMP=60'), cmd)
-        # kiln_lanes writes lane_data; FF_NFC doesn't.
+        # kiln_lanes writes lane_data; LaneTag for Klipper doesn't.
         self.assertEqual(written, [])
 
     def test_api_1_12_strips_what_kiln_refuses(self):

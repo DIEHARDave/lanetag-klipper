@@ -1,4 +1,4 @@
-"""FF_NFC: NFC/RFID filament tags for Flashforge printers on Zmod (AD5X,
+"""LaneTag for Klipper: NFC/RFID filament tags for Flashforge printers on Zmod (AD5X,
 Creator 5 Pro) and Kiln OS (AD5X).
 
 Everything in this package uses only the Python standard library and stays

@@ -1,4 +1,4 @@
-# Klipper extras entry point for lanetag-nfc ([ff_nfc]) on any Klipper
+# Klipper extras entry point for LaneTag for Klipper ([ff_nfc]) on any Klipper
 # printer with Moonraker (Sovol, Voron, ...): the "klipper" platform.
 #
 # klipper/install.sh links this file into Klipper's klippy/extras

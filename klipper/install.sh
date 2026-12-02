@@ -1,5 +1,5 @@
 #!/bin/bash
-# lanetag-nfc installer for any Klipper printer with Moonraker (Sovol,
+# LaneTag for Klipper (lanetag-nfc) installer for any Klipper printer with Moonraker (Sovol,
 # Voron, RatRig, ...). Zmod and Kiln OS have their own install paths; see
 # README.md.
 #
@@ -81,7 +81,7 @@ sudo systemctl restart moonraker
 state=$(curl -s -m 5 "http://127.0.0.1:7125/printer/objects/query?print_stats=state" 2> /dev/null \
     | sed -n 's/.*"state": *"\([a-z]*\)".*/\1/p')
 case "$state" in
-    printing|paused) echo "A print is $state; lanetag-nfc starts at Klipper's next restart." ;;
+    printing|paused) echo "A print is $state; LaneTag for Klipper starts at Klipper's next restart." ;;
     *) sudo systemctl restart klipper ;;
 esac
 

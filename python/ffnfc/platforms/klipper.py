@@ -223,7 +223,7 @@ class KlipperPlatform(object):
 
     def lane_data_producer(self):
         """AFC writes lane_data for its lanes; with one toolhead nothing
-        does, and FF_NFC writes slot 1."""
+        does, and LaneTag for Klipper writes slot 1."""
         return "AFC" if self.afc() is not None else None
 
     def status_lines(self):

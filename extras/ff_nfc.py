@@ -1,4 +1,4 @@
-# Klipper extras entry point for FF_NFC on Kiln OS ([ff_nfc]).
+# Klipper extras entry point for LaneTag for Klipper on Kiln OS ([ff_nfc]).
 #
 # Kiln OS loads a plugin's extras/*.py while the plugin is enabled, and
 # puts its python/ directory (the ffnfc package) on sys.path. Zmod loads

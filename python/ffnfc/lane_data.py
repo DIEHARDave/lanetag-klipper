@@ -1,7 +1,7 @@
 """Moonraker lane_data: what OrcaSlicer (and HelixScreen) read per slot.
 
 Zmod (LaneData): zmod_afclite mirrors each slot's color and material into
-lane_data, but not which spool is in it. After a tag assignment FF_NFC
+lane_data, but not which spool is in it. After a tag assignment LaneTag for Klipper
 adds the spool's details to the slot's entry - Spoolman spool ID, vendor,
 temperatures - keeping every other key, so afclite's and other writers'
 fields survive.

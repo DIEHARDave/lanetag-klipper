@@ -218,7 +218,7 @@ class ZmodPlatform(object):
         """Who writes lane_data here: AFC (full AFC); zmod_afcplus while
         HelixScreen runs (helix = 1); else Zmod's own slot mirror
         (zmod_color, [zmod_color] orca_lanes). With HelixScreen and no
-        zmod_afcplus nothing does, and FF_NFC fills the gap."""
+        zmod_afcplus nothing does, and LaneTag for Klipper fills the gap."""
         # Zmod's AFC panel (zmod_afc) registers an AFC object of its own; it
         # is the real AFC only with full AFC ([AFC] in the config).
         zmod_afc = self.printer.lookup_object("zmod_afc", None)

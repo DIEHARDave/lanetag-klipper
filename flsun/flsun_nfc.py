@@ -1,4 +1,4 @@
-# Klipper extras entry point for lanetag-nfc on the FLSUN T1 / T1 Pro
+# Klipper extras entry point for LaneTag for Klipper on the FLSUN T1 / T1 Pro
 # ([flsun_nfc], the "flsun" platform). Formerly FLSUN_NFC; the section name
 # stays, so existing settings keep working.
 #

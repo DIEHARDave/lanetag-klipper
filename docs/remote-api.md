@@ -1,8 +1,8 @@
 # Network reader API
 
 Readers on the network, such as
-[LaneTag](https://github.com/DIEHARDave/LaneTag), send tag
-reads to FF_NFC **through Moonraker**. FF_NFC registers Klipper webhooks
+[LaneTag Station Wi-Fi](https://github.com/DIEHARDave/LaneTag), send tag
+reads to LaneTag for Klipper **through Moonraker**. LaneTag for Klipper registers Klipper webhooks
 endpoints, and Moonraker publishes every Klipper endpoint on its own HTTP
 API and websocket, so there is no extra port or server on the printer:
 
@@ -103,7 +103,7 @@ scan's outcome:
 }}
 ```
 
-A 404 from Moonraker means FF_NFC is not installed, is older than this
+A 404 from Moonraker means LaneTag for Klipper is not installed, is older than this
 API, or Klipper is not running. Before it was renamed, FF_NFC was
 zmod_nfc on Zmod and KILN_NFC on Kiln OS; the same API is at
 `/printer/zmod_nfc/...` (object `zmod_nfc`) and `/printer/kiln_nfc/...`

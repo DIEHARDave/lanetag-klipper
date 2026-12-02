@@ -1,5 +1,5 @@
 #!/bin/bash
-# Removes lanetag-nfc from the FLSun T1. Spoolman spools and their linked
+# Removes LaneTag for Klipper from the FLSun T1. Spoolman spools and their linked
 # tags are kept, and so is flsun_nfc_user.cfg. Run as the pi user.
 
 set -e
@@ -34,7 +34,7 @@ sudo systemctl restart moonraker
 state=$(curl -s -m 5 "http://127.0.0.1:7125/printer/objects/query?print_stats=state" \
     | sed -n 's/.*"state": *"\([a-z]*\)".*/\1/p')
 case "$state" in
-    printing|paused) echo "A print is $state; Klipper drops lanetag-nfc at its next restart." ;;
+    printing|paused) echo "A print is $state; Klipper drops LaneTag for Klipper at its next restart." ;;
     *) sudo systemctl restart klipper ;;
 esac
 msg "Done. Delete flsun_nfc_user.cfg if you made one, then ~/lanetag-nfc."

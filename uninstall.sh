@@ -1,5 +1,5 @@
 #!/bin/sh
-# FF_NFC uninstall, as root.
+# LaneTag for Klipper uninstall, as root.
 #
 # Zmod: DISABLE_PLUGIN name=ff_nfc runs this; it removes the extras links.
 #

@@ -1,4 +1,4 @@
-"""What differs between the firmwares FF_NFC runs on: how slots are read and
+"""What differs between the firmwares LaneTag for Klipper runs on: how slots are read and
 set, lane_data, camera defaults and status checks. Each entry file names
 its platform (ff_nfc.py: zmod, extras/ff_nfc.py: kiln, klipper/ff_nfc.py: any
 other Klipper printer, flsun/flsun_nfc.py: the FLSUN T1)."""

@@ -1,6 +1,6 @@
 #!/bin/sh
 #####################################################################
-# FF_NFC root hook: USB and speaker access for FF_NFC on Kiln OS (AD5X)
+# LaneTag for Klipper root hook: USB and speaker access for LaneTag for Klipper on Kiln OS (AD5X)
 #
 # Klipper runs as user klipper, and Kiln's /dev/bus/usb nodes are
 # root-only (mdev.conf is on the read-only system). Kiln's stock 5.10

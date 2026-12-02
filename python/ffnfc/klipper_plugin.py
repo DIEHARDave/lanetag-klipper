@@ -1,4 +1,4 @@
-"""Klipper side of FF_NFC: the [ff_nfc] config section.
+"""Klipper side of LaneTag for Klipper: the [ff_nfc] config section.
 
 A worker thread owns the reader: it polls for tags, decodes them and looks
 them up in Spoolman, then hands each scan to the reactor. The reactor
@@ -13,7 +13,7 @@ NFC_QR_SCAN reads a QR label (Spoolman, OpenSpool JSON, text) through the
 printer camera instead. The camera module does that in a child process;
 its text then takes the same path as a tag's.
 
-Network readers (LaneTag) send their raw tag reads to webhooks
+Network readers (LaneTag Station Wi-Fi) send their raw tag reads to webhooks
 endpoints that Moonraker publishes (ff_nfc/scan, ...; remote.py); those
 take the same path too.
 
@@ -675,7 +675,7 @@ class FfNfc(object):
                 # color and material), which writes the record.
                 if producer != self._yielded_to:
                     self._yielded_to = producer
-                    LOGGER.info("ff_nfc: %s writes lane_data; FF_NFC leaves it alone"
+                    LOGGER.info("ff_nfc: %s writes lane_data; LaneTag for Klipper leaves it alone"
                                 " (lane_data: always writes it anyway)", producer)
                 return
         self.lane_data.write_later(slot_number, info)
@@ -773,11 +773,11 @@ class FfNfc(object):
         if self.lane_data_mode == "off":
             lines.append("lane_data: off")
         elif self.lane_data_mode == "always":
-            lines.append("lane_data: always written by FF_NFC")
+            lines.append("lane_data: always written by LaneTag for Klipper")
         else:
             producer = self.lane_data_producer()
-            lines.append("lane_data: %s" % ("written by %s; FF_NFC hands the spool to it" % producer
-                                             if producer else "written by FF_NFC (no producer here)"))
+            lines.append("lane_data: %s" % ("written by %s; LaneTag for Klipper hands the spool to it" % producer
+                                             if producer else "written by LaneTag for Klipper (no producer here)"))
         if self.last is not None:
             age = time.time() - self.last.time
             lines.append("Last scan (%s), %ds ago: %s" % (self.last.source(), age, self.last.title()))

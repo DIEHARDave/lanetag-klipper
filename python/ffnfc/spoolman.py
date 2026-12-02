@@ -79,7 +79,7 @@ TAG_KIND_FORMATS = {"type2": "ntag", "mifare_classic": "mifare_classic",
 
 
 def tag_format(kind, filament):
-    """Spoolman's tag "format": the decoder that read it (as LaneTag sends
+    """Spoolman's tag "format": the decoder that read it (as LaneTag Station Wi-Fi sends
     it), else the chip family."""
     if filament is not None and filament.fmt and filament.fmt != "Text":
         return filament.fmt.lower()

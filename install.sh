@@ -1,5 +1,5 @@
 #!/bin/sh
-# FF_NFC install, as root.
+# LaneTag for Klipper install, as root.
 #
 # Zmod: ENABLE_PLUGIN name=ff_nfc runs this (and update.sh after updates).
 # It links ff_nfc.py into Klipper's extras directories.
@@ -49,7 +49,7 @@ zmod_install() {
         linked=$((linked + 1))
         echo "ff_nfc linked in $EXTRAS_DIR"
 
-        # zmod_nfc, which FF_NFC replaces: a link left after its clone was
+        # zmod_nfc, which LaneTag for Klipper replaces: a link left after its clone was
         # deleted goes; a working one means both would open the reader.
         OLD="$EXTRAS_DIR/zmod_nfc.py"
         if [ -L "$OLD" ] && [ ! -e "$OLD" ]; then
@@ -69,7 +69,7 @@ zmod_install() {
 }
 
 kiln_install() {
-    echo "install.sh: on Kiln OS, enable FF_NFC with ENABLE_PLUGIN NAME=ff_nfc ROOT=1" >&2
+    echo "install.sh: on Kiln OS, enable LaneTag for Klipper with ENABLE_PLUGIN NAME=ff_nfc ROOT=1" >&2
     echo "  (Kiln runs root/install.sh then; see README)" >&2
     exit 1
 }

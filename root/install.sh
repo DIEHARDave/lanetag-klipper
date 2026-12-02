@@ -1,5 +1,5 @@
 #!/bin/sh
-# FF_NFC on Kiln OS: root's part, plugin API 1.6. Kiln runs it as root
+# LaneTag for Klipper on Kiln OS: root's part, plugin API 1.6. Kiln runs it as root
 # from /data/ad5x/plugins-root/ff_nfc (root's copy of root/) at
 #   ENABLE_PLUGIN NAME=ff_nfc ROOT=1
 # and, as update.sh, after each update that changes root/. (Zmod uses the
@@ -35,4 +35,4 @@ cp S50ff_nfc $ROOTDIR/init.d/S50ff_nfc.new
 chmod 755 $ROOTDIR/init.d/S50ff_nfc.new
 mv $ROOTDIR/init.d/S50ff_nfc.new $ROOTDIR/init.d/S50ff_nfc
 $ROOTDIR/init.d/S50ff_nfc start
-echo "FF_NFC: USB watcher started; plug the reader in (or replug it) and run NFC_STATUS"
+echo "LaneTag for Klipper: USB watcher started; plug the reader in (or replug it) and run NFC_STATUS"

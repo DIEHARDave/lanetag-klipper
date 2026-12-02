@@ -1,4 +1,4 @@
-# Klipper extras entry point for FF_NFC on Zmod ([ff_nfc]).
+# Klipper extras entry point for LaneTag for Klipper on Zmod ([ff_nfc]).
 #
 # install.sh links this file into Klipper's klippy/extras directory. The
 # code lives in the plugin's own repository (the ffnfc package under

@@ -7,7 +7,7 @@ slot loads.
 Kiln's kiln_lanes Moonraker component mirrors the slots into lane_data.
 From Kiln plugin API 1.12 (Kiln OS v1.0.1, kiln-os issue #101)
 IFS_SET_MATERIAL also keeps the slot's spool (SPOOL_ID= VENDOR= NAME=
-FILAMENT_ID= BED_TEMP=) and kiln_lanes writes it into lane_data, so FF_NFC
+FILAMENT_ID= BED_TEMP=) and kiln_lanes writes it into lane_data, so LaneTag for Klipper
 sends everything there and kiln_lanes stays the only writer. On older Kiln
 only type, color and temperature reach the slot; with lane_data: always
 the record is written once more after Kiln's (lane_data.KilnLaneData).

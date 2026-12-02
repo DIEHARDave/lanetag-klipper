@@ -1,5 +1,5 @@
 #!/bin/bash
-# lanetag-nfc installer for the FLSun T1 / T1 Pro (formerly FLSUN_NFC).
+# LaneTag for Klipper (lanetag-nfc) installer for the FLSun T1 / T1 Pro (formerly FLSUN_NFC).
 # FLSUN_Updater runs it (plugin lanetag-nfc); by hand, as the pi user:
 #
 #   cd ~ && git clone https://github.com/DIEHARDave/lanetag-nfc.git
@@ -87,11 +87,11 @@ sudo systemctl restart moonraker
 state=$(curl -s -m 5 "http://127.0.0.1:7125/printer/objects/query?print_stats=state" \
     | sed -n 's/.*"state": *"\([a-z]*\)".*/\1/p')
 case "$state" in
-    printing|paused) echo "A print is $state; lanetag-nfc starts at Klipper's next restart." ;;
+    printing|paused) echo "A print is $state; LaneTag for Klipper starts at Klipper's next restart." ;;
     *) sudo systemctl restart klipper ;;
 esac
 
 if [ -d "${HOME}/FLSUN_NFC" ] && [ "${HOME}/FLSUN_NFC" != "$REPO_DIR" ]; then
-    msg "lanetag-nfc replaced FLSUN_NFC; ~/FLSUN_NFC is no longer used and can be deleted."
+    msg "LaneTag for Klipper replaced FLSUN_NFC; ~/FLSUN_NFC is no longer used and can be deleted."
 fi
 msg "Done. Plug in a reader and run NFC_STATUS in the console."

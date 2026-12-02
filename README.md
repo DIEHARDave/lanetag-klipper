@@ -1,15 +1,15 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/logo/lanetag-nfc-logo-dark.svg">
-  <img alt="LaneTag USB" src="docs/logo/lanetag-nfc-logo.svg" width="520">
+  <img alt="LaneTag for Klipper" src="docs/logo/lanetag-nfc-logo.svg" width="520">
 </picture>
 
-# LaneTag USB (lanetag-nfc)
+# LaneTag for Klipper (lanetag-nfc)
 
-**Formerly FF_NFC.** The repository was renamed; existing installs keep
+**Formerly LaneTag USB / FF_NFC.** The repository was renamed; existing installs keep
 updating, because GitHub and Moonraker follow the move. The plugin itself is
 still called `ff_nfc` (`[ff_nfc]` section, `NFC_*` commands, Kiln plugin
 name), so no config changes. Part of the LaneTag family: this plugin runs on
-the printer with a USB reader; [LaneTag](https://github.com/DIEHARDave/LaneTag)
+the printer with a USB reader; [LaneTag Station Wi-Fi](https://github.com/DIEHARDave/LaneTag)
 is the ESP32 Wi-Fi reader, which also works with it but isn't needed.
 
 > **Parts:** the printers, boards, readers and other gear that go with this project are listed at [projects.die-hard.net/gear](https://projects.die-hard.net/gear) (Amazon affiliate links).
@@ -58,7 +58,7 @@ QR label ──► camera ──► decode (Spoolman label, OpenSpool, text) ─
              Kiln OS + KILN_AFC:  Spoolman spool via AFC's SET_SPOOL_ID
 ```
 
-FF_NFC was **zmod_nfc** (Zmod) and **KILN_NFC** (Kiln OS) until v0.2.0. To
+LaneTag for Klipper was **zmod_nfc** (Zmod) and **KILN_NFC** (Kiln OS) until v0.2.0. To
 move from either, see [Moving from zmod_nfc or KILN_NFC](#moving-from-zmod_nfc-or-kiln_nfc).
 
 > **Status: early release.** On **Zmod**, tested end to end on an **AD5X**
@@ -66,7 +66,7 @@ move from either, see [Moving from zmod_nfc or KILN_NFC](#moving-from-zmod_nfc-o
 > on the Creator 5), and printed Spoolman QR labels with each printer's
 > camera (scan, prompt, slot assignment and filament insert). On **Kiln OS**
 > (AD5X), the plugin loads, a CH340 "PN532 V2.0" board works through
-> FF_NFC's own USB serial driver, and camera QR scanning reads generated
+> LaneTag for Klipper's own USB serial driver, and camera QR scanning reads generated
 > codes; a tag read into a slot and a printed label have not been tried
 > there yet. The decoders, the QR reader, both platforms' Klipper
 > integration and the USB plumbing have unit tests, which pass under
@@ -82,19 +82,19 @@ move from either, see [Moving from zmod_nfc or KILN_NFC](#moving-from-zmod_nfc-o
 | **ACR122U** | USB (CCID) | ISO 14443A | Tested. MIFARE Classic is read through its internal PN532. |
 | Other PC/SC readers: ACR1252U, ACR1255U, Identiv, ... | USB (CCID) | depends on the reader | Same driver: any reader with the PC/SC Part 3 storage-card commands. |
 | **PN532** | USB-serial adapter (CH340, CP210x, PL2303, FTDI) | ISO 14443A | Tested with an all-in-one USB-C "PN532 V2.0" board (CH340E, HSU wired in). On other boards, set **HSU/UART** mode (both switches off on the common red and blue boards). Cannot read ISO 15693 (OpenPrintTag). |
-| **[LaneTag USB bridge](https://github.com/DIEHARDave/lanetag-usb-bridge)** | USB: an ESP32 or XIAO SAMD21/RP2350 board with a PN532 (I2C or UART), an RC522 or a PN5180 (both SPI), which FF_NFC sees as a PN532 | ISO 14443A | One small board for any of the three chips; no setting needed (`reader: auto` or `pn532`). Tested with a PN532 on an ESP32-C3 on an AD5X; RC522 and PN5180 untested on hardware. See [USB bridge for PN532, RC522 and PN5180](#usb-bridge-for-pn532-rc522-and-pn5180). |
-| **PN5180** | USB through [LaneTag USB bridge](#usb-bridge-for-pn532-rc522-and-pn5180) | ISO 14443A (ISO 15693 not yet through the bridge) | The PN5180 has no USB of its own. Through the bridge it reads like a PN532; FF_NFC does not use the bridge's ISO 15693 commands yet, so OpenPrintTag needs an ACR1552U or LaneTag for now. |
-| **RC522** (MFRC522) | USB through [LaneTag USB bridge](#usb-bridge-for-pn532-rc522-and-pn5180) | ISO 14443A | SPI only, so it needs the bridge. Power it from 3.3 V. Cannot read ISO 15693 (OpenPrintTag). |
-| **[LaneTag](https://github.com/DIEHARDave/LaneTag)** | Wi-Fi: an ESP32 with a PN532 (I2C or HSU), an RC522 (SPI) or a PN5180 (SPI) | ISO 14443A; also ISO 15693 with a PN5180 | A reader anywhere on the network, for one or several printers. No bridge needed: the ESP32 drives the RC522 and PN5180 itself. See [Network readers](#network-readers). |
+| **[LaneTag Station USB](https://github.com/DIEHARDave/lanetag-usb-bridge)** (lanetag-usb-bridge) | USB: an ESP32 or XIAO SAMD21/RP2350 board with a PN532 (I2C or UART), an RC522 or a PN5180 (both SPI), which LaneTag for Klipper sees as a PN532 | ISO 14443A | One small board for any of the three chips; no setting needed (`reader: auto` or `pn532`). Tested with a PN532 on an ESP32-C3 on an AD5X; RC522 and PN5180 untested on hardware. See [LaneTag Station USB](#usb-bridge-for-pn532-rc522-and-pn5180). |
+| **PN5180** | USB through [LaneTag Station USB](#usb-bridge-for-pn532-rc522-and-pn5180) | ISO 14443A (ISO 15693 not yet through the bridge) | The PN5180 has no USB of its own. Through the bridge it reads like a PN532; LaneTag for Klipper does not use the bridge's ISO 15693 commands yet, so OpenPrintTag needs an ACR1552U or LaneTag Station Wi-Fi for now. |
+| **RC522** (MFRC522) | USB through [LaneTag Station USB](#usb-bridge-for-pn532-rc522-and-pn5180) | ISO 14443A | SPI only, so it needs the bridge. Power it from 3.3 V. Cannot read ISO 15693 (OpenPrintTag). |
+| **[LaneTag Station Wi-Fi](https://github.com/DIEHARDave/LaneTag)** | Wi-Fi: an ESP32 with a PN532 (I2C or HSU), an RC522 (SPI) or a PN5180 (SPI) | ISO 14443A; also ISO 15693 with a PN5180 | A reader anywhere on the network, for one or several printers. No LaneTag Station USB needed: the ESP32 drives the RC522 and PN5180 itself. See [Network readers](#network-readers). |
 
 `reader: auto` (the default) uses the first CCID reader it finds, then probes
-USB-serial adapters for a PN532 (a LaneTag USB bridge answers as one,
+USB-serial adapters for a PN532 (a LaneTag Station USB answers as one,
 whatever chip it carries) or a PN5180/RC522 bridge. It never probes serial
 ports that a Klipper MCU uses, or ports from unknown USB vendors.
 
 **Kiln OS on the AD5X** runs Flashforge's own 5.10 kernel, which has **no
 USB serial drivers** (no `ch341`, `cp210x` or `cdc_acm`): a PN532 board or
-an ESP32 never gets a `/dev/ttyUSB*` or `/dev/ttyACM*`. FF_NFC drives the
+an ESP32 never gets a `/dev/ttyUSB*` or `/dev/ttyACM*`. LaneTag for Klipper drives the
 CH340, CP210x and CDC-ACM (ESP32-C3/S3/C6 native USB) chips itself over
 usbfs, so they work anyway, once the [root part](#kiln-os) gives Klipper
 access to them. PL2303 and FTDI adapters only work on a kernel that has
@@ -108,7 +108,7 @@ AD5X's MIPS CPU is impractical.
 
 | Format | Tag | Readers | Notes |
 |--------|-----|---------|-------|
-| [OpenPrintTag](https://specs.openprinttag.org) (Prusa) | ICODE SLIX2 (ISO 15693) | ACR1552U, PN5180 (USB or LaneTag) | CBOR. Remaining weight from the aux region. |
+| [OpenPrintTag](https://specs.openprinttag.org) (Prusa) | ICODE SLIX2 (ISO 15693) | ACR1552U, PN5180 (USB or LaneTag Station Wi-Fi) | CBOR. Remaining weight from the aux region. |
 | [OpenSpool](https://openspool.io) | NTAG21x | all | JSON NDEF record. |
 | [OpenTag3D](https://opentag3d.info) | NTAG21x / ISO 15693 | all | Spec 2.x, and the older 0.012 layout. |
 | [TigerTag](https://tigertag.io) | NTAG21x | all | Offline ID database. |
@@ -276,7 +276,7 @@ restarts Moonraker and Klipper. Other paths: `PRINTER_DATA=...` and
   filament into. A Spoolman spool goes to the lane with `SET_SPOOL_ID`, a
   plain tag sets the lane's material and color.
 * **Readers:** USB PN532 boards (CH340, CP2102), RC522/PN5180 through the
-  [USB bridge](#usb-bridge-for-pn532-rc522-and-pn5180), and PC/SC readers
+  [LaneTag Station USB](#usb-bridge-for-pn532-rc522-and-pn5180), and PC/SC readers
   such as the ACR122U. The search never touches a Klipper MCU's port. If
   `pcscd` runs on the printer, it takes the ACR122U first: the installer
   says how to stop it. A new `dialout`/`plugdev` group membership needs a
@@ -313,11 +313,11 @@ this order:
 
 1. `DISABLE_PLUGIN NAME=nfc`
 2. If `local.cfg` has a `[kiln_nfc]` section, rename it to `[ff_nfc]`.
-3. [Install FF_NFC](#kiln-os). Its `root/install.sh` also removes
+3. [Install LaneTag for Klipper](#kiln-os). Its `root/install.sh` also removes
    KILN_NFC's hook (`nfc-hook.sh`) and its `screen.conf` lines.
 4. Delete `/data/ad5x/plugins/nfc`.
 
-LaneTag finds FF_NFC by itself from its next release on; until a printer is
+LaneTag Station Wi-Fi finds LaneTag for Klipper by itself from its next release on; until a printer is
 moved over, it keeps talking to zmod_nfc there.
 
 ## Configuration
@@ -368,8 +368,8 @@ The same spool after adding it, now matched to Spoolman spool 15:
 
 Zmod normally asks for the color and material after you insert filament
 (after the AD5X IFS loads it, or when a Creator 5 head sensor sees it). For a
-slot set from a tag, FF_NFC skips that popup. If the tag's prompt is still
-open when the popup would appear, FF_NFC assigns the spool to that slot
+slot set from a tag, LaneTag for Klipper skips that popup. If the tag's prompt is still
+open when the popup would appear, LaneTag for Klipper assigns the spool to that slot
 instead. Set `skip_zmod_color_prompt: False` to keep Zmod's popup.
 
 Tags are ignored, and QR scanning is off, while printing unless
@@ -386,7 +386,7 @@ whether the speaker was found.
 Zmod's `M300` does not reach the AD5X speaker, so the plugin drives it with
 Flashforge's `cmd_pwm` directly. On Kiln's own kernel the beep goes through
 Kiln's `ad5x-sound`. On the stock Flashforge kernel Kiln finds no speaker
-and its `M300` is silent; FF_NFC then uses `cmd_pwm` too, with the
+and its `M300` is silent; LaneTag for Klipper then uses `cmd_pwm` too, with the
 printer's vendor libraries. Kiln doesn't ship `cmd_pwm`, so this works on
 printers that ran Zmod before (its copy is still in `/data/config/mod_data`),
 and needs the [root part](#kiln-os).
@@ -418,8 +418,8 @@ On **Zmod** with an AFC panel, assigning a Spoolman spool goes through its
 `SAVE_ZMOD_DATA AFC=1`) or, on older Zmod, the
 [zmod_afclite](https://github.com/DIEHARDave/zmod_afclite) plugin. Each IFS
 lane then tracks its own spool, and Moonraker's active spool follows
-whichever lane is loaded. Zmod's panel does not record tag UIDs, so FF_NFC
-binds the tag to the spool itself. Without an AFC panel, FF_NFC writes the color and material itself, saves the spool
+whichever lane is loaded. Zmod's panel does not record tag UIDs, so LaneTag for Klipper
+binds the tag to the spool itself. Without an AFC panel, LaneTag for Klipper writes the color and material itself, saves the spool
 ID per slot in `save_variables`, and sets the active spool when the slot is
 the one loaded.
 
@@ -439,7 +439,7 @@ without a Spoolman spool clears the lane's old spool and sets the slot with
 `IFS_SET_MATERIAL`, which KILN_AFC copies into the lane. Kiln's spoolman
 plugin can stay on: KILN_AFC keeps its slot spools the same as AFC's lanes
 (`sync_spools`), so both set the same active spool. With an older KILN_AFC,
-FF_NFC says to update it or turn the plugin off. Either way Spoolman
+LaneTag for Klipper says to update it or turn the plugin off. Either way Spoolman
 tracking itself runs through Moonraker's `[spoolman]`.
 
 Two Snapmaker spools assigned from their tags to IFS lanes E2 and E3, in
@@ -455,24 +455,24 @@ Without Spoolman, only the tag's material and color are used.
 Moonraker's `lane_data` (which OrcaSlicer and HelixScreen read) has one
 writer per printer, as the
 [lane-status-spec](https://github.com/prestonbrown/lane-status-spec) sets
-out: the module that owns the slots. FF_NFC is a tag reader, so by default
+out: the module that owns the slots. LaneTag for Klipper is a tag reader, so by default
 (`lane_data: auto`) it hands the spool to that writer and leaves the entry
 alone:
 
-| Printer | Writes `lane_data` | FF_NFC hands the spool over with |
+| Printer | Writes `lane_data` | LaneTag for Klipper hands the spool over with |
 |---|---|---|
 | AFC (zmod_afc_full, afc-kiln) | AFC | `SET_SPOOL_ID` |
 | Zmod, no HelixScreen | Zmod's slot mirror | `SET_SPOOL_ID` (AFC panel) or `CHANGE_ZCOLOR` |
 | Zmod + HelixScreen + zmod_afcplus | zmod_afcplus | `SET_SPOOL_ID` (AFC panel) |
 | Kiln OS without AFC | Kiln's `kiln_lanes` | `IFS_SET_MATERIAL` (with the spool's details from Kiln OS v1.0.1), `SPOOLMAN_SET_SLOT` |
-| Zmod + HelixScreen without zmod_afcplus, FLSUN T1 | nobody: FF_NFC | |
+| Zmod + HelixScreen without zmod_afcplus, FLSUN T1 | nobody: LaneTag for Klipper | |
 
 `NFC_STATUS` names the writer. Zmod stores only palette colors, so for a
 tag whose spool is not in Spoolman OrcaSlicer sees the nearest palette
 color there. `lane_data: always` writes the entry after every assignment
 anyway, as FF_NFC 0.3 and older did; `lane_data: off` never does.
 
-Where FF_NFC writes the entry, it adds the spool's details to it:
+Where LaneTag for Klipper writes the entry, it adds the spool's details to it:
 material, color, Spoolman `spool_id`, name, vendor and nozzle and bed
 temperatures. A Spoolman spool whose filament has an `orca_filament_id`
 extra field (OrcaSlicer's `OF...` id, as spoolman-lane-sync uses it) also
@@ -482,14 +482,14 @@ is found by its `lane` field, so this works with
 the AD5X's `lane1`..`lane4` and the Creator 5's `T0`..`T3` keys alike.
 
 * **Zmod:** other keys in the entry, such as zmod_afcplus's, are kept.
-* **Kiln OS v1.0.1 and newer** (plugin API 1.12): FF_NFC sends the
+* **Kiln OS v1.0.1 and newer** (plugin API 1.12): LaneTag for Klipper sends the
   spool's details with `IFS_SET_MATERIAL` (`SPOOL_ID=`, `VENDOR=`, `NAME=`,
   `FILAMENT_ID=`, `BED_TEMP=`), Kiln keeps them with the slot and
   `kiln_lanes` writes them into `lane_data`, so Kiln stays the only writer
   ([kiln-os#101](https://github.com/djvalic/kiln-os/issues/101)). Every scan
   sends all five; an empty one clears what the slot's previous spool left.
   Kiln refuses the whole command when a vendor or name holds `"`, `'`,
-  `\`, `;` or `%`, so FF_NFC leaves those characters out (a tag's
+  `\`, `;` or `%`, so LaneTag for Klipper leaves those characters out (a tag's
   `PLA-CF 15%` arrives as `PLA-CF 15`) and cuts the text at 64 characters.
   `FILAMENT_ID=` is only sent when it is an OrcaSlicer id Kiln can keep
   exactly; otherwise it goes empty and Kiln names its own `PKLN*` profile.
@@ -497,13 +497,13 @@ the AD5X's `lane1`..`lane4` and the Creator 5's `T0`..`T3` keys alike.
   Kiln's own record for the slot uses a key that HelixScreen
   mistakes for one of its own, so HelixScreen would ignore the change and
   keep showing a color once picked on its screen. With `lane_data: always`,
-  FF_NFC rewrites the record right after Kiln does, so HelixScreen shows
+  LaneTag for Klipper rewrites the record right after Kiln does, so HelixScreen shows
   the scanned spool.
-* With KILN_AFC, AFC writes the record and FF_NFC leaves it alone.
+* With KILN_AFC, AFC writes the record and LaneTag for Klipper leaves it alone.
 
 ### Tag reader status for UIs (`lane_tags ff_nfc`)
 
-FF_NFC publishes the Klipper object `lane_tags ff_nfc`, the tag reader part
+LaneTag for Klipper publishes the Klipper object `lane_tags ff_nfc`, the tag reader part
 of the [lane-status-spec](https://github.com/prestonbrown/lane-status-spec)
 (section 2.4) for a reader that isn't the lane module itself. A UI can show
 whether the reader answers and offer the lanes for a scanned tag:
@@ -520,7 +520,7 @@ whether the reader answers and offer the lanes for a scanned tag:
 
 * `type` is the reader chip: `pn532`, `rc522`, `pn5180`, or `ccid` for a
   PC/SC reader such as the ACR122U; `null` until a reader was found.
-* FF_NFC's reader is one shared reader that tags are held up to, so it
+* LaneTag for Klipper's reader is one shared reader that tags are held up to, so it
   serves no lane and `tags.lanes` stays empty.
 * `pending` is the scan waiting for a lane: its tag UID (`null` for a QR
   label) and Spoolman spool (`null` without one), or `null`.
@@ -528,12 +528,12 @@ whether the reader answers and offer the lanes for a scanned tag:
 
 ## Network readers
 
-[LaneTag](https://github.com/DIEHARDave/LaneTag) is an ESP32
+[LaneTag Station Wi-Fi](https://github.com/DIEHARDave/LaneTag) is an ESP32
 with a PN532 (I2C or HSU), an RC522 or a PN5180 (both SPI) that reads tags
 over Wi-Fi, so one reader can serve several
 printers and does not need a USB port on the printer. It sends the **whole
 tag read** (UID, memory dump, which MIFARE keys opened which sector) to
-FF_NFC, which treats it exactly like a tag on a USB reader: every format
+LaneTag for Klipper, which treats it exactly like a tag on a USB reader: every format
 is decoded here, the spool is looked up in Spoolman, the slot prompt appears
 on the printer's screen, inserting filament picks the slot, and lane data is
 filled in. The ESP32's web page can also pick the slot, or a reader can be
@@ -541,19 +541,21 @@ fixed to one slot (one reader per IFS slot or toolhead): its scans then go
 straight into that slot, without the prompt. This works the same on Zmod
 and Kiln OS.
 
-Readers talk to FF_NFC **through Moonraker** (port 7125): FF_NFC
+Readers talk to LaneTag for Klipper **through Moonraker** (port 7125): LaneTag for Klipper
 registers Klipper endpoints (`ff_nfc/scan`, ...) that Moonraker publishes
 on its HTTP API. There is no extra port or server on the printer, and
 Moonraker's authorization applies (a reader outside `trusted_clients` needs
 an API key). The protocol is in [docs/remote-api.md](docs/remote-api.md).
 
-## USB bridge for PN532, RC522 and PN5180
+<a id="usb-bridge-for-pn532-rc522-and-pn5180"></a>
 
-[LaneTag USB bridge](https://github.com/DIEHARDave/lanetag-usb-bridge)
+## LaneTag Station USB for PN532, RC522 and PN5180
+
+LaneTag Station USB ([lanetag-usb-bridge](https://github.com/DIEHARDave/lanetag-usb-bridge))
 is an RFID/NFC to USB bridge: firmware for an ESP32 or Seeed XIAO (SAMD21,
 RP2350) board that puts a PN532, an RC522 or a PN5180 on the printer's
 USB port. The printer sees **a PN532 on a USB serial port** whichever chip is
-fitted, so FF_NFC uses its PN532 driver for all three. There is nothing to
+fitted, so LaneTag for Klipper uses its PN532 driver for all three. There is nothing to
 configure here: `reader: auto` (the default) finds the bridge, as does
 `reader: pn532`.
 
@@ -564,11 +566,11 @@ configure here: `reader: auto` (the default) finds the bridge, as does
 - **Boards**: ESP32-C3, S2, S3 and C6 show up as a USB CDC-ACM port
   (`/dev/ttyACM0` on Zmod; driven over usbfs on Kiln OS). Classic ESP32
   boards use their CP210x or CH340 chip. The bridge also runs on the Seeed
-  XIAO SAMD21 and XIAO RP2350; FF_NFC does not probe Seeed's USB vendor ID,
+  XIAO SAMD21 and XIAO RP2350; LaneTag for Klipper does not probe Seeed's USB vendor ID,
   so name the port for those (`device: /dev/ttyACM0`).
 
 The bridge also reads ISO 15693 tags (OpenPrintTag) on a PN5180 through
-commands of its own, but FF_NFC does not use them yet. Wiring, pins and
+commands of its own, but LaneTag for Klipper does not use them yet. Wiring, pins and
 flashing are in the bridge's README.
 
 **Status:** a PN532 on I2C through an ESP32-C3 bridge was found and read on
@@ -577,13 +579,13 @@ through it. The RC522 and PN5180 through the bridge have not been run on
 hardware yet.
 
 (The thin SPI bridge protocol in [docs/pn5180-bridge.md](docs/pn5180-bridge.md),
-where FF_NFC's own PN5180 and RC522 drivers do the chip work, has no
-firmware. The LaneTag USB bridge covers the same chips.)
+where LaneTag for Klipper's own PN5180 and RC522 drivers do the chip work, has no
+firmware. LaneTag Station USB covers the same chips.)
 
 ## Spoolman QR labels
 
 [Spoolman](https://github.com/Donkie/Spoolman) prints a QR code label for
-each spool. FF_NFC reads those labels with the printer's camera, so a
+each spool. LaneTag for Klipper reads those labels with the printer's camera, so a
 spool with a Spoolman label can be loaded without an NFC reader or tag.
 
 ### Printing labels
@@ -598,7 +600,7 @@ QR code labels. Either QR content works:
 
 These are **spool** labels. Spoolman can also print **filament** labels
 (`WEB+SPOOLMAN:F-<id>`, `.../filament/show/<id>`); those name a filament, not
-a spool, so FF_NFC does not use them to set a slot.
+a spool, so LaneTag for Klipper does not use them to set a slot.
 
 Print the code large enough for the camera. Each of its small squares needs
 about 2 to 3 camera pixels, so a bigger code reads from further away, and
@@ -773,7 +775,7 @@ the tests themselves do not.
   The test vectors in `tests/vectors/openprinttag` are MIT licensed; see the
   LICENSE file there.
 * [Spoolman](https://github.com/Donkie/Spoolman) by Donkie, whose QR labels
-  FF_NFC reads. The QR reader in `python/ffnfc/qr.py` is written from the QR
+  LaneTag for Klipper reads. The QR reader in `python/ffnfc/qr.py` is written from the QR
   code standard (ISO/IEC 18004) and follows the detector design ZXing made
   common. Its reference codes were made with [segno](https://github.com/heuer/segno).
 * [nfc2klipper](https://github.com/bofh69/nfc2klipper) and

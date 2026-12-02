@@ -1,4 +1,4 @@
-"""Network readers (LaneTag): tag reads that arrive through Moonraker.
+"""Network readers (LaneTag Station Wi-Fi): tag reads that arrive through Moonraker.
 
 ff_nfc registers Klipper webhooks endpoints (ff_nfc/scan, ...), which
 Moonraker publishes on its own HTTP API and websocket - no extra port or
