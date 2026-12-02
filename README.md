@@ -82,13 +82,13 @@ move from either, see [Moving from zmod_nfc or KILN_NFC](#moving-from-zmod_nfc-o
 | **ACR122U** | USB (CCID) | ISO 14443A | Tested. MIFARE Classic is read through its internal PN532. |
 | Other PC/SC readers: ACR1252U, ACR1255U, Identiv, ... | USB (CCID) | depends on the reader | Same driver: any reader with the PC/SC Part 3 storage-card commands. |
 | **PN532** | USB-serial adapter (CH340, CP210x, PL2303, FTDI) | ISO 14443A | Tested with an all-in-one USB-C "PN532 V2.0" board (CH340E, HSU wired in). On other boards, set **HSU/UART** mode (both switches off on the common red and blue boards). Cannot read ISO 15693 (OpenPrintTag). |
-| **[LaneTag Station USB](https://github.com/DIEHARDave/lanetag-usb-bridge)** (lanetag-usb-bridge) | USB: an ESP32 or XIAO SAMD21/RP2350 board with a PN532 (I2C or UART), an RC522 or a PN5180 (both SPI), which LaneTag for Klipper sees as a PN532 | ISO 14443A | One small board for any of the three chips; no setting needed (`reader: auto` or `pn532`). Tested with a PN532 on an ESP32-C3 on an AD5X; RC522 and PN5180 untested on hardware. See [LaneTag Station USB](#usb-bridge-for-pn532-rc522-and-pn5180). |
-| **PN5180** | USB through [LaneTag Station USB](#usb-bridge-for-pn532-rc522-and-pn5180) | ISO 14443A (ISO 15693 not yet through the bridge) | The PN5180 has no USB of its own. Through the bridge it reads like a PN532; LaneTag for Klipper does not use the bridge's ISO 15693 commands yet, so OpenPrintTag needs an ACR1552U or LaneTag Station Wi-Fi for now. |
-| **RC522** (MFRC522) | USB through [LaneTag Station USB](#usb-bridge-for-pn532-rc522-and-pn5180) | ISO 14443A | SPI only, so it needs the bridge. Power it from 3.3 V. Cannot read ISO 15693 (OpenPrintTag). |
-| **[LaneTag Station Wi-Fi](https://github.com/DIEHARDave/LaneTag)** | Wi-Fi: an ESP32 with a PN532 (I2C or HSU), an RC522 (SPI) or a PN5180 (SPI) | ISO 14443A; also ISO 15693 with a PN5180 | A reader anywhere on the network, for one or several printers. No LaneTag Station USB needed: the ESP32 drives the RC522 and PN5180 itself. See [Network readers](#network-readers). |
+| **[LaneTag Bridge](https://github.com/DIEHARDave/lanetag-usb-bridge)** (lanetag-usb-bridge) | USB: an ESP32 or XIAO SAMD21/RP2350 board with a PN532 (I2C or UART), an RC522 or a PN5180 (both SPI), which LaneTag for Klipper sees as a PN532 | ISO 14443A | One small board for any of the three chips; no setting needed (`reader: auto` or `pn532`). Tested with a PN532 on an ESP32-C3 on an AD5X; RC522 and PN5180 untested on hardware. See [LaneTag Bridge](#usb-bridge-for-pn532-rc522-and-pn5180). |
+| **PN5180** | USB through [LaneTag Bridge](#usb-bridge-for-pn532-rc522-and-pn5180) | ISO 14443A (ISO 15693 not yet through the bridge) | The PN5180 has no USB of its own. Through the bridge it reads like a PN532; LaneTag for Klipper does not use the bridge's ISO 15693 commands yet, so OpenPrintTag needs an ACR1552U or LaneTag Station Wi-Fi for now. |
+| **RC522** (MFRC522) | USB through [LaneTag Bridge](#usb-bridge-for-pn532-rc522-and-pn5180) | ISO 14443A | SPI only, so it needs the bridge. Power it from 3.3 V. Cannot read ISO 15693 (OpenPrintTag). |
+| **[LaneTag Station Wi-Fi](https://github.com/DIEHARDave/LaneTag)** | Wi-Fi: an ESP32 with a PN532 (I2C or HSU), an RC522 (SPI) or a PN5180 (SPI) | ISO 14443A; also ISO 15693 with a PN5180 | A reader anywhere on the network, for one or several printers. No LaneTag Bridge needed: the ESP32 drives the RC522 and PN5180 itself. See [Network readers](#network-readers). |
 
 `reader: auto` (the default) uses the first CCID reader it finds, then probes
-USB-serial adapters for a PN532 (a LaneTag Station USB answers as one,
+USB-serial adapters for a PN532 (a LaneTag Bridge answers as one,
 whatever chip it carries) or a PN5180/RC522 bridge. It never probes serial
 ports that a Klipper MCU uses, or ports from unknown USB vendors.
 
@@ -276,7 +276,7 @@ restarts Moonraker and Klipper. Other paths: `PRINTER_DATA=...` and
   filament into. A Spoolman spool goes to the lane with `SET_SPOOL_ID`, a
   plain tag sets the lane's material and color.
 * **Readers:** USB PN532 boards (CH340, CP2102), RC522/PN5180 through the
-  [LaneTag Station USB](#usb-bridge-for-pn532-rc522-and-pn5180), and PC/SC readers
+  [LaneTag Bridge](#usb-bridge-for-pn532-rc522-and-pn5180), and PC/SC readers
   such as the ACR122U. The search never touches a Klipper MCU's port. If
   `pcscd` runs on the printer, it takes the ACR122U first: the installer
   says how to stop it. A new `dialout`/`plugdev` group membership needs a
@@ -549,9 +549,9 @@ an API key). The protocol is in [docs/remote-api.md](docs/remote-api.md).
 
 <a id="usb-bridge-for-pn532-rc522-and-pn5180"></a>
 
-## LaneTag Station USB for PN532, RC522 and PN5180
+## LaneTag Bridge for PN532, RC522 and PN5180
 
-LaneTag Station USB ([lanetag-usb-bridge](https://github.com/DIEHARDave/lanetag-usb-bridge))
+LaneTag Bridge ([lanetag-usb-bridge](https://github.com/DIEHARDave/lanetag-usb-bridge))
 is an RFID/NFC to USB bridge: firmware for an ESP32 or Seeed XIAO (SAMD21,
 RP2350) board that puts a PN532, an RC522 or a PN5180 on the printer's
 USB port. The printer sees **a PN532 on a USB serial port** whichever chip is
@@ -580,7 +580,7 @@ hardware yet.
 
 (The thin SPI bridge protocol in [docs/pn5180-bridge.md](docs/pn5180-bridge.md),
 where LaneTag for Klipper's own PN5180 and RC522 drivers do the chip work, has no
-firmware. LaneTag Station USB covers the same chips.)
+firmware. LaneTag Bridge covers the same chips.)
 
 ## Spoolman QR labels
 
