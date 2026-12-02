@@ -1,11 +1,13 @@
-"""Generate the lanetag-nfc logos from LaneTag's (the ESP32 Wi-Fi reader).
+"""Generate the LaneTag for Klipper (lanetag-nfc) logos from LaneTag
+Station Wi-Fi's.
 
 Usage: python make_logo.py LANETAG_LOGO_DIR Poppins-Bold.ttf OUTPUT_DIR
 
 LANETAG_LOGO_DIR is LaneTag's docs/logo (lanetag-logo.svg,
 lanetag-mark.svg). The wired reader keeps LaneTag's spool and reader card;
-the ESP32 board becomes a USB-A plug at the same cable end, the orange
-accent becomes teal, and a "USB" tag sits under the wordmark (LaneTag's
+the ESP32 board becomes a USB-A plug at the same cable end, LaneTag's own
+tag and Wi-Fi arcs are dropped, the orange accent becomes teal, and a
+"KLIPPER" tag sits under the wordmark (LaneTag's
 canvas and wordmark size are kept, so the family logos line up). The tag is
 Poppins Bold (SIL OFL), converted to outlines like LaneTag's wordmark.
 Needs fontTools.
@@ -134,14 +136,17 @@ def lockup(src_svg, lane_color):
     if 'id="usb-plug"' not in svg:
         raise SystemExit("no esp32 group in " + SRC)
     svg = re.sub(r'(<path id="word-lane" fill=")[^"]+', r"\g<1>" + lane_color, svg)
-    t = tag("USB")
-    svg = svg.replace("<title>LaneTag</title>", "<title>LaneTag USB (lanetag-nfc)</title>")
+    t = tag("KLIPPER")
+    svg = svg.replace("<title>LaneTag</title>", "<title>LaneTag for Klipper (lanetag-nfc)</title>")
     return svg.replace("</svg>", t + "\n</svg>")
 
 
 src = open(os.path.join(SRC, "lanetag-logo.svg"), encoding="utf-8").read()
+# LaneTag's own tag and Wi-Fi arcs belong to LaneTag Station Wi-Fi only
+src = re.sub(r'<g id="(?:esp32-tag|wifi)"[^>]*>.*?</g>\n?', "", src, flags=re.S)
+src = re.sub(r"<title>[^<]*</title>", "<title>LaneTag</title>", src)
 for name, lane in (("lanetag-nfc-logo.svg", SLATE_D), ("lanetag-nfc-logo-dark.svg", DARK_TEXT)):
     open(os.path.join(OUT, name), "w", encoding="utf-8").write(lockup(src, lane))
 mark = recolor(open(os.path.join(SRC, "lanetag-mark.svg"), encoding="utf-8").read())
-mark = mark.replace("<title>LaneTag</title>", "<title>LaneTag USB (lanetag-nfc)</title>")
+mark = mark.replace("<title>LaneTag</title>", "<title>LaneTag for Klipper (lanetag-nfc)</title>")
 open(os.path.join(OUT, "lanetag-nfc-mark.svg"), "w", encoding="utf-8").write(mark)

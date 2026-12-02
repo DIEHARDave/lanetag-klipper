@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" width="400" height="400">
-<title>LaneTag USB (lanetag-nfc)</title>
+<title>LaneTag for Klipper (lanetag-nfc)</title>
 <g transform="translate(36 0)"><g id="spool">
 <ellipse cx="230" cy="194" rx="112" ry="150" id="back-flange" fill="#243241" stroke="#1b2632" stroke-width="3"/>
 <path id="filament" d="M151.01 70.72L218.21 65.68A96.32 129 0 0 1 228.99 323.28L161.79 328.32A96.32 129 0 0 1 151.01 70.72Z" fill="#14a3a3" stroke="#1b2632" stroke-width="3" stroke-linejoin="round"/>
