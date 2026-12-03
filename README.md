@@ -3,9 +3,9 @@
   <img alt="LaneTag for Klipper" src="docs/logo/lanetag-nfc-logo.svg" width="520">
 </picture>
 
-# LaneTag for Klipper (lanetag-nfc)
+# LaneTag for Klipper (lanetag-klipper)
 
-**Formerly LaneTag USB / FF_NFC.** The repository was renamed; existing installs keep
+**Formerly lanetag-nfc / LaneTag USB / FF_NFC.** The repository was renamed; existing installs keep
 updating, because GitHub and Moonraker follow the move. The plugin itself is
 still called `ff_nfc` (`[ff_nfc]` section, `NFC_*` commands, Kiln plugin
 name), so no config changes. Part of the LaneTag family: this plugin runs on
@@ -82,7 +82,7 @@ move from either, see [Moving from zmod_nfc or KILN_NFC](#moving-from-zmod_nfc-o
 | **ACR122U** | USB (CCID) | ISO 14443A | Tested. MIFARE Classic is read through its internal PN532. |
 | Other PC/SC readers: ACR1252U, ACR1255U, Identiv, ... | USB (CCID) | depends on the reader | Same driver: any reader with the PC/SC Part 3 storage-card commands. |
 | **PN532** | USB-serial adapter (CH340, CP210x, PL2303, FTDI) | ISO 14443A | Tested with an all-in-one USB-C "PN532 V2.0" board (CH340E, HSU wired in). On other boards, set **HSU/UART** mode (both switches off on the common red and blue boards). Cannot read ISO 15693 (OpenPrintTag). |
-| **[LaneTag Bridge](https://github.com/DIEHARDave/lanetag-usb-bridge)** (lanetag-usb-bridge) | USB: an ESP32 or XIAO SAMD21/RP2350 board with a PN532 (I2C or UART), an RC522 or a PN5180 (both SPI), which LaneTag for Klipper sees as a PN532 | ISO 14443A | One small board for any of the three chips; no setting needed (`reader: auto` or `pn532`). Tested with a PN532 on an ESP32-C3 on an AD5X; RC522 and PN5180 untested on hardware. See [LaneTag Bridge](#usb-bridge-for-pn532-rc522-and-pn5180). |
+| **[LaneTag Bridge](https://github.com/DIEHARDave/lanetag-bridge)** (lanetag-bridge) | USB: an ESP32 or XIAO SAMD21/RP2350 board with a PN532 (I2C or UART), an RC522 or a PN5180 (both SPI), which LaneTag for Klipper sees as a PN532 | ISO 14443A | One small board for any of the three chips; no setting needed (`reader: auto` or `pn532`). Tested with a PN532 on an ESP32-C3 on an AD5X; RC522 and PN5180 untested on hardware. See [LaneTag Bridge](#usb-bridge-for-pn532-rc522-and-pn5180). |
 | **PN5180** | USB through [LaneTag Bridge](#usb-bridge-for-pn532-rc522-and-pn5180) | ISO 14443A (ISO 15693 not yet through the bridge) | The PN5180 has no USB of its own. Through the bridge it reads like a PN532; LaneTag for Klipper does not use the bridge's ISO 15693 commands yet, so OpenPrintTag needs an ACR1552U or LaneTag Station Wi-Fi for now. |
 | **RC522** (MFRC522) | USB through [LaneTag Bridge](#usb-bridge-for-pn532-rc522-and-pn5180) | ISO 14443A | SPI only, so it needs the bridge. Power it from 3.3 V. Cannot read ISO 15693 (OpenPrintTag). |
 | **[LaneTag Station Wi-Fi](https://github.com/DIEHARDave/LaneTag)** | Wi-Fi: an ESP32 with a PN532 (I2C or HSU), an RC522 (SPI) or a PN5180 (SPI) | ISO 14443A; also ISO 15693 with a PN5180 | A reader anywhere on the network, for one or several printers. No LaneTag Bridge needed: the ESP32 drives the RC522 and PN5180 itself. See [Network readers](#network-readers). |
@@ -164,7 +164,7 @@ default password is `root`):
 
 ```sh
 cd /data/ad5x/plugins
-su klipper -s /bin/sh -c 'git clone https://github.com/DIEHARDave/lanetag-nfc.git ff_nfc'
+su klipper -s /bin/sh -c 'git clone https://github.com/DIEHARDave/lanetag-klipper.git ff_nfc'
 ```
 
 Then in the console (Fluidd, Mainsail or HelixScreen):
@@ -223,7 +223,7 @@ and run `~/lanetag-nfc/flsun/install.sh`.
 printer:
 
 ```sh
-oc-plugin install https://github.com/DIEHARDave/lanetag-nfc.git
+oc-plugin install https://github.com/DIEHARDave/lanetag-klipper.git
 ```
 
 `oc-plugin` links the Klipper module and `ff_nfc.cfg`, restarts Klipper, and
@@ -256,7 +256,7 @@ the user Klipper runs as, over SSH:
 
 ```sh
 cd ~
-git clone https://github.com/DIEHARDave/lanetag-nfc.git
+git clone https://github.com/DIEHARDave/lanetag-klipper.git lanetag-nfc
 ~/lanetag-nfc/klipper/install.sh
 ```
 
@@ -551,7 +551,7 @@ an API key). The protocol is in [docs/remote-api.md](docs/remote-api.md).
 
 ## LaneTag Bridge for PN532, RC522 and PN5180
 
-LaneTag Bridge ([lanetag-usb-bridge](https://github.com/DIEHARDave/lanetag-usb-bridge))
+LaneTag Bridge ([lanetag-usb-bridge](https://github.com/DIEHARDave/lanetag-bridge))
 is an RFID/NFC to USB bridge: firmware for an ESP32 or Seeed XIAO (SAMD21,
 RP2350) board that puts a PN532, an RC522 or a PN5180 on the printer's
 USB port. The printer sees **a PN532 on a USB serial port** whichever chip is

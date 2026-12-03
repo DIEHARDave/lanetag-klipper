@@ -1,8 +1,8 @@
 #!/bin/bash
-# LaneTag for Klipper (lanetag-nfc) installer for the FLSun T1 / T1 Pro (formerly FLSUN_NFC).
+# LaneTag for Klipper (lanetag-klipper) installer for the FLSun T1 / T1 Pro (formerly FLSUN_NFC).
 # FLSUN_Updater runs it (plugin lanetag-nfc); by hand, as the pi user:
 #
-#   cd ~ && git clone https://github.com/DIEHARDave/lanetag-nfc.git
+#   cd ~ && git clone https://github.com/DIEHARDave/lanetag-klipper.git lanetag-nfc
 #   ~/lanetag-nfc/flsun/install.sh
 #
 # It replaces an FLSUN_NFC install in place: same Klipper module

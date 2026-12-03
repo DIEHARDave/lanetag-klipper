@@ -1,10 +1,10 @@
 {
   "id": "lanetag-nfc",
-  "name": "LaneTag for Klipper (lanetag-nfc)",
+  "name": "LaneTag for Klipper (lanetag-klipper)",
   "version": "0.6.0",
   "description": "NFC/RFID filament tags and Spoolman QR labels: scan a spool, pick the tool, and its AFC lane gets the material, color and Spoolman spool.",
   "author": "DIEHARDave",
-  "homepage": "https://github.com/DIEHARDave/lanetag-nfc",
+  "homepage": "https://github.com/DIEHARDave/lanetag-klipper",
   "klippy_extras": ["klipper/ff_nfc.py"],
   "klipper_config": "ff_nfc.cfg"
 }

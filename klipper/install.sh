@@ -1,9 +1,9 @@
 #!/bin/bash
-# LaneTag for Klipper (lanetag-nfc) installer for any Klipper printer with Moonraker (Sovol,
+# LaneTag for Klipper (lanetag-klipper) installer for any Klipper printer with Moonraker (Sovol,
 # Voron, RatRig, ...). Zmod and Kiln OS have their own install paths; see
 # README.md.
 #
-#   cd ~ && git clone https://github.com/DIEHARDave/lanetag-nfc.git
+#   cd ~ && git clone https://github.com/DIEHARDave/lanetag-klipper.git lanetag-nfc
 #   ~/lanetag-nfc/klipper/install.sh
 #
 # Run it as the user Klipper runs as (not root); sudo is used for the udev

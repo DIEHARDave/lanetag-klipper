@@ -1,4 +1,4 @@
-"""Generate the LaneTag for Klipper (lanetag-nfc) logos from LaneTag
+"""Generate the LaneTag for Klipper (lanetag-klipper) logos from LaneTag
 Station Wi-Fi's.
 
 Usage: python make_logo.py LANETAG_LOGO_DIR Poppins-Bold.ttf OUTPUT_DIR
@@ -137,7 +137,7 @@ def lockup(src_svg, lane_color):
         raise SystemExit("no esp32 group in " + SRC)
     svg = re.sub(r'(<path id="word-lane" fill=")[^"]+', r"\g<1>" + lane_color, svg)
     t = tag("KLIPPER")
-    svg = svg.replace("<title>LaneTag</title>", "<title>LaneTag for Klipper (lanetag-nfc)</title>")
+    svg = svg.replace("<title>LaneTag</title>", "<title>LaneTag for Klipper (lanetag-klipper)</title>")
     return svg.replace("</svg>", t + "\n</svg>")
 
 
@@ -148,5 +148,5 @@ src = re.sub(r"<title>[^<]*</title>", "<title>LaneTag</title>", src)
 for name, lane in (("lanetag-nfc-logo.svg", SLATE_D), ("lanetag-nfc-logo-dark.svg", DARK_TEXT)):
     open(os.path.join(OUT, name), "w", encoding="utf-8").write(lockup(src, lane))
 mark = recolor(open(os.path.join(SRC, "lanetag-mark.svg"), encoding="utf-8").read())
-mark = mark.replace("<title>LaneTag</title>", "<title>LaneTag for Klipper (lanetag-nfc)</title>")
+mark = mark.replace("<title>LaneTag</title>", "<title>LaneTag for Klipper (lanetag-klipper)</title>")
 open(os.path.join(OUT, "lanetag-nfc-mark.svg"), "w", encoding="utf-8").write(mark)
