@@ -1,0 +1,434 @@
+"""Snapmaker U1 with paxx12's Extended Firmware: LaneTag for Klipper reads
+the U1's own four slot readers in place of OpenRFID.
+
+The U1 asks for a tag read itself: when filament is loaded into a head (or
+at start-up, or on FILAMENT_DT_UPDATE), Snapmaker's filament_detect sets
+that channel's state to 1 ("detecting") and waits for a reader to answer.
+With the stock reader turned off (Extended Firmware "Filament Detection:
+External") nothing answers until a tag reader posts filament_detect/set.
+This platform watches those states, reads the slot's tag with the built-in
+FM175xx readers (readers/fm175xx.py) and answers the way OpenRFID does:
+
+  * a tag with filament data: vendor, material, subtype, temperatures,
+    colors, plus the tag's UID and card type;
+  * a tag without filament data (a plain NTAG sticker): only the UID and
+    card type;
+  * no tag after the retries: an empty answer (channel only).
+
+Spoolman: PAXX SpoolLink sees the UID arrive in filament_detect, finds the
+spool whose card_uids holds it, and writes the spool's details onto the
+head (as an "official" filament). A tag no spool holds gets "SpoolLink: E1
+no spool found for card ...". So before answering, LaneTag for Klipper
+finds the spool itself (by UID, or the one spool with the tag's vendor,
+material and color), creates it when there is none (spoolman_auto_create,
+on by default here) and adds the UID to its card_uids. SpoolLink then finds
+it. [ff_nfc] spoolman: False leaves Spoolman to SpoolLink alone.
+
+No slot prompt: a slot reader names its slot. NFC_TEST_SCAN and
+NFC_QR_SCAN still ask which toolhead, and send that head the same answer.
+
+The readers are used only while Extended Firmware's "Filament Detection"
+is "LaneTag for Klipper" (rfid: lanetag-klipper, a choice install.sh adds
+to Firmware Config) or "External". Any other choice (Snapmaker's reader,
+OpenRFID) uses the same readers, so LaneTag for Klipper stays idle then:
+the setting is a real switch. Firmware Config restarts Klipper on a
+change, and the setting is read when Klipper is ready."""
+
+import logging
+
+from ..decoders.materials import normalize
+from ..readers.base import ReaderError
+from ..readers.fm175xx import SnapmakerU1Readers
+from ..spoolman import SpoolmanError, is_bound
+from ..tag import KIND_MIFARE_CLASSIC, KIND_TYPE2
+
+LOGGER = logging.getLogger("ff_nfc")
+
+CHANNELS = 4
+STATE_DETECTING = 1
+WATCH_INTERVAL = 0.25
+# OpenRFID's U1 settings: 20 tries, 0.2 s apart.
+SCAN_TRIES = 20
+SCAN_INTERVAL = 0.2
+MIN_TEMP, MAX_TEMP = 150, 350
+EXTENDED2_CFG = "/oem/printer_data/config/extended/extended2.cfg"
+# Filament Detection values under which LaneTag for Klipper reads the heads.
+RFID_SETTING = "lanetag-klipper"
+ACTIVE_SETTINGS = (RFID_SETTING, "external")
+QR_URL = "http://127.0.0.1/webcam/snapshot.jpg"   # paxx12 camera (stream-http.py)
+QR_WIDTH = 1024
+# The [ff_nfc] options only this platform reads.
+OPTIONS = ("slot_scan_tries", "slot_scan_interval")
+# Option defaults that differ from the other platforms.
+DEFAULTS = {"spoolman_auto_create": True}
+
+
+def _rgb(hex_color):
+    try:
+        return int(str(hex_color)[:6], 16) & 0xFFFFFF
+    except (TypeError, ValueError):
+        return None
+
+
+def _temp(value):
+    try:
+        value = int(round(float(value)))
+    except (TypeError, ValueError):
+        return None
+    return value if MIN_TEMP <= value <= MAX_TEMP else None
+
+
+def detect_info(tag, filament):
+    """filament_detect/set's "info" for a read tag (the fields OpenRFID's
+    U1 vendor template sends). Only UID and card type without filament
+    data, so the head is not marked as official filament."""
+    if tag.kind == KIND_MIFARE_CLASSIC:
+        card_type = "M1"
+    elif tag.kind == KIND_TYPE2:
+        card_type = "NTAG"
+    else:
+        card_type = tag.kind
+    info = {"CARD_UID": list(bytearray(tag.uid or b"")), "CARD_TYPE": card_type}
+    if filament is None or not filament.material or tag.incomplete:
+        return info
+    material, modifiers = normalize(filament.material, filament.modifiers)
+    # Snapmaker's filament list has no PLA+ ("+" goes, PLA stays).
+    modifiers = [m for m in modifiers if m not in ("+", "PLUS")]
+    info["VENDOR"] = filament.brand or "Generic"
+    info["MAIN_TYPE"] = material or filament.material
+    info["SUB_TYPE"] = " ".join(modifiers)
+    low = _temp(filament.nozzle_min) or _temp(filament.nozzle_max)
+    high = _temp(filament.nozzle_max) or _temp(filament.nozzle_min)
+    if low and high:
+        info["HOTEND_MIN_TEMP"] = min(low, high)
+        info["HOTEND_MAX_TEMP"] = max(low, high)
+    try:
+        bed = int(round(float(filament.bed_temp)))
+        if 0 < bed <= 130:
+            info["BED_TEMP"] = bed
+    except (TypeError, ValueError):
+        pass
+    info["ALPHA"] = int(filament.alpha if filament.alpha is not None else 0xFF) & 0xFF
+    rgb = _rgb(filament.color)
+    if rgb is not None:
+        info["RGB_1"] = rgb
+        for n, color in enumerate(filament.extra_colors[:4]):
+            extra = _rgb(color)
+            if extra is not None:
+                info["RGB_%d" % (n + 2)] = extra
+    return info
+
+
+class _SetRequest(object):
+    """Enough of a Klipper WebRequest for filament_detect's set handler."""
+
+    def __init__(self, error_class, channel, info=None):
+        self.error = error_class
+        self.params = {"channel": channel}
+        if info is not None:
+            self.params["info"] = dict(info)
+        self.result = None
+        self.failure = None
+
+    def get_int(self, name, default=None):
+        value = self.params.get(name, default)
+        return int(value) if value is not None else None
+
+    def get_dict(self, name, default=None):
+        return self.params.get(name, default)
+
+    def send(self, data):
+        self.result = data
+
+    def set_error(self, error):
+        self.failure = error
+
+
+def read_rfid_setting(path=EXTENDED2_CFG):
+    """Extended Firmware's [components] rfid value, or None."""
+    try:
+        with open(path) as handle:
+            section = None
+            for line in handle:
+                line = line.split("#", 1)[0].strip()
+                if line.startswith("[") and line.endswith("]"):
+                    section = line[1:-1].strip()
+                elif section == "components" and ":" in line:
+                    key, value = line.split(":", 1)
+                    if key.strip() == "rfid":
+                        return value.strip()
+    except (IOError, OSError):
+        return None
+    return None
+
+
+class SnapmakerU1Platform(object):
+    name = "snapmaker_u1"
+    lane_data_class = None
+    qr_url = QR_URL
+    qr_width = QR_WIDTH
+    # The core then runs its per-slot worker (FfNfc._run_slots) instead of
+    # polling one reader.
+    slot_reader = True
+
+    def __init__(self, core, config):
+        self.core = core
+        self.printer = core.printer
+        self.scan_tries = config.getint("slot_scan_tries", SCAN_TRIES, minval=1, maxval=100)
+        self.scan_interval = config.getfloat("slot_scan_interval", SCAN_INTERVAL,
+                                             minval=0., maxval=5.)
+        self.detect = None
+        self._timer = None
+        self._asked = set()          # channels whose read is queued or running
+        self.last_reads = {}         # channel -> short text of the last answer
+        self.rfid = None             # Filament Detection when Klipper got ready
+
+    def active(self):
+        """Whether Filament Detection hands the readers to LaneTag for
+        Klipper (no extended2.cfg: not the Extended Firmware, so yes)."""
+        return self.rfid is None or self.rfid in ACTIVE_SETTINGS
+
+    def _inactive_text(self):
+        return ("Filament Detection is %r in Firmware Config; pick 'LaneTag for Klipper'"
+                " there to use LaneTag for Klipper" % self.rfid)
+
+    # Reader -----------------------------------------------------------------
+
+    def open_reader(self, keysets_for_uid):
+        if not self.active():
+            # Another detection system has the readers: do not touch them.
+            raise ReaderError(self._inactive_text())
+        reader = SnapmakerU1Readers(keysets_for_uid)
+        reader.open()
+        return reader
+
+    # Lifecycle --------------------------------------------------------------
+
+    def connect(self):
+        pass
+
+    def ready(self):
+        self.rfid = read_rfid_setting()
+        self.detect = self.printer.lookup_object("filament_detect", None)
+        if self.detect is None:
+            LOGGER.warning("ff_nfc: no filament_detect object; this is not a Snapmaker U1")
+            return
+        if not self.active():
+            LOGGER.info("ff_nfc: idle: %s", self._inactive_text())
+            return
+        reactor = self.core.reactor
+        self._timer = reactor.register_timer(self._watch, reactor.monotonic() + WATCH_INTERVAL)
+
+    def disconnect(self):
+        if self._timer is not None:
+            self.core.reactor.unregister_timer(self._timer)
+            self._timer = None
+        self._asked.clear()
+
+    def _states(self, eventtime=None):
+        try:
+            return list(self.detect.get_status(eventtime).get("state") or [])
+        except Exception:
+            return []
+
+    def _watch(self, eventtime):
+        for channel, state in enumerate(self._states(eventtime)[:CHANNELS]):
+            if state == STATE_DETECTING:
+                if channel not in self._asked:
+                    self._asked.add(channel)
+                    LOGGER.info("ff_nfc: filament_detect asks for channel %d", channel)
+                    self.core.request_slot_scan(channel)
+            else:
+                # Answered (or cleared by the printer): the next "detecting"
+                # is a new request. A refused answer leaves the state at
+                # detecting; NFC_RESCAN asks again.
+                self._asked.discard(channel)
+        return eventtime + WATCH_INTERVAL
+
+    # Answers to filament_detect ---------------------------------------------
+
+    def _send(self, channel, info=None):
+        if self.detect is None:
+            return "no filament_detect object"
+        handler = getattr(self.detect, "_handle_filament_detect_set", None)
+        if handler is None:
+            return "this filament_detect has no set handler (firmware changed?)"
+        request = _SetRequest(self.printer.command_error, channel, info)
+        handler(request)
+        if request.failure is not None:
+            return str(request.failure)
+        return None
+
+    def after_lookup(self, scan):
+        """Worker thread, before any read goes to filament_detect (a slot
+        read, a LaneTag Wi-Fi scan, a QR label): put the tag's UID on the
+        spool found (a spool created for it has it already), so SpoolLink
+        finds the spool by UID."""
+        core = self.core
+        spool = scan.spool
+        if spool is None or not core.bind_card_uid or not scan.uid \
+                or is_bound(spool, scan.uid):
+            return
+        try:
+            scan.spool = core.spoolman.bind_uid(spool, scan.uid, scan.tag_format) or spool
+            scan.spoolman_note = scan.spoolman_note or "tag linked"
+        except SpoolmanError as exc:
+            LOGGER.warning("ff_nfc: tag %s not linked to spool %s: %s",
+                           scan.uid, spool.get("id"), exc)
+            scan.spoolman_note = str(exc)
+
+    def slot_read(self, channel, scan):
+        """A tag was read at channel (worker result, on the reactor)."""
+        self.core.last = scan
+        info = detect_info(scan.tag, scan.filament)
+        error = self._send(channel, info)
+        uid = scan.tag.uid_hex if scan.tag.uid else "no UID"
+        spool = ""
+        if scan.spool is not None:
+            spool = ", Spoolman spool %s" % scan.spool.get("id")
+            if scan.spoolman_note:
+                spool += " (%s)" % scan.spoolman_note
+        elif scan.spoolman_note:
+            spool = ", Spoolman: %s" % scan.spoolman_note
+        if "MAIN_TYPE" in info:
+            text = "%s %s%s #%06X" % (info["VENDOR"], info["MAIN_TYPE"],
+                                      (" " + info["SUB_TYPE"]) if info["SUB_TYPE"] else "",
+                                      info.get("RGB_1", 0))
+        else:
+            text = "tag without filament data"
+        self.last_reads[channel] = "%s (%s)" % (text, uid)
+        if error:
+            self.core.gcode.respond_info("NFC: toolhead %d: filament_detect refused the read: %s"
+                                         % (channel + 1, error))
+            return
+        self.core.gcode.respond_info("NFC: toolhead %d: %s, tag %s%s"
+                                     % (channel + 1, text, uid, spool))
+
+    def slot_empty(self, channel, reason=""):
+        """No tag answered at channel."""
+        error = self._send(channel)
+        self.last_reads[channel] = "no tag" + (" (%s)" % reason if reason else "")
+        if error:
+            self.core.gcode.respond_info("NFC: toolhead %d: filament_detect refused the clear: %s"
+                                         % (channel + 1, error))
+        else:
+            LOGGER.info("ff_nfc: channel %d: no tag%s", channel,
+                        (" (%s)" % reason) if reason else "")
+
+    def rescan(self, channels=None):
+        """Ask filament_detect to read channels again (all loaded heads by
+        default); the watcher then reads them."""
+        if self.detect is None:
+            return []
+        if not self.active():
+            # Nothing would answer while LaneTag for Klipper is idle.
+            raise self.printer.command_error("NFC: " + self._inactive_text())
+        if channels is None:
+            slots = self.slots()["slots"]
+            channels = [n - 1 for n, s in sorted(slots.items()) if s["loaded"]]
+        for channel in channels:
+            self._asked.discard(channel)
+            self.detect.request_update_filament_info(channel)
+        return channels
+
+    # Slots (for the prompt of NFC_TEST_SCAN / NFC_QR_SCAN) ------------------
+
+    def _loaded(self, channel):
+        sensor = self.printer.lookup_object("filament_motion_sensor e%d_filament" % channel, None)
+        if sensor is None:
+            return False
+        try:
+            return bool(sensor.get_status(0).get("filament_detected"))
+        except Exception:
+            return False
+
+    def _current(self):
+        toolhead = self.printer.lookup_object("toolhead", None)
+        try:
+            extruder = toolhead.get_status(self.core.reactor.monotonic()).get("extruder", "")
+        except Exception:
+            return None
+        if extruder == "extruder":
+            return 1
+        try:
+            return int(extruder.replace("extruder", "")) + 1
+        except ValueError:
+            return None
+
+    def slots(self):
+        infos = []
+        if self.detect is not None:
+            try:
+                infos = list(self.detect.get_status(None).get("info") or [])
+            except Exception:
+                infos = []
+        slots = {}
+        for channel in range(CHANNELS):
+            info = infos[channel] if channel < len(infos) and isinstance(infos[channel], dict) else {}
+            material = str(info.get("MAIN_TYPE") or "")
+            if material.upper() in ("NONE", "N/A", "?"):
+                material = ""
+            rgb = info.get("RGB_1")
+            color = "%06X" % (int(rgb) & 0xFFFFFF) if material and isinstance(rgb, int) else ""
+            slots[channel + 1] = {"material": material, "color": color,
+                                  "loaded": self._loaded(channel)}
+        return {"toolchanger": True, "current": self._current(), "valid_types": [],
+                "palette": [], "presence": True, "slots": slots}
+
+    def slot_label(self, slots, n):
+        return "Toolhead %d" % n
+
+    def slot_word(self, slots):
+        return "toolhead"
+
+    def assign(self, scan, slot_number, slots, label, respond, run_gcode):
+        channel = slot_number - 1
+        info = detect_info(scan.tag, scan.filament)
+        if not scan.tag.uid and "MAIN_TYPE" not in info and scan.spool is None:
+            respond("NFC: %s has nothing the U1 can use" % scan.source())
+            return
+        if scan.tag.uid or "MAIN_TYPE" in info:
+            error = self._send(channel, info)
+        else:
+            # A QR label naming only a spool: clear the head's card first.
+            error = self._send(channel)
+        if error:
+            raise self.printer.command_error("NFC: filament_detect refused it: %s" % error)
+        if scan.spool is not None and not scan.tag.uid:
+            # No UID for SpoolLink to look up (a QR label): load the spool by
+            # ID. SET_SPOOL_ID binds the head's current card UID to the
+            # spool, which is why the head's card was replaced (with none)
+            # just above: another spool's tag must not move to this one.
+            if self.printer.lookup_object("gcode_macro SET_SPOOL_ID", None) is None:
+                respond("NFC: %s now has %s; SpoolLink is not set up, so Spoolman spool %s"
+                        " was not loaded" % (label, scan.title(), scan.spool.get("id")))
+                return
+            run_gcode("SET_SPOOL_ID CHANNEL=%d SPOOL_ID=%d" % (channel, int(scan.spool["id"])))
+            respond("NFC: %s now has Spoolman spool %s (%s)"
+                    % (label, scan.spool.get("id"), scan.title()))
+            return
+        if scan.spool is not None and scan.tag.uid:
+            note = "; SpoolLink applies Spoolman spool %s" % scan.spool.get("id")
+        elif scan.tag.uid:
+            note = "; SpoolLink looks up tag %s in Spoolman" % scan.tag.uid_hex
+        else:
+            note = ""
+        respond("NFC: %s now has %s%s" % (label, scan.title(), note))
+
+    def lane_data_producer(self):
+        """filament_detect / print_task_config hold the U1's slot data."""
+        return "filament_detect"
+
+    def status_lines(self):
+        lines = []
+        if not self.active():
+            lines.append("Idle: " + self._inactive_text())
+        if self.detect is None:
+            lines.append("No filament_detect object (not a Snapmaker U1?)")
+        for channel in range(CHANNELS):
+            if channel in self.last_reads:
+                lines.append("Toolhead %d: %s" % (channel + 1, self.last_reads[channel]))
+        return lines
+
+    def qr_args(self):
+        return []

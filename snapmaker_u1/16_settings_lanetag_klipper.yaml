@@ -1,0 +1,22 @@
+# LaneTag for Klipper: adds "LaneTag for Klipper" to Extended Firmware's
+# Firmware Config > Snapmaker Components > Filament Detection.
+# snapmaker_u1/install.sh copies this file into
+# /usr/local/share/firmware-config/functions/, where Firmware Config merges
+# it with the firmware's own files (as OpenRFID's choices are added).
+# A firmware update removes it: run install.sh again afterwards.
+
+settings:
+  snapmaker_components:
+    items:
+      rfid:
+        options:
+          lanetag-klipper:
+            label: LaneTag for Klipper
+            cmd:
+              - bash
+              - -xc
+              - |
+                /usr/local/bin/extended-config.py add /oem/printer_data/config/extended/extended2.cfg components rfid lanetag-klipper
+                /etc/init.d/S99openrfid stop
+                /etc/init.d/S59rfid-support restart
+                /etc/init.d/S60klipper restart

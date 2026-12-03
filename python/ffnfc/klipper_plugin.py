@@ -40,7 +40,7 @@ from .spoolman import (Spoolman, SpoolmanError, normalize_uid, orca_filament_id,
                        spool_title, tag_format)
 from .camera import DECODERS as QR_DECODERS
 from .decoders.ndef import text_message, type2_image
-from .platforms import make_platform
+from .platforms import make_platform, option_default
 from .remote import API_VERSION, RemoteError, tag_from_json
 from .tag import KIND_QR, KIND_TYPE2, TECH_CAMERA, TECH_ISO14443A, Tag
 
@@ -58,6 +58,11 @@ REMOTE_ENDPOINTS = ("scan", "assign", "cancel", "info")
 INSERT_POLL = 1.0
 # Larger "spool IDs" on tags are not Spoolman's (Spoolman counts from 1).
 MAX_SPOOLMAN_ID = 10 ** 7
+# Moonraker registers its Spoolman remote method some seconds after Klipper
+# is ready: a read in that window waits up to this long for it (once Klipper
+# has been ready this long, a missing method means Spoolman is not set up).
+SPOOLMAN_STARTUP_WAIT = 30.
+SPOOLMAN_POLL = 0.5
 # The slot temperatures a tag or Spoolman may set.
 MIN_TEMP, MAX_TEMP = 150, 350
 UNSET_MATERIALS = ("NONE", "N/A", "?", "")
@@ -159,8 +164,9 @@ class FfNfc(object):
         self.prompt_timeout = config.getfloat("prompt_timeout", 60., minval=0.)
         self.assign_on_insert = config.getboolean("assign_on_insert", True)
         self.scan_while_printing = config.getboolean("scan_while_printing", False)
-        self.use_spoolman = config.getboolean("spoolman", True)
-        self.auto_create = config.getboolean("spoolman_auto_create", False)
+        self.use_spoolman = config.getboolean("spoolman", option_default(platform, "spoolman", True))
+        self.auto_create = config.getboolean(
+            "spoolman_auto_create", option_default(platform, "spoolman_auto_create", False))
         self.bind_card_uid = config.getboolean("bind_card_uid", True)
         self.match_filament = config.getboolean("spoolman_match_filament", True)
         self.platform = make_platform(platform, self, config)
@@ -184,8 +190,10 @@ class FfNfc(object):
         moonraker_url = config.get("moonraker_url", "http://127.0.0.1:7125")
         self.spoolman = Spoolman(moonraker_url)
         self.lane_data_mode = self._lane_data_mode(config)
-        self.lane_data = (self.platform.lane_data_class(moonraker_url)
-                          if self.lane_data_mode != "off" else None)
+        lane_data_class = self.platform.lane_data_class
+        self.lane_data = (lane_data_class(moonraker_url)
+                          if self.lane_data_mode != "off" and lane_data_class is not None
+                          else None)
         self._yielded_to = None      # the producer last left lane_data to
         self.remote_result = None     # outcome of the last network scan
         self.settings = self._vendor_settings(config)
@@ -208,7 +216,12 @@ class FfNfc(object):
         self._timer = None
         self._thread = None
         self._stop = threading.Event()
+        self._ready_since = None     # time.monotonic() at klippy:ready
         self._rescan = threading.Event()
+        # Slot readers (platform.slot_reader): slots waiting for a read.
+        self._slot_requests = []
+        self._slot_busy = None
+        self._slot_cond = threading.Condition()
         self._qr_process = None      # camera child process while scanning
         self._qr_prompt = False      # the "hold the label up" prompt is shown
 
@@ -277,9 +290,11 @@ class FfNfc(object):
         self.platform.connect()
 
     def _handle_ready(self):
+        self._ready_since = time.monotonic()
         self.platform.ready()
         self._stop.clear()
-        self._thread = threading.Thread(target=self._run, name="ff_nfc reader")
+        run = self._run_slots if getattr(self.platform, "slot_reader", False) else self._run
+        self._thread = threading.Thread(target=run, name="ff_nfc reader")
         self._thread.daemon = True
         self._thread.start()
         self._timer = self.reactor.register_timer(self._tick, self.reactor.NEVER)
@@ -289,6 +304,9 @@ class FfNfc(object):
         # thread must release the reader first.
         self._stop.set()
         self._rescan.set()
+        with self._slot_cond:
+            self._slot_requests = []
+            self._slot_cond.notify_all()
         self._kill_qr()
         if self._thread is not None:
             self._thread.join(3.)
@@ -359,17 +377,137 @@ class FfNfc(object):
         if reader is not None:
             reader.close()
 
+    # Slot readers ---------------------------------------------------------
+    # A platform with slot_reader (the Snapmaker U1) has a reader per slot
+    # that is read on request (the printer asks when filament loads), not
+    # polled: platform.open_reader(keysets) gives an object with
+    # scan_slot(n); the results go to platform.slot_read(n, scan) and
+    # platform.slot_empty(n, reason) on the reactor.
+
+    def request_slot_scan(self, slot):
+        with self._slot_cond:
+            if slot not in self._slot_requests and slot != self._slot_busy:
+                self._slot_requests.append(slot)
+                self._slot_cond.notify()
+
+    def slot_scan_pending(self, slot):
+        with self._slot_cond:
+            return slot in self._slot_requests or slot == self._slot_busy
+
+    def _next_slot(self, timeout):
+        with self._slot_cond:
+            if not self._slot_requests and not self._stop.is_set():
+                self._slot_cond.wait(timeout)
+            if not self._slot_requests or self._stop.is_set():
+                return None
+            self._slot_busy = self._slot_requests.pop(0)
+            return self._slot_busy
+
+    def _slot_done(self):
+        with self._slot_cond:
+            self._slot_busy = None
+
+    def _run_slots(self):
+        platform = self.platform
+        reader = None
+        last_error = None
+        keysets = lambda uid: decoders.mifare_keysets(uid, self.settings)
+        while not self._stop.is_set():
+            if reader is None:
+                try:
+                    reader = platform.open_reader(keysets)
+                except Exception as exc:
+                    if not isinstance(exc, ReaderError):
+                        LOGGER.exception("ff_nfc: unexpected error opening the reader")
+                    if str(exc) != last_error:
+                        last_error = str(exc)
+                        self._post(self._reader_changed, "searching", "", last_error)
+                    # Requests can't be read; answer them so the printer
+                    # does not wait forever.
+                    with self._slot_cond:
+                        waiting, self._slot_requests = self._slot_requests, []
+                    for slot in waiting:
+                        self._post(platform.slot_empty, slot, "reader not working")
+                    self._stop.wait(self.retry_interval)
+                    continue
+                last_error = None
+                self._post(self._reader_changed, "connected", reader.describe(), "",
+                           reader_details(reader))
+            slot = self._next_slot(1.0)
+            if slot is None:
+                continue
+            try:
+                if not self.enabled:
+                    self._post(platform.slot_empty, slot, "NFC_DISABLE")
+                    continue
+                tag = None
+                try:
+                    for attempt in range(platform.scan_tries):
+                        if self._stop.is_set():
+                            break
+                        tag = reader.scan_slot(slot)
+                        if tag is not None and not tag.incomplete:
+                            break
+                        self._stop.wait(platform.scan_interval)
+                except ReaderError as exc:
+                    LOGGER.warning("ff_nfc: reader lost: %s", exc)
+                    reader.close()
+                    reader = None
+                    self._post(self._reader_changed, "searching", "", str(exc))
+                    self._post(platform.slot_empty, slot, "reader error")
+                    continue
+                except Exception:
+                    LOGGER.exception("ff_nfc: slot read failed")
+                    reader.close()
+                    reader = None
+                    self._post(platform.slot_empty, slot, "reader error")
+                    continue
+                if tag is None:
+                    self._post(platform.slot_empty, slot, "")
+                    continue
+                scan = self._process(tag)
+                self._post(platform.slot_read, slot, scan)
+            finally:
+                self._slot_done()
+        if reader is not None:
+            reader.close()
+
     def _spoolman_available(self):
         methods = getattr(self.webhooks, "_remote_methods", None) or {}
         return self.use_spoolman and SPOOLMAN_REMOTE_METHOD in methods
 
+    def _wait_for_spoolman(self):
+        """Worker thread: shortly after start-up, give Moonraker time to
+        register its Spoolman method before a read skips Spoolman."""
+        if not self.use_spoolman or self._ready_since is None:
+            return self._spoolman_available()
+        deadline = self._ready_since + SPOOLMAN_STARTUP_WAIT
+        while not self._spoolman_available():
+            if self._stop.is_set() or time.monotonic() >= deadline:
+                return False
+            self._stop.wait(SPOOLMAN_POLL)
+        return True
+
     def _process(self, tag):
-        """Decode a tag and find its spool (worker thread)."""
+        """Decode a tag and find its spool (worker thread: a slot read, a
+        network reader's scan or a QR label). A platform's after_lookup
+        then runs before the printer sees the scan (the U1 links the tag
+        to the spool in Spoolman so SpoolLink finds it)."""
+        scan = self._lookup(tag)
+        after = getattr(self.platform, "after_lookup", None)
+        if after is not None:
+            try:
+                after(scan)
+            except Exception:
+                LOGGER.exception("ff_nfc: after_lookup failed")
+        return scan
+
+    def _lookup(self, tag):
         filament, records = decoders.decode(tag, self.settings, self.disabled_formats)
         scan = Scan(tag, filament, records)
         LOGGER.info("ff_nfc: read %s -> %s", tag.describe(),
                     filament.as_dict() if filament else "no filament data")
-        if not self._spoolman_available():
+        if not self._wait_for_spoolman():
             scan.spoolman_note = "" if not self.use_spoolman else "Spoolman not configured"
             return scan
         try:
@@ -825,6 +963,12 @@ class FfNfc(object):
         gcmd.respond_info("\n".join(lines))
 
     def cmd_NFC_RESCAN(self, gcmd):
+        if getattr(self.platform, "slot_reader", False):
+            slot = gcmd.get_int("SLOT", None, minval=1)
+            done = self.platform.rescan(None if slot is None else [slot - 1])
+            gcmd.respond_info("NFC: reading %s again" % (
+                ", ".join("toolhead %d" % (c + 1) for c in done) or "nothing (no toolhead loaded)"))
+            return
         self._rescan.set()
         gcmd.respond_info("NFC: reading the tag on the reader again")
 

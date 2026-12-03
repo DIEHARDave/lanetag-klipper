@@ -286,6 +286,66 @@ restarts Moonraker and Klipper. Other paths: `PRINTER_DATA=...` and
 
 `~/lanetag-nfc/klipper/uninstall.sh` removes it again.
 
+### Snapmaker U1 (Extended Firmware)
+
+**Experimental.** On a Snapmaker U1 running paxx12's
+[Extended Firmware](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware),
+LaneTag for Klipper can replace OpenRFID: it reads the U1's own four slot
+readers (two FM175xx chips) with no extra hardware.
+
+* A slot is read when the U1 asks for it: when filament is loaded, at
+  start-up for loaded heads, or on `FILAMENT_DT_UPDATE` /
+  `NFC_RESCAN [SLOT=<1-4>]`. The coils are not polled otherwise.
+* The result goes to Snapmaker's `filament_detect`, as OpenRFID sends it:
+  the tag's filament data (vendor, material, subtype, temperatures,
+  colors) and its UID, or only the UID for a plain sticker. The screen,
+  the slicer sync and PAXX SpoolLink take it from there.
+* **SpoolLink puts the spool on the head**: it finds the spool that holds
+  the tag's UID in `card_uids` and puts the spool's details on the head.
+  Before the U1 sees a read, LaneTag for Klipper makes sure that spool
+  exists. It looks the UID up, or takes the one spool with the tag's vendor,
+  material and color. If no spool matches, it adds one
+  (`spoolman_auto_create: True`, the default here). Then it adds the UID to
+  the spool's `card_uids`. So a Snapmaker spool loaded for the first time
+  shows up in Spoolman, and SpoolLink no longer reports
+  `no spool found for card`. A tag without filament data (a plain sticker)
+  is not added. `spoolman: False` leaves Spoolman to SpoolLink alone.
+* `NFC_TEST_SCAN` and `NFC_QR_SCAN` ask which toolhead and send it the
+  same data. `NFC_QR_SCAN` uses the U1's internal camera at
+  `http://127.0.0.1/webcam/snapshot.jpg` (about one frame a second).
+
+Install: copy the repository to `/oem/printer_data/lanetag-klipper` (the
+U1 has no git), then as root:
+
+```sh
+bash /oem/printer_data/lanetag-klipper/snapmaker_u1/install.sh
+```
+
+It links the Klipper module, adds `extended/klipper/lanetag_nfc.cfg`, adds
+a **LaneTag for Klipper** choice to Firmware Config's **Filament
+Detection** setting and picks it (OpenRFID and the stock reader stop), and
+restarts Klipper.
+
+**Filament Detection** is then the switch. LaneTag for Klipper reads the
+heads only while it is **LaneTag for Klipper** (or **External**). Pick
+**Snapmaker** or **OpenRFID** there and it goes idle and leaves the readers
+alone; `NFC_STATUS` says so. Pick **LaneTag for Klipper** again to switch
+back. The choice comes from a file the installer copies into the
+firmware's `firmware-config/functions` folder, so a firmware update
+removes it, together with the module link.
+
+Extended Firmware resets the root file system on every reboot, which would
+remove the module link, and Klipper would then stop on the unknown
+`[ff_nfc]` section. So the installer creates `/oem/.debug`, the firmware's
+own flag that keeps those changes across reboots. Other changes you make
+outside `/oem` are kept as well. **Reset Extended** in Firmware Config
+removes the flag again. A firmware update still removes the module link, so
+run the installer again afterwards.
+
+`snapmaker_u1/uninstall.sh` removes the Firmware Config choice and puts the
+previous detection system (OpenRFID) back. It removes `/oem/.debug` only if
+the installer created it.
+
 ## Moving from zmod_nfc or KILN_NFC
 
 The Klipper section is now `[ff_nfc]` and the plugin is `ff_nfc` on both
