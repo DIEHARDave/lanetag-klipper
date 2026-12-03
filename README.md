@@ -311,7 +311,8 @@ readers (two FM175xx chips) with no extra hardware.
   `no spool found for card`. A tag without filament data (a plain sticker)
   is not added. `spoolman: False` leaves Spoolman to SpoolLink alone.
 * `NFC_TEST_SCAN` and `NFC_QR_SCAN` ask which toolhead and send it the
-  same data.
+  same data. `NFC_QR_SCAN` uses the U1's internal camera at
+  `http://127.0.0.1/webcam/snapshot.jpg` (about one frame a second).
 
 Install: copy the repository to `/oem/printer_data/lanetag-klipper` (the
 U1 has no git), then as root:

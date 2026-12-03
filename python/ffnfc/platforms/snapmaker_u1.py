@@ -44,7 +44,7 @@ SCAN_TRIES = 20
 SCAN_INTERVAL = 0.2
 MIN_TEMP, MAX_TEMP = 150, 350
 EXTENDED2_CFG = "/oem/printer_data/config/extended/extended2.cfg"
-QR_URL = "http://127.0.0.1/webcam/?action=snapshot"
+QR_URL = "http://127.0.0.1/webcam/snapshot.jpg"   # paxx12 camera (stream-http.py)
 QR_WIDTH = 1024
 # The [ff_nfc] options only this platform reads.
 OPTIONS = ("slot_scan_tries", "slot_scan_interval")
