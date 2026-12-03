@@ -50,7 +50,12 @@ class LaneValueTest(unittest.TestCase):
     def test_kiln_nfc_uid_goes(self):
         value = lane_data.kiln_lane_value(dict(KILN, kiln_nfc_uid="04AA"), 1, INFO)
         self.assertNotIn("kiln_nfc_uid", value)
-        self.assertEqual(value["ff_nfc_uid"], "04AA")
+        self.assertNotIn("ff_nfc_uid", value)
+
+    def test_no_tag_uid_written(self):
+        # Kiln drops keys it doesn't write; Spoolman keeps the UID binding.
+        value = lane_data.kiln_lane_value(dict(KILN, ff_nfc_uid="04AA"), 1, INFO)
+        self.assertNotIn("ff_nfc_uid", value)
 
 
 class FakeMoonraker(lane_data.KilnLaneData):

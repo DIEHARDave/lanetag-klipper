@@ -135,7 +135,7 @@ def kiln_lane_value(existing, slot, info):
     """The new Kiln entry: other keys of the existing one kept, HelixScreen's
     and the previous spool's dropped, the scanned spool's set. info has
     material, color (RRGGBB), scan_time and optionally spool_id, vendor,
-    name, nozzle_temp, bed_temp, uid, filament_id."""
+    name, nozzle_temp, bed_temp, filament_id (uid is not written)."""
     value = dict(existing) if isinstance(existing, dict) else {}
     for key in list(value):
         if key.startswith("helix_") or key in KILN_SPOOL_KEYS or key in LEGACY_KEYS:
@@ -156,7 +156,9 @@ def kiln_lane_value(existing, slot, info):
         value["vendor_name"] = info["vendor"]
     if info.get("filament_id"):
         value["filament_id"] = info["filament_id"]
-    value["ff_nfc_uid"] = info.get("uid") or ""
+    # Kiln keeps only the keys it writes, so no tag UID here; Spoolman
+    # holds the tag's binding to the spool.
+    value.pop("ff_nfc_uid", None)
     value["scan_time"] = info["scan_time"]
     return value
 
