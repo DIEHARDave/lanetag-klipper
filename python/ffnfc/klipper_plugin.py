@@ -58,6 +58,11 @@ REMOTE_ENDPOINTS = ("scan", "assign", "cancel", "info")
 INSERT_POLL = 1.0
 # Larger "spool IDs" on tags are not Spoolman's (Spoolman counts from 1).
 MAX_SPOOLMAN_ID = 10 ** 7
+# Moonraker registers its Spoolman remote method some seconds after Klipper
+# is ready: a read in that window waits up to this long for it (once Klipper
+# has been ready this long, a missing method means Spoolman is not set up).
+SPOOLMAN_STARTUP_WAIT = 30.
+SPOOLMAN_POLL = 0.5
 # The slot temperatures a tag or Spoolman may set.
 MIN_TEMP, MAX_TEMP = 150, 350
 UNSET_MATERIALS = ("NONE", "N/A", "?", "")
@@ -211,6 +216,7 @@ class FfNfc(object):
         self._timer = None
         self._thread = None
         self._stop = threading.Event()
+        self._ready_since = None     # time.monotonic() at klippy:ready
         self._rescan = threading.Event()
         # Slot readers (platform.slot_reader): slots waiting for a read.
         self._slot_requests = []
@@ -284,6 +290,7 @@ class FfNfc(object):
         self.platform.connect()
 
     def _handle_ready(self):
+        self._ready_since = time.monotonic()
         self.platform.ready()
         self._stop.clear()
         run = self._run_slots if getattr(self.platform, "slot_reader", False) else self._run
@@ -477,13 +484,25 @@ class FfNfc(object):
         methods = getattr(self.webhooks, "_remote_methods", None) or {}
         return self.use_spoolman and SPOOLMAN_REMOTE_METHOD in methods
 
+    def _wait_for_spoolman(self):
+        """Worker thread: shortly after start-up, give Moonraker time to
+        register its Spoolman method before a read skips Spoolman."""
+        if not self.use_spoolman or self._ready_since is None:
+            return self._spoolman_available()
+        deadline = self._ready_since + SPOOLMAN_STARTUP_WAIT
+        while not self._spoolman_available():
+            if self._stop.is_set() or time.monotonic() >= deadline:
+                return False
+            self._stop.wait(SPOOLMAN_POLL)
+        return True
+
     def _process(self, tag):
         """Decode a tag and find its spool (worker thread)."""
         filament, records = decoders.decode(tag, self.settings, self.disabled_formats)
         scan = Scan(tag, filament, records)
         LOGGER.info("ff_nfc: read %s -> %s", tag.describe(),
                     filament.as_dict() if filament else "no filament data")
-        if not self._spoolman_available():
+        if not self._wait_for_spoolman():
             scan.spoolman_note = "" if not self.use_spoolman else "Spoolman not configured"
             return scan
         try:

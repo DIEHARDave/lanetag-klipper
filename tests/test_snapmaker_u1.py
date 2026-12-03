@@ -157,6 +157,35 @@ class PlatformTest(unittest.TestCase):
         plugin.platform.before_slot_read(scan)
         self.assertEqual(len(calls), 1)
 
+    def test_waits_for_moonraker_spoolman_after_start(self):
+        plugin, _, _ = make_plugin()
+        plugin._ready_since = time.monotonic()
+        plugin.webhooks._remote_methods = {}
+
+        def register():
+            time.sleep(0.2)
+            plugin.webhooks._remote_methods = {klipper_plugin.SPOOLMAN_REMOTE_METHOD: None}
+        thread = threading.Thread(target=register)
+        thread.start()
+        old_poll = klipper_plugin.SPOOLMAN_POLL
+        klipper_plugin.SPOOLMAN_POLL = 0.05
+        try:
+            self.assertTrue(plugin._wait_for_spoolman())
+        finally:
+            klipper_plugin.SPOOLMAN_POLL = old_poll
+            thread.join()
+
+    def test_no_wait_once_start_up_is_over_or_spoolman_off(self):
+        plugin, _, _ = make_plugin()
+        plugin.webhooks._remote_methods = {}
+        plugin._ready_since = time.monotonic() - klipper_plugin.SPOOLMAN_STARTUP_WAIT - 1
+        started = time.monotonic()
+        self.assertFalse(plugin._wait_for_spoolman())
+        plugin, _, _ = make_plugin({"spoolman": False})
+        plugin._ready_since = time.monotonic()
+        self.assertFalse(plugin._wait_for_spoolman())
+        self.assertLess(time.monotonic() - started, 0.5)
+
     def test_before_slot_read_without_spool_does_nothing(self):
         plugin, _, _ = make_plugin()
         tag, fil = filament_tag()
