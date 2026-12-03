@@ -1,0 +1,354 @@
+"""Snapmaker U1 with paxx12's Extended Firmware: LaneTag for Klipper reads
+the U1's own four slot readers in place of OpenRFID.
+
+The U1 asks for a tag read itself: when filament is loaded into a head (or
+at start-up, or on FILAMENT_DT_UPDATE), Snapmaker's filament_detect sets
+that channel's state to 1 ("detecting") and waits for a reader to answer.
+With the stock reader turned off (Extended Firmware "Filament Detection:
+External") nothing answers until a tag reader posts filament_detect/set.
+This platform watches those states, reads the slot's tag with the built-in
+FM175xx readers (readers/fm175xx.py) and answers the way OpenRFID does:
+
+  * a tag with filament data: vendor, material, subtype, temperatures,
+    colors, plus the tag's UID and card type;
+  * a tag without filament data (a plain NTAG sticker): only the UID and
+    card type;
+  * no tag after the retries: an empty answer (channel only).
+
+Spoolman stays PAXX SpoolLink's job: SpoolLink sees the UID arrive in
+filament_detect, finds the spool that holds it, and writes the spool's
+details onto the head (as an "official" filament). So LaneTag for Klipper's own
+Spoolman handling defaults to off here ([ff_nfc] spoolman: True turns the
+lookup back on, for NFC_STATUS and NFC_DUMP; it never binds tags here).
+
+No slot prompt: a slot reader names its slot. NFC_TEST_SCAN and
+NFC_QR_SCAN still ask which toolhead, and send that head the same answer."""
+
+import logging
+
+from ..decoders.materials import normalize
+from ..readers.fm175xx import SnapmakerU1Readers
+from ..tag import KIND_MIFARE_CLASSIC, KIND_TYPE2
+
+LOGGER = logging.getLogger("ff_nfc")
+
+CHANNELS = 4
+STATE_DETECTING = 1
+WATCH_INTERVAL = 0.25
+# OpenRFID's U1 settings: 20 tries, 0.2 s apart.
+SCAN_TRIES = 20
+SCAN_INTERVAL = 0.2
+MIN_TEMP, MAX_TEMP = 150, 350
+EXTENDED2_CFG = "/oem/printer_data/config/extended/extended2.cfg"
+QR_URL = "http://127.0.0.1/webcam/?action=snapshot"
+QR_WIDTH = 1024
+# The [ff_nfc] options only this platform reads.
+OPTIONS = ("slot_scan_tries", "slot_scan_interval")
+# Option defaults that differ from the other platforms.
+DEFAULTS = {"spoolman": False}
+
+
+def _rgb(hex_color):
+    try:
+        return int(str(hex_color)[:6], 16) & 0xFFFFFF
+    except (TypeError, ValueError):
+        return None
+
+
+def _temp(value):
+    try:
+        value = int(round(float(value)))
+    except (TypeError, ValueError):
+        return None
+    return value if MIN_TEMP <= value <= MAX_TEMP else None
+
+
+def detect_info(tag, filament):
+    """filament_detect/set's "info" for a read tag (the fields OpenRFID's
+    U1 vendor template sends). Only UID and card type without filament
+    data, so the head is not marked as official filament."""
+    if tag.kind == KIND_MIFARE_CLASSIC:
+        card_type = "M1"
+    elif tag.kind == KIND_TYPE2:
+        card_type = "NTAG"
+    else:
+        card_type = tag.kind
+    info = {"CARD_UID": list(bytearray(tag.uid or b"")), "CARD_TYPE": card_type}
+    if filament is None or not filament.material or tag.incomplete:
+        return info
+    material, modifiers = normalize(filament.material, filament.modifiers)
+    # Snapmaker's filament list has no PLA+ ("+" goes, PLA stays).
+    modifiers = [m for m in modifiers if m not in ("+", "PLUS")]
+    info["VENDOR"] = filament.brand or "Generic"
+    info["MAIN_TYPE"] = material or filament.material
+    info["SUB_TYPE"] = " ".join(modifiers)
+    low = _temp(filament.nozzle_min) or _temp(filament.nozzle_max)
+    high = _temp(filament.nozzle_max) or _temp(filament.nozzle_min)
+    if low and high:
+        info["HOTEND_MIN_TEMP"] = min(low, high)
+        info["HOTEND_MAX_TEMP"] = max(low, high)
+    try:
+        bed = int(round(float(filament.bed_temp)))
+        if 0 < bed <= 130:
+            info["BED_TEMP"] = bed
+    except (TypeError, ValueError):
+        pass
+    info["ALPHA"] = int(filament.alpha if filament.alpha is not None else 0xFF) & 0xFF
+    rgb = _rgb(filament.color)
+    if rgb is not None:
+        info["RGB_1"] = rgb
+        for n, color in enumerate(filament.extra_colors[:4]):
+            extra = _rgb(color)
+            if extra is not None:
+                info["RGB_%d" % (n + 2)] = extra
+    return info
+
+
+class _SetRequest(object):
+    """Enough of a Klipper WebRequest for filament_detect's set handler."""
+
+    def __init__(self, error_class, channel, info=None):
+        self.error = error_class
+        self.params = {"channel": channel}
+        if info is not None:
+            self.params["info"] = dict(info)
+        self.result = None
+        self.failure = None
+
+    def get_int(self, name, default=None):
+        value = self.params.get(name, default)
+        return int(value) if value is not None else None
+
+    def get_dict(self, name, default=None):
+        return self.params.get(name, default)
+
+    def send(self, data):
+        self.result = data
+
+    def set_error(self, error):
+        self.failure = error
+
+
+def read_rfid_setting(path=EXTENDED2_CFG):
+    """Extended Firmware's [components] rfid value, or None."""
+    try:
+        with open(path) as handle:
+            section = None
+            for line in handle:
+                line = line.split("#", 1)[0].strip()
+                if line.startswith("[") and line.endswith("]"):
+                    section = line[1:-1].strip()
+                elif section == "components" and ":" in line:
+                    key, value = line.split(":", 1)
+                    if key.strip() == "rfid":
+                        return value.strip()
+    except (IOError, OSError):
+        return None
+    return None
+
+
+class SnapmakerU1Platform(object):
+    name = "snapmaker_u1"
+    lane_data_class = None
+    qr_url = QR_URL
+    qr_width = QR_WIDTH
+    # The core then runs its per-slot worker (FfNfc._run_slots) instead of
+    # polling one reader.
+    slot_reader = True
+
+    def __init__(self, core, config):
+        self.core = core
+        self.printer = core.printer
+        self.scan_tries = config.getint("slot_scan_tries", SCAN_TRIES, minval=1, maxval=100)
+        self.scan_interval = config.getfloat("slot_scan_interval", SCAN_INTERVAL,
+                                             minval=0., maxval=5.)
+        self.detect = None
+        self._timer = None
+        self._asked = set()          # channels whose read is queued or running
+        self.last_reads = {}         # channel -> short text of the last answer
+
+    # Reader -----------------------------------------------------------------
+
+    def open_reader(self, keysets_for_uid):
+        reader = SnapmakerU1Readers(keysets_for_uid)
+        reader.open()
+        return reader
+
+    # Lifecycle --------------------------------------------------------------
+
+    def connect(self):
+        pass
+
+    def ready(self):
+        self.detect = self.printer.lookup_object("filament_detect", None)
+        if self.detect is None:
+            LOGGER.warning("ff_nfc: no filament_detect object; this is not a Snapmaker U1")
+            return
+        reactor = self.core.reactor
+        self._timer = reactor.register_timer(self._watch, reactor.monotonic() + WATCH_INTERVAL)
+
+    def disconnect(self):
+        if self._timer is not None:
+            self.core.reactor.unregister_timer(self._timer)
+            self._timer = None
+        self._asked.clear()
+
+    def _states(self, eventtime=None):
+        try:
+            return list(self.detect.get_status(eventtime).get("state") or [])
+        except Exception:
+            return []
+
+    def _watch(self, eventtime):
+        for channel, state in enumerate(self._states(eventtime)[:CHANNELS]):
+            if state == STATE_DETECTING:
+                if channel not in self._asked:
+                    self._asked.add(channel)
+                    LOGGER.info("ff_nfc: filament_detect asks for channel %d", channel)
+                    self.core.request_slot_scan(channel)
+            else:
+                # Answered (or cleared by the printer): the next "detecting"
+                # is a new request. A refused answer leaves the state at
+                # detecting; NFC_RESCAN asks again.
+                self._asked.discard(channel)
+        return eventtime + WATCH_INTERVAL
+
+    # Answers to filament_detect ---------------------------------------------
+
+    def _send(self, channel, info=None):
+        if self.detect is None:
+            return "no filament_detect object"
+        handler = getattr(self.detect, "_handle_filament_detect_set", None)
+        if handler is None:
+            return "this filament_detect has no set handler (firmware changed?)"
+        request = _SetRequest(self.printer.command_error, channel, info)
+        handler(request)
+        if request.failure is not None:
+            return str(request.failure)
+        return None
+
+    def slot_read(self, channel, scan):
+        """A tag was read at channel (worker result, on the reactor)."""
+        self.core.last = scan
+        info = detect_info(scan.tag, scan.filament)
+        error = self._send(channel, info)
+        uid = scan.tag.uid_hex if scan.tag.uid else "no UID"
+        if "MAIN_TYPE" in info:
+            text = "%s %s%s #%06X" % (info["VENDOR"], info["MAIN_TYPE"],
+                                      (" " + info["SUB_TYPE"]) if info["SUB_TYPE"] else "",
+                                      info.get("RGB_1", 0))
+        else:
+            text = "tag without filament data"
+        self.last_reads[channel] = "%s (%s)" % (text, uid)
+        if error:
+            self.core.gcode.respond_info("NFC: toolhead %d: filament_detect refused the read: %s"
+                                         % (channel + 1, error))
+            return
+        self.core.gcode.respond_info("NFC: toolhead %d: %s, tag %s" % (channel + 1, text, uid))
+
+    def slot_empty(self, channel, reason=""):
+        """No tag answered at channel."""
+        error = self._send(channel)
+        self.last_reads[channel] = "no tag" + (" (%s)" % reason if reason else "")
+        if error:
+            self.core.gcode.respond_info("NFC: toolhead %d: filament_detect refused the clear: %s"
+                                         % (channel + 1, error))
+        else:
+            LOGGER.info("ff_nfc: channel %d: no tag%s", channel,
+                        (" (%s)" % reason) if reason else "")
+
+    def rescan(self, channels=None):
+        """Ask filament_detect to read channels again (all loaded heads by
+        default); the watcher then reads them."""
+        if self.detect is None:
+            return []
+        if channels is None:
+            slots = self.slots()["slots"]
+            channels = [n - 1 for n, s in sorted(slots.items()) if s["loaded"]]
+        for channel in channels:
+            self._asked.discard(channel)
+            self.detect.request_update_filament_info(channel)
+        return channels
+
+    # Slots (for the prompt of NFC_TEST_SCAN / NFC_QR_SCAN) ------------------
+
+    def _loaded(self, channel):
+        sensor = self.printer.lookup_object("filament_motion_sensor e%d_filament" % channel, None)
+        if sensor is None:
+            return False
+        try:
+            return bool(sensor.get_status(0).get("filament_detected"))
+        except Exception:
+            return False
+
+    def _current(self):
+        toolhead = self.printer.lookup_object("toolhead", None)
+        try:
+            extruder = toolhead.get_status(self.core.reactor.monotonic()).get("extruder", "")
+        except Exception:
+            return None
+        if extruder == "extruder":
+            return 1
+        try:
+            return int(extruder.replace("extruder", "")) + 1
+        except ValueError:
+            return None
+
+    def slots(self):
+        infos = []
+        if self.detect is not None:
+            try:
+                infos = list(self.detect.get_status(None).get("info") or [])
+            except Exception:
+                infos = []
+        slots = {}
+        for channel in range(CHANNELS):
+            info = infos[channel] if channel < len(infos) and isinstance(infos[channel], dict) else {}
+            material = str(info.get("MAIN_TYPE") or "")
+            if material.upper() in ("NONE", "N/A", "?"):
+                material = ""
+            rgb = info.get("RGB_1")
+            color = "%06X" % (int(rgb) & 0xFFFFFF) if material and isinstance(rgb, int) else ""
+            slots[channel + 1] = {"material": material, "color": color,
+                                  "loaded": self._loaded(channel)}
+        return {"toolchanger": True, "current": self._current(), "valid_types": [],
+                "palette": [], "presence": True, "slots": slots}
+
+    def slot_label(self, slots, n):
+        return "Toolhead %d" % n
+
+    def slot_word(self, slots):
+        return "toolhead"
+
+    def assign(self, scan, slot_number, slots, label, respond, run_gcode):
+        channel = slot_number - 1
+        info = detect_info(scan.tag, scan.filament)
+        if not scan.tag.uid and "MAIN_TYPE" not in info:
+            respond("NFC: %s has nothing the U1 can use" % scan.source())
+            return
+        error = self._send(channel, info)
+        if error:
+            raise self.printer.command_error("NFC: filament_detect refused it: %s" % error)
+        respond("NFC: %s now has %s%s" % (
+            label, scan.title(),
+            "; SpoolLink looks up tag %s in Spoolman" % scan.tag.uid_hex if scan.tag.uid else ""))
+
+    def lane_data_producer(self):
+        """filament_detect / print_task_config hold the U1's slot data."""
+        return "filament_detect"
+
+    def status_lines(self):
+        lines = []
+        rfid = read_rfid_setting()
+        if rfid is not None and rfid != "external":
+            lines.append("Extended Firmware 'Filament Detection' is %r: set it to External"
+                         " (OpenRFID or the stock reader would use the same readers)" % rfid)
+        if self.detect is None:
+            lines.append("No filament_detect object (not a Snapmaker U1?)")
+        for channel in range(CHANNELS):
+            if channel in self.last_reads:
+                lines.append("Toolhead %d: %s" % (channel + 1, self.last_reads[channel]))
+        return lines
+
+    def qr_args(self):
+        return []

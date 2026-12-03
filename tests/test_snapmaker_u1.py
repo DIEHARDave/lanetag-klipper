@@ -1,0 +1,382 @@
+"""The "snapmaker_u1" platform: answering Snapmaker's filament_detect from
+the U1's built-in slot readers, against a fake Klipper."""
+import os
+import sys
+import threading
+import time
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "python"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from ffnfc import klipper_plugin  # noqa: E402
+from ffnfc.platforms import snapmaker_u1 as u1  # noqa: E402
+from ffnfc.readers import fm175xx  # noqa: E402
+from ffnfc.tag import Filament, Tag  # noqa: E402
+from test_klipper_platform import (FakeConfig, FakeGcode, FakePrinter,  # noqa: E402
+                                   FakeWebhooks, text_tag)
+
+INFO_STRUCT = {"VENDOR": "NONE", "MAIN_TYPE": "NONE", "SUB_TYPE": "NONE", "HOTEND_MIN_TEMP": 0,
+               "HOTEND_MAX_TEMP": 0, "BED_TEMP": 0, "ALPHA": 0xFF, "RGB_1": 0xFFFFFF,
+               "RGB_2": 0, "RGB_3": 0, "RGB_4": 0, "RGB_5": 0, "COLOR_NUMS": 1,
+               "ARGB_COLOR": 0xFFFFFFFF, "MULTI_MODE": 0, "OFFICIAL": False, "SKU": 0,
+               "CARD_UID": [], "CARD_TYPE": "NONE"}
+
+
+class FakeDetect(object):
+    """The parts of Snapmaker's filament_detect.py the platform uses, with
+    its set handler's checks (paxx12 Extended Firmware v2.1.2)."""
+
+    def __init__(self):
+        self.state = [0, 0, 0, 0]
+        self.info = [dict(INFO_STRUCT) for _ in range(4)]
+        self.updates = []
+
+    def get_status(self, eventtime=None):
+        return {"info": [dict(i) for i in self.info], "state": list(self.state)}
+
+    def request_update_filament_info(self, channel):
+        self.updates.append(channel)
+        self.state[channel] = 1
+
+    def _handle_filament_detect_set(self, web_request):
+        try:
+            channel = web_request.get_int("channel", None)
+            if channel is None or not 0 <= channel < 4:
+                raise web_request.error("bad channel")
+            params = dict(web_request.get_dict("info", {}))
+            info = dict(INFO_STRUCT)
+            if "CARD_UID" in params:
+                info["CARD_UID"] = [int(b) for b in params.pop("CARD_UID")]
+            if "CARD_TYPE" in params:
+                info["CARD_TYPE"] = str(params.pop("CARD_TYPE"))
+            has_params = len(params) > 0
+            for key in ("VENDOR", "MAIN_TYPE", "SUB_TYPE"):
+                if key in params:
+                    info[key] = str(params.pop(key))
+            for key in ("HOTEND_MIN_TEMP", "HOTEND_MAX_TEMP", "BED_TEMP", "ALPHA", "RGB_1",
+                        "RGB_2", "RGB_3", "RGB_4", "RGB_5", "MULTI_MODE", "SKU"):
+                if key in params:
+                    info[key] = int(params.pop(key))
+            if params:
+                raise web_request.error("unsupported fields: %s" % ", ".join(sorted(params)))
+            info["OFFICIAL"] = has_params
+            self.info[channel] = info
+            self.state[channel] = 0
+            web_request.send({"state": "success"})
+        except Exception as exc:
+            web_request.set_error(web_request.error(str(exc)))
+
+
+class FakeSensor(object):
+    def __init__(self, present):
+        self.present = present
+
+    def get_status(self, eventtime):
+        return {"filament_detected": self.present, "enabled": True}
+
+
+def make_plugin(options=None):
+    gcode, webhooks, detect = FakeGcode(), FakeWebhooks(), FakeDetect()
+    objects = {"gcode": gcode, "webhooks": webhooks, "filament_detect": detect}
+    for n in range(4):
+        objects["filament_motion_sensor e%d_filament" % n] = FakeSensor(n in (0, 2))
+    printer = FakePrinter(objects)
+    plugin = klipper_plugin.load_config(FakeConfig(printer, dict(options or {})), "snapmaker_u1")
+    plugin.platform.ready()
+    return plugin, gcode, detect
+
+
+def filament_tag(material="PLA", modifiers=(), color="2B3D64", **fields):
+    tag = Tag(b"\x04\xDB\x3B\x3A\xD1\x2A\x81", "iso14443a", "type2", b"", sak=0x00)
+    fil = Filament("OpenSpool", material=material, modifiers=list(modifiers), color=color, **fields)
+    return tag, fil
+
+
+class DetectInfoTest(unittest.TestCase):
+    def test_plain_sticker_sends_uid_only(self):
+        tag, _ = filament_tag()
+        info = u1.detect_info(tag, None)
+        self.assertEqual(info, {"CARD_UID": [0x04, 0xDB, 0x3B, 0x3A, 0xD1, 0x2A, 0x81],
+                                "CARD_TYPE": "NTAG"})
+
+    def test_filament_fields(self):
+        tag, fil = filament_tag("PLA+", ["Silk"], "FF0000", brand="Sunlu", nozzle_min=200,
+                                nozzle_max=230, bed_temp=60, extra_colors=["00FF00"])
+        info = u1.detect_info(tag, fil)
+        self.assertEqual((info["VENDOR"], info["MAIN_TYPE"], info["SUB_TYPE"]),
+                         ("Sunlu", "PLA", "Silk"))
+        self.assertEqual((info["HOTEND_MIN_TEMP"], info["HOTEND_MAX_TEMP"], info["BED_TEMP"]),
+                         (200, 230, 60))
+        self.assertEqual((info["RGB_1"], info["RGB_2"], info["ALPHA"]), (0xFF0000, 0x00FF00, 0xFF))
+
+    def test_one_temperature_and_no_brand(self):
+        tag, fil = filament_tag("PETG", nozzle_max=240)
+        info = u1.detect_info(tag, fil)
+        self.assertEqual(info["VENDOR"], "Generic")
+        self.assertEqual((info["HOTEND_MIN_TEMP"], info["HOTEND_MAX_TEMP"]), (240, 240))
+        self.assertNotIn("BED_TEMP", info)
+
+    def test_mifare_card_type(self):
+        tag = Tag(b"\x80\xFD\xF6\x3E", "iso14443a", "mifare_classic", b"", sak=0x08)
+        self.assertEqual(u1.detect_info(tag, None)["CARD_TYPE"], "M1")
+
+    def test_incomplete_tag_sends_uid_only(self):
+        tag, fil = filament_tag()
+        tag.incomplete = True
+        self.assertNotIn("MAIN_TYPE", u1.detect_info(tag, fil))
+
+
+class PlatformTest(unittest.TestCase):
+    def test_spoolman_off_by_default(self):
+        plugin, _, _ = make_plugin()
+        self.assertFalse(plugin.use_spoolman)
+        self.assertIsNone(plugin.lane_data)
+        plugin, _, _ = make_plugin({"spoolman": True})
+        self.assertTrue(plugin.use_spoolman)
+
+    def test_watcher_requests_detecting_channels_once(self):
+        plugin, _, detect = make_plugin()
+        asked = []
+        plugin.request_slot_scan = asked.append
+        detect.state[1] = 1
+        plugin.platform._watch(100.)
+        plugin.platform._watch(100.25)
+        self.assertEqual(asked, [1])
+        detect.state[1] = 0
+        plugin.platform._watch(100.5)
+        detect.state[1] = 1
+        plugin.platform._watch(100.75)
+        self.assertEqual(asked, [1, 1])
+
+    def test_read_with_filament_marks_official(self):
+        plugin, gcode, detect = make_plugin()
+        detect.state[2] = 1
+        scan = plugin._process(text_tag("PETG:00FF00"))
+        plugin.platform.slot_read(2, scan)
+        info = detect.info[2]
+        self.assertEqual((info["MAIN_TYPE"], info["RGB_1"], info["OFFICIAL"]),
+                         ("PETG", 0x00FF00, True))
+        self.assertEqual(info["CARD_UID"], list(scan.tag.uid))
+        self.assertEqual(detect.state[2], 0)
+        self.assertIn("toolhead 3", gcode.info[-1])
+        self.assertIs(plugin.last, scan)
+
+    def test_plain_sticker_is_not_official(self):
+        plugin, _, detect = make_plugin()
+        scan = plugin._process(text_tag(""))
+        plugin.platform.slot_read(0, scan)
+        self.assertFalse(detect.info[0]["OFFICIAL"])
+        self.assertEqual(detect.info[0]["CARD_UID"], list(scan.tag.uid))
+
+    def test_empty_answer(self):
+        plugin, _, detect = make_plugin()
+        detect.state[3] = 1
+        detect.info[3]["MAIN_TYPE"] = "PLA"
+        plugin.platform.slot_empty(3)
+        self.assertEqual((detect.state[3], detect.info[3]["MAIN_TYPE"]), (0, "NONE"))
+
+    def test_refused_answer_is_reported(self):
+        plugin, gcode, detect = make_plugin()
+        original = detect._handle_filament_detect_set
+
+        def refuse(request):
+            request.params["info"]["BOGUS"] = 1
+            original(request)
+        detect._handle_filament_detect_set = refuse
+        plugin.platform.slot_read(0, plugin._process(text_tag("PLA:FF0000")))
+        self.assertIn("refused", gcode.info[-1])
+        self.assertIn("BOGUS", gcode.info[-1])
+
+    def test_slots_and_test_scan_assign(self):
+        plugin, gcode, detect = make_plugin()
+        slots = plugin._slots()
+        self.assertEqual(sorted(slots["slots"]), [1, 2, 3, 4])
+        self.assertTrue(slots["slots"][1]["loaded"])
+        self.assertFalse(slots["slots"][2]["loaded"])
+        self.assertEqual(slots["slots"][1]["material"], "")
+        # NFC_TEST_SCAN-style: prompt, then NFC_ASSIGN SLOT=2.
+        self.assertEqual(plugin._handle_scan(plugin._process(text_tag("ABS:123456"))), "prompt")
+        plugin._assign(plugin.pending, 2, gcode.respond_info)
+        self.assertEqual(detect.info[1]["MAIN_TYPE"], "ABS")
+        self.assertEqual(plugin._slots()["slots"][2]["color"], "123456")
+
+    def test_rescan_loaded_heads(self):
+        plugin, gcode, detect = make_plugin()
+        plugin.cmd_NFC_RESCAN(FakeGcmd())
+        self.assertEqual(detect.updates, [0, 2])
+        plugin.cmd_NFC_RESCAN(FakeGcmd(SLOT=4))
+        self.assertEqual(detect.updates, [0, 2, 3])
+
+    def test_status_lines_warn_about_openrfid(self):
+        plugin, _, _ = make_plugin()
+        old = u1.read_rfid_setting
+        u1.read_rfid_setting = lambda: "openrfid"
+        try:
+            self.assertIn("External", " ".join(plugin.platform.status_lines()))
+        finally:
+            u1.read_rfid_setting = old
+
+    def test_read_rfid_setting(self):
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".cfg", delete=False) as handle:
+            handle.write("[web]\nrfid: no\n\n[components]\nrfid: external  # x\ngui: helixscreen\n")
+        try:
+            self.assertEqual(u1.read_rfid_setting(handle.name), "external")
+        finally:
+            os.unlink(handle.name)
+        self.assertIsNone(u1.read_rfid_setting("/nonexistent/extended2.cfg"))
+
+
+class FakeGcmd(object):
+    def __init__(self, **params):
+        self.params = params
+
+    def get_int(self, name, default=None, **kw):
+        return int(self.params[name]) if name in self.params else default
+
+    def respond_info(self, msg):
+        pass
+
+
+class FakeSlotReader(object):
+    chip_type = "fm175xx"
+    path = "/dev/spidev2.0+1"
+
+    def __init__(self, tags):
+        self.tags = tags          # slot -> list of results, one per scan_slot
+        self.scans = []
+        self.closed = False
+
+    def describe(self):
+        return "fake U1 readers"
+
+    def scan_slot(self, slot):
+        self.scans.append(slot)
+        results = self.tags.get(slot, [])
+        return results.pop(0) if results else None
+
+    def close(self):
+        self.closed = True
+
+
+class SlotWorkerTest(unittest.TestCase):
+    def run_worker(self, plugin, reader, slots, wait=2.0):
+        plugin.platform.open_reader = lambda keysets: reader
+        plugin.platform.scan_interval = 0.
+        thread = threading.Thread(target=plugin._run_slots)
+        thread.start()
+        try:
+            for slot in slots:
+                plugin.request_slot_scan(slot)
+            deadline = time.time() + wait
+            while time.time() < deadline:
+                if not any(plugin.slot_scan_pending(s) for s in slots) and \
+                        all(s in plugin.platform.last_reads for s in slots):
+                    break
+                time.sleep(0.01)
+        finally:
+            plugin._stop.set()
+            with plugin._slot_cond:
+                plugin._slot_cond.notify_all()
+            thread.join(2.)
+
+    def test_reads_and_answers(self):
+        plugin, gcode, detect = make_plugin()
+        tag = text_tag("PLA:FF0000")
+        reader = FakeSlotReader({0: [None, None, tag]})
+        detect.state[0] = detect.state[1] = 1
+        self.run_worker(plugin, reader, [0, 1])
+        self.assertEqual(detect.info[0]["MAIN_TYPE"], "PLA")
+        self.assertEqual(detect.state, [0, 0, 0, 0])
+        self.assertEqual(reader.scans.count(0), 3)
+        self.assertEqual(reader.scans.count(1), plugin.platform.scan_tries)
+        self.assertEqual(plugin.platform.last_reads[1], "no tag")
+        self.assertEqual(plugin.reader_state, "connected")
+        self.assertTrue(reader.closed)
+
+    def test_disabled_answers_empty(self):
+        plugin, gcode, detect = make_plugin()
+        plugin.enabled = False
+        reader = FakeSlotReader({2: [text_tag("PLA:FF0000")]})
+        detect.state[2] = 1
+        self.run_worker(plugin, reader, [2])
+        self.assertEqual(reader.scans, [])
+        self.assertEqual(detect.info[2]["MAIN_TYPE"], "NONE")
+
+    def test_reader_that_will_not_open_answers_requests(self):
+        plugin, gcode, detect = make_plugin({"retry_interval": 1.})
+        from ffnfc.readers.base import ReaderError
+
+        def fail(keysets):
+            raise ReaderError("no FM175xx answers on the left side")
+        detect.state[0] = 1
+        plugin.request_slot_scan(0)
+        plugin.platform.open_reader = fail
+        thread = threading.Thread(target=plugin._run_slots)
+        thread.start()
+        time.sleep(0.2)
+        plugin._stop.set()
+        thread.join(3.)
+        self.assertEqual(detect.state[0], 0)
+        self.assertIn("reader not working", plugin.platform.last_reads[0])
+        self.assertEqual(plugin.reader_state, "searching")
+
+
+class FakeLine(object):
+    def __init__(self, log, name):
+        self.log, self.name = log, name
+
+    def open(self):
+        pass
+
+    def close(self):
+        pass
+
+    def set(self, value):
+        self.log.append((self.name, int(bool(value))))
+
+
+class CoilTest(unittest.TestCase):
+    def test_wiring_matches_openrfid(self):
+        # OpenRFID openrfid_u1_base.cfg: left = spidev2.1 + reset line 28,
+        # right = spidev2.0 + reset line 25.
+        reader = fm175xx.SnapmakerU1Readers()
+        left, right = reader.chips
+        self.assertEqual((left.t.path, left.reset_line.line_number), ("/dev/spidev2.1", 28))
+        self.assertEqual((right.t.path, right.reset_line.line_number), ("/dev/spidev2.0", 25))
+
+    def test_slot_selects_chip_and_coils(self):
+        reader = fm175xx.SnapmakerU1Readers()
+        log = []
+        reader.upper, reader.lower = FakeLine(log, "upper"), FakeLine(log, "lower")
+        used = []
+
+        class Chip(object):
+            def __init__(self, side):
+                self.side = side
+
+            def antenna(self, on):
+                log.append(("antenna%d" % self.side, int(on)))
+
+            def clear_bits(self, reg, mask):
+                pass
+        reader.chips = [Chip(0), Chip(1)]
+        old_activate, old_sleep = fm175xx.activate_iso14443a, fm175xx.time.sleep
+        fm175xx.activate_iso14443a = lambda chip: used.append(chip.side)
+        fm175xx.time.sleep = lambda s: None
+        try:
+            for slot in range(4):
+                del log[:]
+                self.assertIsNone(reader.scan_slot(slot))
+                upper = slot in (0, 2)
+                self.assertEqual(log[:2], [("upper", int(upper)), ("lower", int(not upper))])
+                self.assertEqual(log[-2:], [("upper", 0), ("lower", 0)])
+        finally:
+            fm175xx.activate_iso14443a, fm175xx.time.sleep = old_activate, old_sleep
+        self.assertEqual(used, [0, 0, 1, 1])
+
+
+if __name__ == "__main__":
+    unittest.main()

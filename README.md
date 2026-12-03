@@ -286,6 +286,40 @@ restarts Moonraker and Klipper. Other paths: `PRINTER_DATA=...` and
 
 `~/lanetag-nfc/klipper/uninstall.sh` removes it again.
 
+### Snapmaker U1 (Extended Firmware)
+
+**Experimental.** On a Snapmaker U1 running paxx12's
+[Extended Firmware](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware),
+LaneTag for Klipper can replace OpenRFID: it reads the U1's own four slot
+readers (two FM175xx chips) with no extra hardware.
+
+* A slot is read when the U1 asks for it: when filament is loaded, at
+  start-up for loaded heads, or on `FILAMENT_DT_UPDATE` /
+  `NFC_RESCAN [SLOT=<1-4>]`. The coils are not polled otherwise.
+* The result goes to Snapmaker's `filament_detect`, as OpenRFID sends it:
+  the tag's filament data (vendor, material, subtype, temperatures,
+  colors) and its UID, or only the UID for a plain sticker. The screen,
+  the slicer sync and PAXX SpoolLink take it from there.
+* **SpoolLink still does Spoolman**: it finds the spool that holds the
+  tag's UID and puts the spool's details on the head. LaneTag for Klipper's
+  own Spoolman handling is off here (`spoolman: True` turns on the lookup
+  for `NFC_STATUS`/`NFC_DUMP`).
+* `NFC_TEST_SCAN` and `NFC_QR_SCAN` ask which toolhead and send it the
+  same data.
+
+Install: copy the repository to `/oem/printer_data/lanetag-klipper` (the
+U1 has no git), then as root:
+
+```sh
+bash /oem/printer_data/lanetag-klipper/snapmaker_u1/install.sh
+```
+
+It links the Klipper module, adds `extended/klipper/lanetag_nfc.cfg`, sets
+**Filament Detection** to **External** (OpenRFID and the stock reader
+stop) and restarts Klipper. A firmware update removes the module link: run
+the installer again afterwards. `snapmaker_u1/uninstall.sh` puts the
+previous detection system (OpenRFID) back.
+
 ## Moving from zmod_nfc or KILN_NFC
 
 The Klipper section is now `[ff_nfc]` and the plugin is `ff_nfc` on both

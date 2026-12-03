@@ -1,0 +1,33 @@
+#!/bin/bash
+# Removes LaneTag for Klipper from the Snapmaker U1 and gives the readers
+# back to the detection system used before (OpenRFID unless install.sh
+# recorded something else). Leaves the repository directory in place.
+
+set -e
+
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+KLIPPER_DIR="${KLIPPER_DIR:-/home/lava/klipper}"
+EXTENDED="${EXTENDED:-/home/lava/printer_data/config/extended}"
+EXTENDED2_CFG="/oem/printer_data/config/extended/extended2.cfg"
+CONFIG_TOOL=/usr/local/bin/extended-config.py
+
+[ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
+
+rm -f "${KLIPPER_DIR}/klippy/extras/ff_nfc.py"
+if [ -f "${EXTENDED}/klipper/lanetag_nfc.cfg" ]; then
+    mv "${EXTENDED}/klipper/lanetag_nfc.cfg" "${EXTENDED}/lanetag_nfc.cfg.removed"
+fi
+
+before=openrfid
+[ -s "${REPO_DIR}/.rfid_before_install" ] && before=$(cat "${REPO_DIR}/.rfid_before_install")
+case "$before" in
+    openrfid|openrfid-generic|snapmaker|external) ;;
+    *) before=openrfid ;;
+esac
+echo "Filament Detection: $before"
+"$CONFIG_TOOL" add "$EXTENDED2_CFG" components rfid "$before"
+rm -f "${REPO_DIR}/.rfid_before_install"
+/etc/init.d/S59rfid-support restart
+/etc/init.d/S60klipper restart
+/etc/init.d/S99openrfid start || true
+echo "Done. Your settings were kept in ${EXTENDED}/lanetag_nfc.cfg.removed"
