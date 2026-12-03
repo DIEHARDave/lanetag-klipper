@@ -353,12 +353,29 @@ class SnapmakerU1Platform(object):
     def assign(self, scan, slot_number, slots, label, respond, run_gcode):
         channel = slot_number - 1
         info = detect_info(scan.tag, scan.filament)
-        if not scan.tag.uid and "MAIN_TYPE" not in info:
+        if not scan.tag.uid and "MAIN_TYPE" not in info and scan.spool is None:
             respond("NFC: %s has nothing the U1 can use" % scan.source())
             return
-        error = self._send(channel, info)
+        if scan.tag.uid or "MAIN_TYPE" in info:
+            error = self._send(channel, info)
+        else:
+            # A QR label naming only a spool: clear the head's card first.
+            error = self._send(channel)
         if error:
             raise self.printer.command_error("NFC: filament_detect refused it: %s" % error)
+        if scan.spool is not None and not scan.tag.uid:
+            # No UID for SpoolLink to look up (a QR label): load the spool by
+            # ID. SET_SPOOL_ID binds the head's current card UID to the
+            # spool, which is why the head's card was replaced (with none)
+            # just above: another spool's tag must not move to this one.
+            if self.printer.lookup_object("gcode_macro SET_SPOOL_ID", None) is None:
+                respond("NFC: %s now has %s; SpoolLink is not set up, so Spoolman spool %s"
+                        " was not loaded" % (label, scan.title(), scan.spool.get("id")))
+                return
+            run_gcode("SET_SPOOL_ID CHANNEL=%d SPOOL_ID=%d" % (channel, int(scan.spool["id"])))
+            respond("NFC: %s now has Spoolman spool %s (%s)"
+                    % (label, scan.spool.get("id"), scan.title()))
+            return
         if scan.spool is not None and scan.tag.uid:
             note = "; SpoolLink applies Spoolman spool %s" % scan.spool.get("id")
         elif scan.tag.uid:

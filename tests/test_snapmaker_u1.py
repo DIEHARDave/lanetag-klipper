@@ -203,6 +203,36 @@ class PlatformTest(unittest.TestCase):
         self.assertEqual(order, ["linked", "sent"])
         self.assertEqual(detect.info[1]["MAIN_TYPE"], "PETG")
 
+    def _qr_scan(self, plugin, spool_id=107):
+        from ffnfc.tag import KIND_QR, TECH_CAMERA
+        tag = Tag(b"", TECH_CAMERA, KIND_QR, b"web+spoolman:s-%d" % spool_id, reader="camera")
+        scan = klipper_plugin.Scan(tag, None, [])
+        scan.spool = {"id": spool_id, "extra": {}}
+        return scan
+
+    def test_qr_spool_label_clears_card_then_sets_spool_id(self):
+        plugin, gcode, detect = make_plugin()
+        plugin.printer.objects["gcode_macro SET_SPOOL_ID"] = object()
+        # Head 4 holds another spool's tag: it must not move to spool 107.
+        detect.info[3]["CARD_UID"] = [0x46, 0xCD, 0x61, 0xEB]
+        ran = []
+
+        def run_gcode(script):
+            ran.append((script, detect.info[3]["CARD_UID"]))
+        plugin._assign(self._qr_scan(plugin), 4, gcode.respond_info, run_gcode)
+        self.assertEqual(len(ran), 1)
+        script, uid_when_run = ran[0]
+        self.assertEqual(script, "SET_SPOOL_ID CHANNEL=3 SPOOL_ID=107")
+        self.assertFalse(uid_when_run)
+        self.assertIn("Spoolman spool 107", gcode.info[-1])
+
+    def test_qr_spool_label_without_spoollink(self):
+        plugin, gcode, _ = make_plugin()
+        ran = []
+        plugin._assign(self._qr_scan(plugin), 1, gcode.respond_info, ran.append)
+        self.assertEqual(ran, [])
+        self.assertIn("SpoolLink is not set up", gcode.info[-1])
+
     def test_after_lookup_without_spool_does_nothing(self):
         plugin, _, _ = make_plugin()
         tag, fil = filament_tag()
