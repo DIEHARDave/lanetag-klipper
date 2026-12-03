@@ -160,7 +160,8 @@ class FfNfc(object):
         self.assign_on_insert = config.getboolean("assign_on_insert", True)
         self.scan_while_printing = config.getboolean("scan_while_printing", False)
         self.use_spoolman = config.getboolean("spoolman", option_default(platform, "spoolman", True))
-        self.auto_create = config.getboolean("spoolman_auto_create", False)
+        self.auto_create = config.getboolean(
+            "spoolman_auto_create", option_default(platform, "spoolman_auto_create", False))
         self.bind_card_uid = config.getboolean("bind_card_uid", True)
         self.match_filament = config.getboolean("spoolman_match_filament", True)
         self.platform = make_platform(platform, self, config)
@@ -458,6 +459,14 @@ class FfNfc(object):
                     self._post(platform.slot_empty, slot, "")
                     continue
                 scan = self._process(tag)
+                # Work that must be done before the printer sees the read
+                # (the U1 binds the tag in Spoolman so SpoolLink finds it).
+                prepare = getattr(platform, "before_slot_read", None)
+                if prepare is not None:
+                    try:
+                        prepare(scan)
+                    except Exception:
+                        LOGGER.exception("ff_nfc: preparing the slot read failed")
                 self._post(platform.slot_read, slot, scan)
             finally:
                 self._slot_done()

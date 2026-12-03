@@ -300,10 +300,16 @@ readers (two FM175xx chips) with no extra hardware.
   the tag's filament data (vendor, material, subtype, temperatures,
   colors) and its UID, or only the UID for a plain sticker. The screen,
   the slicer sync and PAXX SpoolLink take it from there.
-* **SpoolLink still does Spoolman**: it finds the spool that holds the
-  tag's UID and puts the spool's details on the head. LaneTag for Klipper's
-  own Spoolman handling is off here (`spoolman: True` turns on the lookup
-  for `NFC_STATUS`/`NFC_DUMP`).
+* **SpoolLink puts the spool on the head**: it finds the spool that holds
+  the tag's UID in `card_uids` and puts the spool's details on the head.
+  Before the U1 sees a read, LaneTag for Klipper makes sure that spool
+  exists. It looks the UID up, or takes the one spool with the tag's vendor,
+  material and color. If no spool matches, it adds one
+  (`spoolman_auto_create: True`, the default here). Then it adds the UID to
+  the spool's `card_uids`. So a Snapmaker spool loaded for the first time
+  shows up in Spoolman, and SpoolLink no longer reports
+  `no spool found for card`. A tag without filament data (a plain sticker)
+  is not added. `spoolman: False` leaves Spoolman to SpoolLink alone.
 * `NFC_TEST_SCAN` and `NFC_QR_SCAN` ask which toolhead and send it the
   same data.
 

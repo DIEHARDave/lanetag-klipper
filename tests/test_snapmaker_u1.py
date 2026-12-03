@@ -129,12 +129,41 @@ class DetectInfoTest(unittest.TestCase):
 
 
 class PlatformTest(unittest.TestCase):
-    def test_spoolman_off_by_default(self):
+    def test_spoolman_and_auto_create_on_by_default(self):
         plugin, _, _ = make_plugin()
-        self.assertFalse(plugin.use_spoolman)
-        self.assertIsNone(plugin.lane_data)
-        plugin, _, _ = make_plugin({"spoolman": True})
         self.assertTrue(plugin.use_spoolman)
+        self.assertTrue(plugin.auto_create)
+        self.assertIsNone(plugin.lane_data)
+        plugin, _, _ = make_plugin({"spoolman": False, "spoolman_auto_create": False})
+        self.assertFalse(plugin.use_spoolman)
+        self.assertFalse(plugin.auto_create)
+
+    def test_before_slot_read_binds_found_spool(self):
+        plugin, _, _ = make_plugin()
+        tag, fil = filament_tag(brand="Snapmaker")
+        scan = klipper_plugin.Scan(tag, fil, [])
+        scan.spool = {"id": 7, "extra": {}}
+        calls = []
+
+        class FakeSpoolman(object):
+            def bind_uid(self, spool, uid, fmt=None):
+                calls.append((spool["id"], uid))
+                return {"id": 7, "extra": {"card_uids": '"%s"' % uid}}
+        plugin.spoolman = FakeSpoolman()
+        plugin.platform.before_slot_read(scan)
+        self.assertEqual(calls, [(7, "04DB3B3AD12A81")])
+        self.assertEqual(scan.spoolman_note, "tag linked")
+        # Already bound: nothing more.
+        plugin.platform.before_slot_read(scan)
+        self.assertEqual(len(calls), 1)
+
+    def test_before_slot_read_without_spool_does_nothing(self):
+        plugin, _, _ = make_plugin()
+        tag, fil = filament_tag()
+        scan = klipper_plugin.Scan(tag, fil, [])
+        plugin.spoolman = None   # would raise if used
+        plugin.platform.before_slot_read(scan)
+        self.assertIsNone(scan.spool)
 
     def test_watcher_requests_detecting_channels_once(self):
         plugin, _, detect = make_plugin()

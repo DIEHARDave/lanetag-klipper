@@ -15,11 +15,14 @@ FM175xx readers (readers/fm175xx.py) and answers the way OpenRFID does:
     card type;
   * no tag after the retries: an empty answer (channel only).
 
-Spoolman stays PAXX SpoolLink's job: SpoolLink sees the UID arrive in
-filament_detect, finds the spool that holds it, and writes the spool's
-details onto the head (as an "official" filament). So LaneTag for Klipper's own
-Spoolman handling defaults to off here ([ff_nfc] spoolman: True turns the
-lookup back on, for NFC_STATUS and NFC_DUMP; it never binds tags here).
+Spoolman: PAXX SpoolLink sees the UID arrive in filament_detect, finds the
+spool whose card_uids holds it, and writes the spool's details onto the
+head (as an "official" filament). A tag no spool holds gets "SpoolLink: E1
+no spool found for card ...". So before answering, LaneTag for Klipper
+finds the spool itself (by UID, or the one spool with the tag's vendor,
+material and color), creates it when there is none (spoolman_auto_create,
+on by default here) and adds the UID to its card_uids. SpoolLink then finds
+it. [ff_nfc] spoolman: False leaves Spoolman to SpoolLink alone.
 
 No slot prompt: a slot reader names its slot. NFC_TEST_SCAN and
 NFC_QR_SCAN still ask which toolhead, and send that head the same answer."""
@@ -28,6 +31,7 @@ import logging
 
 from ..decoders.materials import normalize
 from ..readers.fm175xx import SnapmakerU1Readers
+from ..spoolman import SpoolmanError, is_bound
 from ..tag import KIND_MIFARE_CLASSIC, KIND_TYPE2
 
 LOGGER = logging.getLogger("ff_nfc")
@@ -45,7 +49,7 @@ QR_WIDTH = 1024
 # The [ff_nfc] options only this platform reads.
 OPTIONS = ("slot_scan_tries", "slot_scan_interval")
 # Option defaults that differ from the other platforms.
-DEFAULTS = {"spoolman": False}
+DEFAULTS = {"spoolman_auto_create": True}
 
 
 def _rgb(hex_color):
@@ -227,12 +231,36 @@ class SnapmakerU1Platform(object):
             return str(request.failure)
         return None
 
+    def before_slot_read(self, scan):
+        """Worker thread, before the read goes to filament_detect: put the
+        tag's UID on the spool found (a spool created for it has it
+        already), so SpoolLink finds the spool by UID."""
+        core = self.core
+        spool = scan.spool
+        if spool is None or not core.bind_card_uid or not scan.uid \
+                or is_bound(spool, scan.uid):
+            return
+        try:
+            scan.spool = core.spoolman.bind_uid(spool, scan.uid, scan.tag_format) or spool
+            scan.spoolman_note = scan.spoolman_note or "tag linked"
+        except SpoolmanError as exc:
+            LOGGER.warning("ff_nfc: tag %s not linked to spool %s: %s",
+                           scan.uid, spool.get("id"), exc)
+            scan.spoolman_note = str(exc)
+
     def slot_read(self, channel, scan):
         """A tag was read at channel (worker result, on the reactor)."""
         self.core.last = scan
         info = detect_info(scan.tag, scan.filament)
         error = self._send(channel, info)
         uid = scan.tag.uid_hex if scan.tag.uid else "no UID"
+        spool = ""
+        if scan.spool is not None:
+            spool = ", Spoolman spool %s" % scan.spool.get("id")
+            if scan.spoolman_note:
+                spool += " (%s)" % scan.spoolman_note
+        elif scan.spoolman_note:
+            spool = ", Spoolman: %s" % scan.spoolman_note
         if "MAIN_TYPE" in info:
             text = "%s %s%s #%06X" % (info["VENDOR"], info["MAIN_TYPE"],
                                       (" " + info["SUB_TYPE"]) if info["SUB_TYPE"] else "",
@@ -244,7 +272,8 @@ class SnapmakerU1Platform(object):
             self.core.gcode.respond_info("NFC: toolhead %d: filament_detect refused the read: %s"
                                          % (channel + 1, error))
             return
-        self.core.gcode.respond_info("NFC: toolhead %d: %s, tag %s" % (channel + 1, text, uid))
+        self.core.gcode.respond_info("NFC: toolhead %d: %s, tag %s%s"
+                                     % (channel + 1, text, uid, spool))
 
     def slot_empty(self, channel, reason=""):
         """No tag answered at channel."""
