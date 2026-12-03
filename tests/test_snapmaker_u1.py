@@ -14,7 +14,7 @@ from ffnfc import klipper_plugin  # noqa: E402
 from ffnfc.platforms import snapmaker_u1 as u1  # noqa: E402
 from ffnfc.readers import fm175xx  # noqa: E402
 from ffnfc.tag import Filament, Tag  # noqa: E402
-from test_klipper_platform import (FakeConfig, FakeGcode, FakePrinter,  # noqa: E402
+from test_klipper_platform import (CommandError, FakeConfig, FakeGcode, FakePrinter,  # noqa: E402
                                    FakeWebhooks, text_tag)
 
 INFO_STRUCT = {"VENDOR": "NONE", "MAIN_TYPE": "NONE", "SUB_TYPE": "NONE", "HOTEND_MIN_TEMP": 0,
@@ -314,14 +314,46 @@ class PlatformTest(unittest.TestCase):
         plugin.cmd_NFC_RESCAN(FakeGcmd(SLOT=4))
         self.assertEqual(detect.updates, [0, 2, 3])
 
-    def test_status_lines_warn_about_openrfid(self):
-        plugin, _, _ = make_plugin()
+    def _with_setting(self, value):
         old = u1.read_rfid_setting
-        u1.read_rfid_setting = lambda: "openrfid"
-        try:
-            self.assertIn("External", " ".join(plugin.platform.status_lines()))
-        finally:
-            u1.read_rfid_setting = old
+        u1.read_rfid_setting = lambda: value
+        self.addCleanup(setattr, u1, "read_rfid_setting", old)
+        return make_plugin()
+
+    def test_idle_under_another_detection_system(self):
+        from ffnfc.readers.base import ReaderError
+        plugin, gcode, detect = self._with_setting("openrfid")
+        platform = plugin.platform
+        self.assertFalse(platform.active())
+        self.assertIsNone(platform._timer)          # no watcher: never answers
+        with self.assertRaises(ReaderError):        # never touches the readers
+            platform.open_reader(None)
+        with self.assertRaises(CommandError):
+            platform.rescan()
+        self.assertEqual(detect.updates, [])
+        self.assertIn("LaneTag for Klipper", " ".join(platform.status_lines()))
+
+    def test_active_settings(self):
+        for value in ("lanetag-klipper", "external", None):
+            plugin, _, _ = self._with_setting(value)
+            self.assertTrue(plugin.platform.active(), value)
+            self.assertIsNotNone(plugin.platform._timer)
+            self.assertFalse(any(line.startswith("Idle")
+                                 for line in plugin.platform.status_lines()))
+
+    def test_firmware_config_option(self):
+        import yaml
+        path = os.path.join(os.path.dirname(__file__), "..", "snapmaker_u1",
+                            "16_settings_lanetag_klipper.yaml")
+        with open(path) as handle:
+            data = yaml.safe_load(handle)
+        option = data["settings"]["snapmaker_components"]["items"]["rfid"]["options"][
+            u1.RFID_SETTING]
+        self.assertEqual(option["label"], "LaneTag for Klipper")
+        script = option["cmd"][-1]
+        self.assertIn("components rfid %s" % u1.RFID_SETTING, script)
+        self.assertIn("S99openrfid stop", script)
+        self.assertIn("S60klipper restart", script)
 
     def test_read_rfid_setting(self):
         import tempfile

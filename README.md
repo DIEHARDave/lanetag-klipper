@@ -321,9 +321,18 @@ U1 has no git), then as root:
 bash /oem/printer_data/lanetag-klipper/snapmaker_u1/install.sh
 ```
 
-It links the Klipper module, adds `extended/klipper/lanetag_nfc.cfg`, sets
-**Filament Detection** to **External** (OpenRFID and the stock reader
-stop) and restarts Klipper.
+It links the Klipper module, adds `extended/klipper/lanetag_nfc.cfg`, adds
+a **LaneTag for Klipper** choice to Firmware Config's **Filament
+Detection** setting and picks it (OpenRFID and the stock reader stop), and
+restarts Klipper.
+
+**Filament Detection** is then the switch. LaneTag for Klipper reads the
+heads only while it is **LaneTag for Klipper** (or **External**). Pick
+**Snapmaker** or **OpenRFID** there and it goes idle and leaves the readers
+alone; `NFC_STATUS` says so. Pick **LaneTag for Klipper** again to switch
+back. The choice comes from a file the installer copies into the
+firmware's `firmware-config/functions` folder, so a firmware update
+removes it, together with the module link.
 
 Extended Firmware resets the root file system on every reboot, which would
 remove the module link, and Klipper would then stop on the unknown
@@ -333,8 +342,9 @@ outside `/oem` are kept as well. **Reset Extended** in Firmware Config
 removes the flag again. A firmware update still removes the module link, so
 run the installer again afterwards.
 
-`snapmaker_u1/uninstall.sh` puts the previous detection system (OpenRFID)
-back. It removes `/oem/.debug` only if the installer created it.
+`snapmaker_u1/uninstall.sh` removes the Firmware Config choice and puts the
+previous detection system (OpenRFID) back. It removes `/oem/.debug` only if
+the installer created it.
 
 ## Moving from zmod_nfc or KILN_NFC
 

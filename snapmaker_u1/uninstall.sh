@@ -10,10 +10,15 @@ KLIPPER_DIR="${KLIPPER_DIR:-/home/lava/klipper}"
 EXTENDED="${EXTENDED:-/home/lava/printer_data/config/extended}"
 EXTENDED2_CFG="/oem/printer_data/config/extended/extended2.cfg"
 CONFIG_TOOL=/usr/local/bin/extended-config.py
+FUNCTIONS_FILE=/usr/local/share/firmware-config/functions/16_settings_lanetag_klipper.yaml
 
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
 
 rm -f "${KLIPPER_DIR}/klippy/extras/ff_nfc.py"
+if [ -f "$FUNCTIONS_FILE" ]; then
+    rm -f "$FUNCTIONS_FILE"
+    /etc/init.d/S99firmware-config restart > /dev/null 2>&1 || true
+fi
 if [ -f "${EXTENDED}/klipper/lanetag_nfc.cfg" ]; then
     mv "${EXTENDED}/klipper/lanetag_nfc.cfg" "${EXTENDED}/lanetag_nfc.cfg.removed"
 fi

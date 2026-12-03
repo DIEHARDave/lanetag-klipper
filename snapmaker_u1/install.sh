@@ -12,9 +12,10 @@
 # without it every reboot drops the link and Klipper stops on the unknown
 # [ff_nfc] section; Extended Firmware's "Reset Extended" removes the flag);
 # a firmware update still removes the link: run this again afterwards; puts
-# lanetag_nfc.cfg into extended/klipper/, sets Extended Firmware's
-# "Filament Detection" to External (stops OpenRFID and keeps the stock
-# reader off) and restarts Klipper. snapmaker_u1/uninstall.sh undoes it.
+# lanetag_nfc.cfg into extended/klipper/; adds "LaneTag for Klipper" to
+# Firmware Config's "Filament Detection" and picks it (stops OpenRFID and
+# keeps the stock reader off; another choice there makes LaneTag for
+# Klipper idle) and restarts Klipper. snapmaker_u1/uninstall.sh undoes it.
 # Running it again is safe.
 
 set -e
@@ -25,6 +26,9 @@ EXTENDED="${EXTENDED:-/home/lava/printer_data/config/extended}"
 EXTENDED2_CFG="/oem/printer_data/config/extended/extended2.cfg"
 CFG="${EXTENDED}/klipper/lanetag_nfc.cfg"
 CONFIG_TOOL=/usr/local/bin/extended-config.py
+FUNCTIONS_DIR=/usr/local/share/firmware-config/functions
+FUNCTIONS_FILE=16_settings_lanetag_klipper.yaml
+RFID_SETTING=lanetag-klipper
 
 msg() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -59,12 +63,21 @@ if [ ! -f "$CFG" ]; then
     chown lava:lava "$CFG" 2> /dev/null || true
 fi
 
-msg "Filament Detection: External (OpenRFID off, stock reader off)"
-previous=$("$CONFIG_TOOL" get "$EXTENDED2_CFG" components rfid snapmaker 2> /dev/null || true)
-if [ "$previous" != "external" ]; then
-    echo "$previous" > "${REPO_DIR}/.rfid_before_install"
-    "$CONFIG_TOOL" add "$EXTENDED2_CFG" components rfid external
+if [ -d "$FUNCTIONS_DIR" ]; then
+    msg "Adding 'LaneTag for Klipper' to Firmware Config's Filament Detection"
+    install -m 644 "${REPO_DIR}/snapmaker_u1/${FUNCTIONS_FILE}" "${FUNCTIONS_DIR}/${FUNCTIONS_FILE}"
+    /etc/init.d/S99firmware-config restart > /dev/null 2>&1 || true
+else
+    msg "No Firmware Config on this firmware: Filament Detection stays a file setting"
 fi
+
+msg "Filament Detection: LaneTag for Klipper (OpenRFID off, stock reader off)"
+previous=$("$CONFIG_TOOL" get "$EXTENDED2_CFG" components rfid snapmaker 2> /dev/null || true)
+case "$previous" in
+    "$RFID_SETTING"|external) ;;
+    *) echo "$previous" > "${REPO_DIR}/.rfid_before_install" ;;
+esac
+"$CONFIG_TOOL" add "$EXTENDED2_CFG" components rfid "$RFID_SETTING"
 /etc/init.d/S99openrfid stop || true
 /etc/init.d/S59rfid-support restart
 

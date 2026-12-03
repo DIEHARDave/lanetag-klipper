@@ -25,11 +25,19 @@ on by default here) and adds the UID to its card_uids. SpoolLink then finds
 it. [ff_nfc] spoolman: False leaves Spoolman to SpoolLink alone.
 
 No slot prompt: a slot reader names its slot. NFC_TEST_SCAN and
-NFC_QR_SCAN still ask which toolhead, and send that head the same answer."""
+NFC_QR_SCAN still ask which toolhead, and send that head the same answer.
+
+The readers are used only while Extended Firmware's "Filament Detection"
+is "LaneTag for Klipper" (rfid: lanetag-klipper, a choice install.sh adds
+to Firmware Config) or "External". Any other choice (Snapmaker's reader,
+OpenRFID) uses the same readers, so LaneTag for Klipper stays idle then:
+the setting is a real switch. Firmware Config restarts Klipper on a
+change, and the setting is read when Klipper is ready."""
 
 import logging
 
 from ..decoders.materials import normalize
+from ..readers.base import ReaderError
 from ..readers.fm175xx import SnapmakerU1Readers
 from ..spoolman import SpoolmanError, is_bound
 from ..tag import KIND_MIFARE_CLASSIC, KIND_TYPE2
@@ -44,6 +52,9 @@ SCAN_TRIES = 20
 SCAN_INTERVAL = 0.2
 MIN_TEMP, MAX_TEMP = 150, 350
 EXTENDED2_CFG = "/oem/printer_data/config/extended/extended2.cfg"
+# Filament Detection values under which LaneTag for Klipper reads the heads.
+RFID_SETTING = "lanetag-klipper"
+ACTIVE_SETTINGS = (RFID_SETTING, "external")
 QR_URL = "http://127.0.0.1/webcam/snapshot.jpg"   # paxx12 camera (stream-http.py)
 QR_WIDTH = 1024
 # The [ff_nfc] options only this platform reads.
@@ -170,10 +181,23 @@ class SnapmakerU1Platform(object):
         self._timer = None
         self._asked = set()          # channels whose read is queued or running
         self.last_reads = {}         # channel -> short text of the last answer
+        self.rfid = None             # Filament Detection when Klipper got ready
+
+    def active(self):
+        """Whether Filament Detection hands the readers to LaneTag for
+        Klipper (no extended2.cfg: not the Extended Firmware, so yes)."""
+        return self.rfid is None or self.rfid in ACTIVE_SETTINGS
+
+    def _inactive_text(self):
+        return ("Filament Detection is %r in Firmware Config; pick 'LaneTag for Klipper'"
+                " there to use LaneTag for Klipper" % self.rfid)
 
     # Reader -----------------------------------------------------------------
 
     def open_reader(self, keysets_for_uid):
+        if not self.active():
+            # Another detection system has the readers: do not touch them.
+            raise ReaderError(self._inactive_text())
         reader = SnapmakerU1Readers(keysets_for_uid)
         reader.open()
         return reader
@@ -184,9 +208,13 @@ class SnapmakerU1Platform(object):
         pass
 
     def ready(self):
+        self.rfid = read_rfid_setting()
         self.detect = self.printer.lookup_object("filament_detect", None)
         if self.detect is None:
             LOGGER.warning("ff_nfc: no filament_detect object; this is not a Snapmaker U1")
+            return
+        if not self.active():
+            LOGGER.info("ff_nfc: idle: %s", self._inactive_text())
             return
         reactor = self.core.reactor
         self._timer = reactor.register_timer(self._watch, reactor.monotonic() + WATCH_INTERVAL)
@@ -292,6 +320,9 @@ class SnapmakerU1Platform(object):
         default); the watcher then reads them."""
         if self.detect is None:
             return []
+        if not self.active():
+            # Nothing would answer while LaneTag for Klipper is idle.
+            raise self.printer.command_error("NFC: " + self._inactive_text())
         if channels is None:
             slots = self.slots()["slots"]
             channels = [n - 1 for n, s in sorted(slots.items()) if s["loaded"]]
@@ -390,10 +421,8 @@ class SnapmakerU1Platform(object):
 
     def status_lines(self):
         lines = []
-        rfid = read_rfid_setting()
-        if rfid is not None and rfid != "external":
-            lines.append("Extended Firmware 'Filament Detection' is %r: set it to External"
-                         " (OpenRFID or the stock reader would use the same readers)" % rfid)
+        if not self.active():
+            lines.append("Idle: " + self._inactive_text())
         if self.detect is None:
             lines.append("No filament_detect object (not a Snapmaker U1?)")
         for channel in range(CHANNELS):
