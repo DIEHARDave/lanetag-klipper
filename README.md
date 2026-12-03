@@ -765,11 +765,15 @@ the Spoolman lookup and the slot prompt.
 | `NFC_QR_SCAN [TIME=<s>]` | Read a Spoolman QR label with the printer camera (the `SCAN_QR_LABEL` macro runs this). |
 | `NFC_QR_CANCEL` | Stop looking for a QR label. |
 | `NFC_ENABLE` / `NFC_DISABLE` | Resume or ignore scans. |
+| `NFC_SCREEN CLIENT=<name> LEASE=<s>` | For a printer screen that draws its own slot picker, such as [LaneTag for HelixScreen](https://github.com/DIEHARDave/lanetag-helixscreen). While the lease lasts, no slot prompt goes to Mainsail or Fluidd. The screen renews it; when it runs out, the prompt goes to the web UI again, also for a tag already waiting. `LEASE=0` ends it. |
 
 `printer.ff_nfc` reports `state`, `reader`, `error`, `pending`,
 `qr_scanning`, `remote` (the outcome of the last network reader scan) and
 the `last` scan (UID, format, material, color, spool ID) for macros and
-other clients. A QR scan has an empty UID.
+other clients. A QR scan has an empty UID. `screen` names the screen holding
+the slot prompt (empty when none does), and while a tag waits, `choices`
+holds what the prompt offers: `hint`, `create_spool`, and `slots` (each with
+`slot`, `label`, `material`, `color`, `loaded`).
 
 ## Testing a reader without Klipper
 

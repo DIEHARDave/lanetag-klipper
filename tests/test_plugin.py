@@ -230,6 +230,48 @@ class PluginTest(unittest.TestCase):
         self.assertIsNone(plugin.pending)
         self.assertIn("// action:prompt_end", gcode.raw)
 
+    def test_screen_takes_over_the_prompt(self):
+        plugin, gcode, _ = make_plugin({"prompt_timeout": 60})
+        gcode.commands["NFC_SCREEN"](FakeGcmd(gcode, CLIENT="helixscreen", LEASE=90))
+        self.scan(plugin, "PETG:00FF00")
+        self.assertEqual([r for r in gcode.raw if "prompt_" in r], [])
+        status = plugin.get_status(plugin.reactor.monotonic())
+        self.assertEqual(status["screen"], "helixscreen")
+        self.assertTrue(status["pending"])
+        choices = status["choices"]
+        self.assertEqual([c["slot"] for c in choices["slots"]], [1, 2, 3, 4])
+        self.assertEqual(choices["slots"][1],
+                         {"slot": 2, "label": "Slot 2", "material": "PLA", "color": "FFFFFF",
+                          "loaded": False})
+        self.assertTrue(choices["hint"].startswith("Choose the "))
+        gcode.commands["NFC_ASSIGN"](FakeGcmd(gcode, SLOT=2))
+        self.assertIsNone(plugin.get_status(plugin.reactor.monotonic())["choices"])
+        self.assertNotIn("// action:prompt_end", gcode.raw)
+
+    def test_web_prompt_returns_when_the_screen_lease_ends(self):
+        plugin, gcode, _ = make_plugin({"prompt_timeout": 60})
+        gcode.commands["NFC_SCREEN"](FakeGcmd(gcode, CLIENT="helixscreen", LEASE=10))
+        self.scan(plugin, "PLA:112233")
+        plugin._tick(plugin.reactor.monotonic() + 5)
+        self.assertNotIn("// action:prompt_show", gcode.raw)
+        plugin._tick(plugin.reactor.monotonic() + 20)
+        self.assertIn("// action:prompt_show", gcode.raw)
+        self.assertEqual(plugin.get_status(plugin.reactor.monotonic() + 20)["screen"], "")
+        # the time left is kept: still times out 60 s after the scan
+        plugin._tick(plugin.reactor.monotonic() + 61)
+        self.assertIsNone(plugin.pending)
+
+    def test_screen_lease_moves_an_open_web_prompt(self):
+        plugin, gcode, _ = make_plugin()
+        self.scan(plugin, "PLA:112233")
+        self.assertIn("// action:prompt_show", gcode.raw)
+        gcode.commands["NFC_SCREEN"](FakeGcmd(gcode, CLIENT="helixscreen", LEASE=90))
+        self.assertEqual(gcode.raw[-1], "// action:prompt_end")
+        self.assertIsNotNone(plugin.pending)
+        gcode.commands["NFC_SCREEN"](FakeGcmd(gcode, CLIENT="helixscreen", LEASE=0))
+        plugin._tick(plugin.reactor.monotonic())
+        self.assertEqual(gcode.raw[-1], "// action:prompt_show")
+
     def test_afclite_handles_spoolman_spools(self):
         plugin, gcode, _ = make_plugin(afclite=True)
         scan = plugin._process(type2_tag(text_record("PLA:112233")))

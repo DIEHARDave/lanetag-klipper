@@ -212,6 +212,11 @@ class FfNfc(object):
         self.pending = None          # Scan waiting for a slot
         self.prompt_open = False
         self._prompt_deadline = None
+        self._choices = None         # the slots offered for the pending scan
+        # A printer screen (the HelixScreen plugin) that shows its own slot
+        # picker holds a lease; while it lasts, no web prompt is sent.
+        self._screen = ""
+        self._screen_until = 0.
         self._slots_before = {}
         self._timer = None
         self._thread = None
@@ -231,6 +236,8 @@ class FfNfc(object):
                                " or LANE=<lane>"),
                 ("NFC_CANCEL", "Dismiss the NFC slot prompt"),
                 ("NFC_PROMPT", "Show the slot prompt for the last scanned tag again"),
+                ("NFC_SCREEN", "A printer screen shows the slot picker instead of the web"
+                               " prompt: NFC_SCREEN CLIENT=<name> LEASE=<s> (0 ends it)"),
                 ("NFC_CREATE_SPOOL", "Add the scanned tag's filament to Spoolman"),
                 ("NFC_DUMP", "Print everything read from the last tag (RAW=1 adds memory)"),
                 ("NFC_RESCAN", "Read the tag on the reader again"),
@@ -651,8 +658,45 @@ class FfNfc(object):
     def _prompt(self, line):
         self.gcode.respond_raw("// action:" + line.replace("\n", " "))
 
-    def _show_prompt(self, scan, slots=None):
+    def _screen_active(self, eventtime=None):
+        if eventtime is None:
+            eventtime = self.reactor.monotonic()
+        return bool(self._screen) and eventtime < self._screen_until
+
+    def _show_prompt(self, scan, slots=None, keep_deadline=False, eventtime=None):
         slots = slots or self._slots()
+        self._qr_prompt = False      # this prompt replaces the camera one
+        self._choices = {
+            "hint": self._slot_hint(slots),
+            "create_spool": bool(scan.spool is None and scan.filament is not None
+                                 and scan.filament.material and self._spoolman_available()),
+            "slots": [{"slot": n, "label": self._slot_label(slots, n),
+                       "material": slots["slots"][n]["material"]
+                       if str(slots["slots"][n]["material"]).upper() not in UNSET_MATERIALS else "",
+                       "color": slots["slots"][n]["color"],
+                       "loaded": bool(slots["slots"][n]["loaded"])}
+                      for n in sorted(slots["slots"])],
+        }
+        if self._screen_active(eventtime):
+            # The screen draws its own picker from get_status()["choices"].
+            if self.prompt_open:
+                self._prompt("prompt_end")
+            self.prompt_open = False
+        else:
+            self._show_web_prompt(scan, slots)
+        if not keep_deadline:
+            self._prompt_deadline = (self.reactor.monotonic() + self.prompt_timeout
+                                     if self.prompt_timeout else None)
+        if self._timer is not None:
+            self.reactor.update_timer(self._timer, self.reactor.monotonic() + INSERT_POLL)
+
+    def _slot_hint(self, slots):
+        hint = "Choose the %s" % self.platform.slot_word(slots)
+        if self.assign_on_insert and slots["presence"]:
+            hint += ", or insert the filament into an empty one"
+        return hint
+
+    def _show_web_prompt(self, scan, slots):
         clean = lambda text: str(text).replace("|", "/")
         self._prompt("prompt_begin NFC: %s" % clean(scan.title()))
         details = []
@@ -667,12 +711,8 @@ class FfNfc(object):
             details.append(scan.spoolman_note)
         if scan.filament is not None:
             details.append(scan.filament.fmt + (" QR code" if scan.is_qr else " tag"))
-        self._qr_prompt = False      # this prompt replaces the camera one
         self._prompt("prompt_text %s" % clean(" - ".join(details)))
-        hint = "Choose the %s" % self.platform.slot_word(slots)
-        if self.assign_on_insert and slots["presence"]:
-            hint += ", or insert the filament into an empty one"
-        self._prompt("prompt_text %s" % hint)
+        self._prompt("prompt_text %s" % self._slot_hint(slots))
         numbers = sorted(slots["slots"])
         for index, n in enumerate(numbers):
             if index % 4 == 0:
@@ -685,22 +725,18 @@ class FfNfc(object):
             self._prompt("prompt_button %s|NFC_ASSIGN SLOT=%d|%s" % (clean(label), n, style))
             if index % 4 == 3 or index == len(numbers) - 1:
                 self._prompt("prompt_button_group_end")
-        if scan.spool is None and scan.filament is not None and scan.filament.material \
-                and self._spoolman_available():
+        if self._choices["create_spool"]:
             self._prompt("prompt_footer_button Add to Spoolman|NFC_CREATE_SPOOL|info")
         self._prompt("prompt_footer_button Cancel|NFC_CANCEL|error")
         self._prompt("prompt_show")
         self.prompt_open = True
-        self._prompt_deadline = (self.reactor.monotonic() + self.prompt_timeout
-                                 if self.prompt_timeout else None)
-        if self._timer is not None:
-            self.reactor.update_timer(self._timer, self.reactor.monotonic() + INSERT_POLL)
 
     def _close_prompt(self):
         if self.prompt_open:
             self._prompt("prompt_end")
         self.prompt_open = False
         self.pending = None
+        self._choices = None
         self._prompt_deadline = None
         if self._timer is not None:
             self.reactor.update_timer(self._timer, self.reactor.NEVER)
@@ -714,6 +750,10 @@ class FfNfc(object):
             self.gcode.respond_info("NFC: no slot chosen for %s" % self.pending.title())
             self._close_prompt()
             return self.reactor.NEVER
+        if not self.prompt_open and not self._screen_active(eventtime):
+            # The screen that drew the picker went away: fall back to the web
+            # prompt, keeping the time left.
+            self._show_prompt(self.pending, keep_deadline=True, eventtime=eventtime)
         if self.assign_on_insert:
             slots = self._slots()
             if slots["presence"]:
@@ -883,6 +923,24 @@ class FfNfc(object):
         slots = self._slots()
         self._slots_before = {n: s["loaded"] for n, s in slots["slots"].items()}
         self._show_prompt(self.last, slots)
+
+    def cmd_NFC_SCREEN(self, gcmd):
+        """A printer screen takes over the slot prompt for LEASE seconds and
+        renews it while it runs; when the lease ends, the web prompt is back."""
+        client = gcmd.get("CLIENT", "screen").strip()[:40] or "screen"
+        lease = gcmd.get_float("LEASE", 90., minval=0., maxval=3600.)
+        now = self.reactor.monotonic()
+        if lease <= 0.:
+            if client == self._screen:
+                self._screen, self._screen_until = "", 0.
+        else:
+            self._screen, self._screen_until = client, now + lease
+            if self.prompt_open and self.pending is not None:
+                # A web prompt already up moves to the screen.
+                self._prompt("prompt_end")
+                self.prompt_open = False
+        if self.pending is not None and self._timer is not None:
+            self.reactor.update_timer(self._timer, now)
 
     def cmd_NFC_CREATE_SPOOL(self, gcmd):
         scan = self.pending or self.last
@@ -1203,6 +1261,9 @@ class FfNfc(object):
             "pending": self.pending is not None,
             "qr_scanning": self._qr_process is not None,
             "last": self.last.summary() if self.last is not None else None,
+            # The printer screen holding the slot prompt, and what it offers.
+            "screen": self._screen if self._screen_active(eventtime) else "",
+            "choices": self._choices if self.pending is not None else None,
         }
 
 
