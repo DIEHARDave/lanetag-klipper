@@ -7,8 +7,11 @@
 #
 #   bash /home/lava/printer_data/lanetag-klipper/snapmaker_u1/install.sh
 #
-# What it does: links the Klipper module into klippy/extras (a firmware
-# update removes that link: run this again afterwards), puts
+# What it does: links the Klipper module into klippy/extras; makes the
+# root overlay survive reboots by creating /oem/.debug (paxx12's flag:
+# without it every reboot drops the link and Klipper stops on the unknown
+# [ff_nfc] section; Extended Firmware's "Reset Extended" removes the flag);
+# a firmware update still removes the link: run this again afterwards; puts
 # lanetag_nfc.cfg into extended/klipper/, sets Extended Firmware's
 # "Filament Detection" to External (stops OpenRFID and keeps the stock
 # reader off) and restarts Klipper. snapmaker_u1/uninstall.sh undoes it.
@@ -42,6 +45,13 @@ esac
 msg "Linking the Klipper module"
 ln -sfn "${REPO_DIR}/snapmaker_u1/ff_nfc.py" "${KLIPPER_DIR}/klippy/extras/ff_nfc.py"
 chown -h lava:lava "${KLIPPER_DIR}/klippy/extras/ff_nfc.py" 2> /dev/null || true
+
+if [ ! -f /oem/.debug ]; then
+    msg "Keeping the root overlay across reboots (/oem/.debug)"
+    touch /oem/.debug
+    touch "${REPO_DIR}/.debug_set_by_install"
+    sync
+fi
 
 msg "Adding ${CFG}"
 if [ ! -f "$CFG" ]; then

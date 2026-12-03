@@ -27,6 +27,12 @@ esac
 echo "Filament Detection: $before"
 "$CONFIG_TOOL" add "$EXTENDED2_CFG" components rfid "$before"
 rm -f "${REPO_DIR}/.rfid_before_install"
+# The overlay flag only goes if install.sh set it (other changes may need it).
+if [ -f "${REPO_DIR}/.debug_set_by_install" ]; then
+    rm -f /oem/.debug "${REPO_DIR}/.debug_set_by_install"
+    sync
+    echo "Removed /oem/.debug: the root overlay resets again on the next reboot"
+fi
 /etc/init.d/S59rfid-support restart
 /etc/init.d/S60klipper restart
 /etc/init.d/S99openrfid start || true
