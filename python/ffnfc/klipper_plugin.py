@@ -466,14 +466,6 @@ class FfNfc(object):
                     self._post(platform.slot_empty, slot, "")
                     continue
                 scan = self._process(tag)
-                # Work that must be done before the printer sees the read
-                # (the U1 binds the tag in Spoolman so SpoolLink finds it).
-                prepare = getattr(platform, "before_slot_read", None)
-                if prepare is not None:
-                    try:
-                        prepare(scan)
-                    except Exception:
-                        LOGGER.exception("ff_nfc: preparing the slot read failed")
                 self._post(platform.slot_read, slot, scan)
             finally:
                 self._slot_done()
@@ -497,7 +489,20 @@ class FfNfc(object):
         return True
 
     def _process(self, tag):
-        """Decode a tag and find its spool (worker thread)."""
+        """Decode a tag and find its spool (worker thread: a slot read, a
+        network reader's scan or a QR label). A platform's after_lookup
+        then runs before the printer sees the scan (the U1 links the tag
+        to the spool in Spoolman so SpoolLink finds it)."""
+        scan = self._lookup(tag)
+        after = getattr(self.platform, "after_lookup", None)
+        if after is not None:
+            try:
+                after(scan)
+            except Exception:
+                LOGGER.exception("ff_nfc: after_lookup failed")
+        return scan
+
+    def _lookup(self, tag):
         filament, records = decoders.decode(tag, self.settings, self.disabled_formats)
         scan = Scan(tag, filament, records)
         LOGGER.info("ff_nfc: read %s -> %s", tag.describe(),

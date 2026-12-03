@@ -138,7 +138,7 @@ class PlatformTest(unittest.TestCase):
         self.assertFalse(plugin.use_spoolman)
         self.assertFalse(plugin.auto_create)
 
-    def test_before_slot_read_binds_found_spool(self):
+    def test_after_lookup_binds_found_spool(self):
         plugin, _, _ = make_plugin()
         tag, fil = filament_tag(brand="Snapmaker")
         scan = klipper_plugin.Scan(tag, fil, [])
@@ -150,11 +150,11 @@ class PlatformTest(unittest.TestCase):
                 calls.append((spool["id"], uid))
                 return {"id": 7, "extra": {"card_uids": '"%s"' % uid}}
         plugin.spoolman = FakeSpoolman()
-        plugin.platform.before_slot_read(scan)
+        plugin.platform.after_lookup(scan)
         self.assertEqual(calls, [(7, "04DB3B3AD12A81")])
         self.assertEqual(scan.spoolman_note, "tag linked")
         # Already bound: nothing more.
-        plugin.platform.before_slot_read(scan)
+        plugin.platform.after_lookup(scan)
         self.assertEqual(len(calls), 1)
 
     def test_waits_for_moonraker_spoolman_after_start(self):
@@ -186,12 +186,29 @@ class PlatformTest(unittest.TestCase):
         self.assertFalse(plugin._wait_for_spoolman())
         self.assertLess(time.monotonic() - started, 0.5)
 
-    def test_before_slot_read_without_spool_does_nothing(self):
+    def test_every_lookup_links_before_the_head_gets_it(self):
+        # A network (LaneTag Wi-Fi) scan, a QR label and a slot read all
+        # go through _process, which runs after_lookup.
+        plugin, gcode, detect = make_plugin()
+        order = []
+        plugin.platform.after_lookup = lambda scan: order.append("linked")
+        original = detect._handle_filament_detect_set
+
+        def record(request):
+            order.append("sent")
+            original(request)
+        detect._handle_filament_detect_set = record
+        scan = plugin._process(text_tag("PETG:00FF00"))
+        self.assertEqual(plugin._handle_scan(scan, slot=2), "assigned")
+        self.assertEqual(order, ["linked", "sent"])
+        self.assertEqual(detect.info[1]["MAIN_TYPE"], "PETG")
+
+    def test_after_lookup_without_spool_does_nothing(self):
         plugin, _, _ = make_plugin()
         tag, fil = filament_tag()
         scan = klipper_plugin.Scan(tag, fil, [])
         plugin.spoolman = None   # would raise if used
-        plugin.platform.before_slot_read(scan)
+        plugin.platform.after_lookup(scan)
         self.assertIsNone(scan.spool)
 
     def test_watcher_requests_detecting_channels_once(self):

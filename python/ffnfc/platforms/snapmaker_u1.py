@@ -231,10 +231,11 @@ class SnapmakerU1Platform(object):
             return str(request.failure)
         return None
 
-    def before_slot_read(self, scan):
-        """Worker thread, before the read goes to filament_detect: put the
-        tag's UID on the spool found (a spool created for it has it
-        already), so SpoolLink finds the spool by UID."""
+    def after_lookup(self, scan):
+        """Worker thread, before any read goes to filament_detect (a slot
+        read, a LaneTag Wi-Fi scan, a QR label): put the tag's UID on the
+        spool found (a spool created for it has it already), so SpoolLink
+        finds the spool by UID."""
         core = self.core
         spool = scan.spool
         if spool is None or not core.bind_card_uid or not scan.uid \
@@ -358,9 +359,13 @@ class SnapmakerU1Platform(object):
         error = self._send(channel, info)
         if error:
             raise self.printer.command_error("NFC: filament_detect refused it: %s" % error)
-        respond("NFC: %s now has %s%s" % (
-            label, scan.title(),
-            "; SpoolLink looks up tag %s in Spoolman" % scan.tag.uid_hex if scan.tag.uid else ""))
+        if scan.spool is not None and scan.tag.uid:
+            note = "; SpoolLink applies Spoolman spool %s" % scan.spool.get("id")
+        elif scan.tag.uid:
+            note = "; SpoolLink looks up tag %s in Spoolman" % scan.tag.uid_hex
+        else:
+            note = ""
+        respond("NFC: %s now has %s%s" % (label, scan.title(), note))
 
     def lane_data_producer(self):
         """filament_detect / print_task_config hold the U1's slot data."""
