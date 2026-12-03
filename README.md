@@ -180,10 +180,6 @@ found, and says what is missing if it isn't. Fluidd > Settings > Software
 Updates then lists `ff_nfc`. After an update, `RESTART` Klipper: when
 `root/` changed, Kiln runs `root/update.sh` by itself.
 
-On the `kiln-v1` branch from the Kiln 1.0 test builds? Switch the clone
-to `main`, or Software Updates marks it invalid:
-`su klipper -s /bin/sh -c 'git -C /data/ad5x/plugins/ff_nfc checkout main'`.
-
 **The root part** (`root/`) is needed for USB readers and for the scan
 beep on the stock kernel (see [Beeps](#beeps)); network readers work
 without it. Kiln's `/dev/bus/usb` nodes belong to root, and a plugin runs
