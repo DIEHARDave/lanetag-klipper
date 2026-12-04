@@ -283,18 +283,42 @@ class ZmodPlatform(object):
         gcode.register_command("SET_PA_ADVANCE", self.cmd_SET_PA_ADVANCE,
                                desc="Auto PA results; LaneTag for Klipper keeps them in Spoolman")
 
-    def _head_spool(self, head):
-        """The spool in head's lane: Zmod's AFC panel (afc_spool_lane<n>), else
-        the one LaneTag for Klipper assigned (ff_nfc_slot<n>_spool)."""
+    def pa_heads(self):
+        return list(range(SLOTS_PER_IFS)) if self._toolchanger() else [0]
+
+    def pa_head_spool(self, head):
+        """The spool feeding head: on the Creator 5 the one in its lane, on
+        an AD5X the IFS slot loaded now. Zmod's AFC panel (afc_spool_lane<n>)
+        first, else the one LaneTag for Klipper assigned (ff_nfc_slot<n>_spool)."""
+        if self._toolchanger():
+            slot = head + 1
+        else:
+            try:
+                slot = int(self.slots().get("current") or 0)
+            except (TypeError, ValueError):
+                slot = 0
+            if slot < 1:
+                return None
         save_variables = self.printer.lookup_object("save_variables", None)
         variables = getattr(save_variables, "allVariables", None) or {}
         for name in ("afc_spool_lane%d", SPOOL_VARIABLE):
             try:
-                spool = int(variables.get(name % (head + 1)) or 0)
+                spool = int(variables.get(name % slot) or 0)
             except (TypeError, ValueError):
                 spool = 0
             if spool > 0:
                 return spool
+        return None
+
+    def pa_auto_value(self, head):
+        """The value Auto PA measured for head in this print (the firmware
+        then rewrites every SET_PRESSURE_ADVANCE line to it), else None."""
+        sdcard = self.printer.lookup_object("virtual_sdcard", None)
+        if getattr(sdcard, "pa_enable", 0) != 1:
+            return None
+        value = getattr(sdcard, "pa_value_t%d" % head, None)
+        if isinstance(value, (int, float)) and 0. < value <= 10.:
+            return float(value)
         return None
 
     def cmd_SET_PA_ADVANCE(self, gcmd):
@@ -307,4 +331,4 @@ class ZmodPlatform(object):
             except ValueError:
                 continue
             if 0. < value < 10.:
-                self._pa.record(head, value, self._head_spool(head))
+                self._pa.record(head, value, self.pa_head_spool(head))

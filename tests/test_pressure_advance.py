@@ -255,6 +255,153 @@ class SnapmakerU1Test(unittest.TestCase):
         self.assertEqual(plugin.pressure_advance.field, "pa_u1")
 
 
+# --- pa_override ----------------------------------------------------------------
+
+class PaGcode(WrappingGcode):
+    def create_gcode_command(self, command, commandline, params):
+        gcmd = Gcmd(self, **params)
+        gcmd.commandline = commandline
+        return gcmd
+
+
+class PaGcmd(Gcmd):
+    def get_command_parameters(self):
+        return dict(self.params)
+
+
+class FakeSdcard(object):
+    pa_enable = 0
+    pa_value_t0 = pa_value_t1 = pa_value_t2 = pa_value_t3 = 99.
+
+
+class FakePrintStats(object):
+    state = "standby"
+
+    def get_status(self, eventtime):
+        return {"state": self.state}
+
+
+class FakeToolheadName(object):
+    def __init__(self, name):
+        self.name = name
+
+    def get_extruder(self):
+        toolhead = self
+
+        class Extruder(object):
+            def get_name(self):
+                return toolhead.name
+        return Extruder()
+
+
+def make_override(variables, spools):
+    gcode = PaGcode()
+    sent = []
+    gcode.commands["SET_PRESSURE_ADVANCE"] = lambda gcmd: sent.append(dict(gcmd.params))
+    gcode.run_script = lambda script: gcode.scripts.append(script)
+    objects = {"gcode": gcode, "webhooks": FakeWebhooks(), "zmod_color": FakeZmodColor(4, None),
+               "save_variables": FakeSaveVariables(dict(variables)), "virtual_sdcard": FakeSdcard(),
+               "print_stats": FakePrintStats(), "toolhead": FakeToolheadName("extruder1")}
+    printer = FakePrinter(objects)
+    plugin = klipper_plugin.FfNfc(FakeConfig(printer, {"lane_data": False, "pa_override": True}))
+    plugin.platform.zmod_color = objects["zmod_color"]
+    attach_spoolman(plugin, FakeSpoolman(spools))
+    pa = plugin.pressure_advance
+    pa.start_override()
+    return plugin, pa, gcode, sent, objects
+
+
+def c5_spool(spool_id, filament_id, pa=None, name="PLA+ 2.0 Black", field="pa_c5"):
+    s = spool(spool_id, filament_id, {field: json.dumps(pa)} if pa is not None else {})
+    s["filament"].update(name=name, material="PLA+", vendor={"name": "SUNLU"})
+    return s
+
+
+class OverrideTest(unittest.TestCase):
+    def test_spoolman_value_replaces_the_slicers(self):
+        plugin, pa, gcode, sent, _ = make_override({"afc_spool_lane2": 38}, {38: c5_spool(38, 36, 0.0333)})
+        pa._watch(0.)                                   # caches the heads' spools
+        gcode.commands["SET_PRESSURE_ADVANCE"](PaGcmd(gcode, ADVANCE=0.04, SMOOTH_TIME=0.04))
+        self.assertEqual(sent, [{"ADVANCE": "0.0333", "SMOOTH_TIME": "0.04"}])
+        self.assertEqual(gcode.info[-1], "PA T1: 0.0333 from Spoolman pa_c5 (spool 38 SUNLU PLA+ 2.0 Black)"
+                                         "; slicer 0.04")
+        # The same choice again says nothing new on the console.
+        gcode.commands["SET_PRESSURE_ADVANCE"](PaGcmd(gcode, ADVANCE=0.04))
+        self.assertEqual(len([i for i in gcode.info if i.startswith("PA T1")]), 1)
+
+    def test_extruder_parameter_picks_the_head(self):
+        plugin, pa, gcode, sent, _ = make_override({"afc_spool_lane4": 5}, {5: c5_spool(5, 50, 0.05)})
+        pa._watch(0.)
+        gcode.commands["SET_PRESSURE_ADVANCE"](PaGcmd(gcode, EXTRUDER="extruder3", ADVANCE=0.02))
+        self.assertEqual(sent[-1]["ADVANCE"], "0.05")
+
+    def test_slicer_value_when_nothing_is_stored(self):
+        plugin, pa, gcode, sent, _ = make_override({"afc_spool_lane2": 38}, {38: c5_spool(38, 36)})
+        pa._watch(0.)
+        gcode.commands["SET_PRESSURE_ADVANCE"](PaGcmd(gcode, ADVANCE=0.04))
+        self.assertEqual(sent[-1]["ADVANCE"], "0.04")
+        self.assertIn("slicer value (spool 38 SUNLU PLA+ 2.0 Black has no pa_c5)", gcode.info[-1])
+        plugin2, pa2, gcode2, sent2, _ = make_override({}, {})
+        gcode2.commands["SET_PRESSURE_ADVANCE"](PaGcmd(gcode2, ADVANCE=0.04))
+        self.assertIn("slicer value (no spool known for T1)", gcode2.info[-1])
+
+    def test_auto_pa_wins(self):
+        plugin, pa, gcode, sent, objects = make_override({"afc_spool_lane2": 38},
+                                                         {38: c5_spool(38, 36, 0.0333)})
+        objects["virtual_sdcard"].pa_enable = 1
+        objects["virtual_sdcard"].pa_value_t1 = 0.031
+        pa._watch(0.)
+        # The C5 firmware has already rewritten the line to the measured value.
+        gcode.commands["SET_PRESSURE_ADVANCE"](PaGcmd(gcode, ADVANCE=0.031))
+        self.assertEqual(sent[-1]["ADVANCE"], "0.031")
+        self.assertEqual(gcode.info[-1], "PA T1: 0.031 from Auto PA (measured this print)")
+
+    def test_swap_while_paused_applies_the_new_spool(self):
+        variables = {"afc_spool_lane1": 7}
+        plugin, pa, gcode, sent, objects = make_override(
+            variables, {7: c5_spool(7, 70, 0.03), 9: c5_spool(9, 90, 0.045, "PLA+ 2.0 Red")})
+        objects["print_stats"].state = "printing"
+        pa._watch(0.)
+        objects["print_stats"].state = "paused"
+        objects["save_variables"].allVariables["afc_spool_lane1"] = 9   # spool swapped in lane 1
+        pa._watch(2.)
+        self.assertEqual(gcode.scripts[-1], "SET_PRESSURE_ADVANCE EXTRUDER=extruder ADVANCE=0.045")
+
+    def test_no_apply_when_printing_or_value_missing(self):
+        plugin, pa, gcode, sent, objects = make_override({"afc_spool_lane1": 7},
+                                                         {7: c5_spool(7, 70), 9: c5_spool(9, 90)})
+        objects["print_stats"].state = "printing"
+        pa._watch(0.)
+        objects["save_variables"].allVariables["afc_spool_lane1"] = 9
+        pa._watch(2.)                                   # printing: the next slicer line handles it
+        objects["print_stats"].state = "paused"
+        pa._watch(4.)
+        self.assertEqual([s for s in gcode.scripts if s.startswith("SET_PRESSURE_ADVANCE")], [])
+
+    def test_override_off_leaves_the_command(self):
+        plugin, gcode, _ = make_c5()
+        self.assertNotIn("SET_PRESSURE_ADVANCE", gcode.commands)
+
+    def test_ad5x_uses_the_loaded_slot(self):
+        gcode = PaGcode()
+        sent = []
+        gcode.commands["SET_PRESSURE_ADVANCE"] = lambda gcmd: sent.append(dict(gcmd.params))
+        color = FakeZmodColor(1, None)
+        color.status["channel"] = 3
+        objects = {"gcode": gcode, "webhooks": FakeWebhooks(), "zmod_color": color,
+                   "save_variables": FakeSaveVariables({"ff_nfc_slot3_spool": 12}),
+                   "toolhead": FakeToolheadName("extruder")}
+        plugin = klipper_plugin.FfNfc(FakeConfig(FakePrinter(objects),
+                                                 {"lane_data": False, "pa_override": True}))
+        plugin.platform.zmod_color = color
+        attach_spoolman(plugin, FakeSpoolman({12: c5_spool(12, 120, 0.06, field="pa_ad5x")}))
+        plugin.pressure_advance.start_override()
+        plugin.pressure_advance._watch(0.)
+        gcode.commands["SET_PRESSURE_ADVANCE"](PaGcmd(gcode, ADVANCE=0.02))
+        self.assertEqual(sent[-1]["ADVANCE"], "0.06")
+        self.assertIn("Spoolman pa_ad5x (spool 12", gcode.info[-1])
+
+
 class HelpersTest(unittest.TestCase):
     def test_extra_float(self):
         self.assertEqual(pressure_advance.extra_float({"extra": {"pa_x": "0.04"}}, "pa_x"), 0.04)

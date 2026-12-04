@@ -313,6 +313,7 @@ class FfNfc(object):
         pa_hooks = getattr(self.platform, "pa_hooks", None)
         if self.pressure_advance.enabled and pa_hooks is not None:
             pa_hooks(self.pressure_advance)
+        self.pressure_advance.start_override()
         self._stop.clear()
         run = self._run_slots if getattr(self.platform, "slot_reader", False) else self._run
         self._thread = threading.Thread(target=run, name="ff_nfc reader")
@@ -335,6 +336,7 @@ class FfNfc(object):
         if self._timer is not None:
             self.reactor.unregister_timer(self._timer)
             self._timer = None
+        self.pressure_advance.stop()
         disconnect = getattr(self.platform, "disconnect", None)
         if disconnect is not None:
             disconnect()

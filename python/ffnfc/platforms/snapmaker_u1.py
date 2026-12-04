@@ -476,7 +476,19 @@ class SnapmakerU1Platform(object):
                                    desc="Snapmaker's default flow k for a head; LaneTag for"
                                         " Klipper then sets the spool's own value")
 
-    def _head_spool(self, head):
+    def pa_heads(self):
+        return list(range(CHANNELS))
+
+    def pa_auto_value(self, head):
+        """The value flow calibration measured for head in this print."""
+        name = "extruder" if head == 0 else "extruder%d" % head
+        done = getattr(self._flow, "_calibrated_in_printing", None) or {}
+        current = getattr(self._flow, "_current_k", None) or {}
+        if done.get(name) and isinstance(current.get(name), (int, float)):
+            return float(current[name])
+        return None
+
+    def pa_head_spool(self, head):
         config = self.printer.lookup_object("print_task_config", None)
         if config is None or head is None:
             return None
@@ -513,19 +525,19 @@ class SnapmakerU1Platform(object):
         finally:
             gcmd.respond_info = respond
         if results and head is not None:
-            self._pa.record(head, results[-1], self._head_spool(head))
+            self._pa.record(head, results[-1], self.pa_head_spool(head))
 
     def cmd_FLOW_RESET_K(self, gcmd):
         self._flow_reset_k(gcmd)
         head = gcmd.get_int("EXTRUDER", None)
-        spool = self._head_spool(head)
+        spool = self.pa_head_spool(head)
         if spool is not None:
             self._pa.lookup(spool, lambda value: self._apply_pa(head, spool, value))
 
     def _apply_pa(self, head, spool, value):
         """Reactor: the spool's stored value becomes the head's calibrated k,
         unless the head has another spool by now."""
-        if value is None or self._head_spool(head) != spool:
+        if value is None or self.pa_head_spool(head) != spool:
             return
         current = getattr(self._flow, "_current_k", None)
         save = getattr(self._flow, "_save_config", None)

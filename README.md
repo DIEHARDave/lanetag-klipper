@@ -589,6 +589,42 @@ values. A head without a known spool keeps its value on the printer only
   filament default Snapmaker sets on every load, and `PRINT_START` applies
   it. Turn flow calibration off in the print settings to keep it.
 
+#### Using the stored values: `pa_override`
+
+With `pa_override: True` the printer uses the stored values itself, so the
+slicer's filament presets don't matter: a plate keeps its own slots and
+colors, and each head still prints with the value of the spool really
+loaded. Every `SET_PRESSURE_ADVANCE` the slicer sends gets, in this order:
+
+1. **Auto PA / flow calibration** measured that head in this print: that value.
+2. **Spoolman `pa_<key>`** on the loaded spool's filament: a value the
+   printer measured earlier, or one LaneTag OrcaSync pushed from a filament
+   preset (a pressure advance you change in an Orca preset goes into the
+   selected printer's field when the preset is pushed to Spoolman).
+3. Otherwise **the slicer's value**, unchanged.
+
+The console shows each head's choice once per change:
+
+```
+PA T1: 0.0333 from Spoolman pa_c5 (spool 38 SUNLU PLA+ 2.0 Black); slicer 0.04
+PA T2: 0.031 from Auto PA (measured this print)
+PA T3: 0.04 from slicer value (spool 12 Elegoo PLA Red has no pa_c5)
+```
+
+and `NFC_STATUS` lists the last one per head. On an AD5X (one head, IFS)
+the head's spool is the slot loaded now, so each filament change gets its
+own value.
+
+**Filament swaps.** A head whose spool changes while the print is paused (a
+swap to print more filaments than the printer has slots) gets the new
+spool's value straight away, before the print resumes. The new spool has to
+be known: scan its tag (or assign it in Spoolman / the AFC panel) during
+the pause. A spool swapped in without that keeps the old spool's value, and
+the console line shows which spool it used.
+
+Values are read from Spoolman in the background, when a head's spool
+changes and when a print starts; a value not read yet leaves the slicer's.
+
 `NFC_STATUS` shows the field and the last result.
 
 ### Tag reader status for UIs (`lane_tags ff_nfc`)
