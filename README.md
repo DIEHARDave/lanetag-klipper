@@ -779,6 +779,8 @@ holds what the prompt offers: `hint`, `create_spool`, and `slots` (each with
 `write` follows the last `NFC_WRITE`: `state` (`waiting`, `done`,
 `failed`), `title`, `format`, `spool`, `timeout`, `message`, and once done,
 `written` (`OpenSpool` or `OpenPrintTag`).
+`slot_reader` is true on a printer with a reader in each slot (Snapmaker
+U1): it reads a spool as it loads, and `NFC_WRITE` is refused there.
 
 OpenPrintTag needs an ISO 15693 reader (PN5180, ACR1552U). The PN532 and
 ACR122U only see NTAGs, so they write OpenSpool.

@@ -1384,6 +1384,9 @@ class FfNfc(object):
             "choices": self._choices if self.pending is not None else None,
             # NFC_WRITE: state waiting|done|failed, title, format, message.
             "write": self._write,
+            # Readers in the slots (Snapmaker U1): a spool is read as it
+            # loads, and NFC_WRITE is refused.
+            "slot_reader": bool(getattr(self.platform, "slot_reader", False)),
         }
 
 
