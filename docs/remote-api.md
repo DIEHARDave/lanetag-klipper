@@ -12,6 +12,7 @@ API and websocket, so there is no extra port or server on the printer:
 | `ff_nfc/assign` | `POST http://<printer>:7125/printer/ff_nfc/assign` |
 | `ff_nfc/cancel` | `POST http://<printer>:7125/printer/ff_nfc/cancel` |
 | `ff_nfc/info` | `GET http://<printer>:7125/printer/ff_nfc/info` |
+| `ff_nfc/screen` | `POST http://<printer>:7125/printer/ff_nfc/screen` |
 
 Over the websocket the same endpoints are JSON-RPC methods `printer.ff_nfc.scan`
 and so on. Bodies are JSON objects; Moonraker wraps replies as
@@ -122,3 +123,15 @@ timed out; send the scan again first.
 ## POST /printer/ff_nfc/cancel
 
 Close the prompt. Body `{}`.
+
+## POST /printer/ff_nfc/screen
+
+The same as `NFC_SCREEN`, for a printer screen that draws its own slot
+picker: `{"client": "helixscreen", "lease": 300}`. While the lease lasts, no
+slot prompt goes to Mainsail or Fluidd. `lease` is 0 to 3600 seconds (default
+90); 0 ends the lease. A screen renews its lease here rather than with the
+G-code, so the renewals do not fill the Mainsail and Fluidd consoles.
+
+```json
+{"result": {"screen": "helixscreen"}}
+```

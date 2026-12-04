@@ -54,7 +54,7 @@ PLUGIN_DIR = os.path.dirname(PACKAGE_DIR)
 QR_FRAMES_DIR = "/tmp/ff_nfc_qr"
 
 SPOOLMAN_REMOTE_METHOD = "spoolman_set_active_spool"
-REMOTE_ENDPOINTS = ("scan", "assign", "cancel", "info")
+REMOTE_ENDPOINTS = ("scan", "assign", "cancel", "info", "screen")
 INSERT_POLL = 1.0
 # Larger "spool IDs" on tags are not Spoolman's (Spoolman counts from 1).
 MAX_SPOOLMAN_ID = 10 ** 7
@@ -966,8 +966,14 @@ class FfNfc(object):
     def cmd_NFC_SCREEN(self, gcmd):
         """A printer screen takes over the slot prompt for LEASE seconds and
         renews it while it runs; when the lease ends, the web prompt is back."""
-        client = gcmd.get("CLIENT", "screen").strip()[:40] or "screen"
-        lease = gcmd.get_float("LEASE", 90., minval=0., maxval=3600.)
+        self._set_screen(gcmd.get("CLIENT", "screen"),
+                         gcmd.get_float("LEASE", 90., minval=0., maxval=3600.))
+
+    def _set_screen(self, client, lease):
+        """Shared by NFC_SCREEN and the ff_nfc/screen endpoint. A screen that
+        renews its lease every few minutes calls the endpoint, so the renewal
+        does not show up in the Mainsail or Fluidd console."""
+        client = str(client).strip()[:40] or "screen"
         now = self.reactor.monotonic()
         if lease <= 0.:
             if client == self._screen:
@@ -1368,6 +1374,13 @@ class FfNfc(object):
     def _ep_cancel(self, web_request):
         self._close_prompt()
         return {}
+
+    def _ep_screen(self, web_request):
+        lease = web_request.get_float("lease", 90.)
+        if not 0. <= lease <= 3600.:
+            raise self.printer.command_error("NFC: lease must be 0 to 3600 seconds")
+        self._set_screen(web_request.get_str("client", "screen"), lease)
+        return {"screen": self._screen}
 
     def get_status(self, eventtime):
         return {

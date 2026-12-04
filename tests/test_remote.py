@@ -44,6 +44,18 @@ class FakeWebRequest(object):
             raise CommandError("Invalid Argument Type [%s]" % item)
         return value
 
+    def get_float(self, item, default=None):
+        value = self.params.get(item, default)
+        if not isinstance(value, (int, float)):
+            raise CommandError("Invalid Argument Type [%s]" % item)
+        return float(value)
+
+    def get_str(self, item, default=None):
+        value = self.params.get(item, default)
+        if not isinstance(value, str):
+            raise CommandError("Invalid Argument Type [%s]" % item)
+        return value
+
     def send(self, data):
         self.response = data
 
@@ -100,7 +112,19 @@ class EndpointTest(unittest.TestCase):
 
     def test_endpoints_are_registered(self):
         self.assertEqual(sorted(self.endpoints), ["ff_nfc/assign", "ff_nfc/cancel",
-                                                  "ff_nfc/info", "ff_nfc/scan"])
+                                                  "ff_nfc/info", "ff_nfc/scan",
+                                                  "ff_nfc/screen"])
+
+    def test_screen_lease_without_gcode(self):
+        reply = self.call("screen", client="helixscreen", lease=300)
+        self.assertEqual(reply, {"screen": "helixscreen"})
+        self.assertEqual(self.plugin.get_status(0)["screen"], "helixscreen")
+        result = self.scan(type2_tag(text_record("PLA:112233")))
+        self.assertEqual(result["outcome"], "prompt")
+        self.assertFalse([r for r in self.gcode.raw if "prompt_" in r])
+        self.assertEqual(self.call("screen", client="helixscreen", lease=0), {"screen": ""})
+        with self.assertRaises(CommandError):
+            self.call("screen", client="helixscreen", lease=5000)
 
     def test_scan_prompts_like_a_local_reader(self):
         result = self.scan(type2_tag(text_record("PETG:00FF00")))
