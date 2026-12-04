@@ -22,7 +22,7 @@ as one plugin:
 * **[Kiln OS](https://github.com/djvalic/kiln-os)** on the **Flashforge
   AD5X**.
 * **FLSUN T1 / T1 Pro** (formerly FLSUN_NFC), through
-  [FLSUN_Updater](https://github.com/DIEHARDave/FLSUN_Updater).
+  [FLSUN_Updater](https://github.com/DIEHARDave/deltakit-updater).
 * **[OpenCreator](https://opencreatorcfw.github.io/)** on the **Flashforge
   Creator 5 / 5 Pro**, as an `oc-plugin` plugin (AFC tool lanes). See
   [OpenCreator](#opencreator-creator-5--5-pro). New; not yet run on
