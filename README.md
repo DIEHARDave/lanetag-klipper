@@ -557,6 +557,40 @@ the AD5X's `lane1`..`lane4` and the Creator 5's `T0`..`T3` keys alike.
   the scanned spool.
 * With KILN_AFC, AFC writes the record and LaneTag for Klipper leaves it alone.
 
+### Auto pressure advance per filament
+
+The Creator 5 (Auto PA) and the Snapmaker U1 (flow calibration) measure
+each head's pressure advance before a print and keep the value to
+themselves. With `pa_record: True` LaneTag for Klipper keeps every measured
+value in Spoolman, on the filament of the spool in that head, in the field
+`pa_<key>` ("PA: <name>"):
+
+```ini
+[ff_nfc]
+pa_record: True
+# pa_key: c5          # default: c5, ad5x, u1, else the host name
+# pa_name: Creator 5  # shown in Spoolman and LaneTag OrcaSync
+```
+
+LaneTag OrcaSync reads the key from the printer
+(`printer.ff_nfc.pressure_advance`) and puts the value into the slot's
+filament preset, so the printer's own calibration can stay off. Two
+printers of one model each get their own `pa_key`, or share one to share
+values. A head without a known spool keeps its value on the printer only
+(`pa_t<n>` / `pa_t<n>_spool` in save_variables, where there is one).
+
+* **Creator 5:** the firmware's `SET_PA_ADVANCE ENABLE=1 T0= ... T3=` is
+  passed on unchanged; each measured head is recorded (99 = not measured).
+  The spool comes from Zmod's AFC panel or from the last tag assigned to
+  that head.
+* **Snapmaker U1:** `FLOW_CALIBRATE` results ("Got pressure advance") are
+  recorded, out-of-range defaults are not. With `pa_apply_on_load: True` a
+  head that gets a spool with a stored value uses it: it replaces the
+  filament default Snapmaker sets on every load, and `PRINT_START` applies
+  it. Turn flow calibration off in the print settings to keep it.
+
+`NFC_STATUS` shows the field and the last result.
+
 ### Tag reader status for UIs (`lane_tags ff_nfc`)
 
 LaneTag for Klipper publishes the Klipper object `lane_tags ff_nfc`, the tag reader part

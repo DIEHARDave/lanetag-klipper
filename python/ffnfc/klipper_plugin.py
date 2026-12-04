@@ -41,6 +41,7 @@ from .spoolman import (Spoolman, SpoolmanError, normalize_uid, orca_filament_id,
 from .camera import DECODERS as QR_DECODERS
 from .decoders.ndef import text_message, type2_image
 from .platforms import make_platform, option_default
+from .pressure_advance import PressureAdvance
 from .remote import API_VERSION, RemoteError, tag_from_json
 from .tag import KIND_QR, KIND_TYPE2, TECH_CAMERA, TECH_ISO14443A, Tag
 
@@ -170,6 +171,7 @@ class FfNfc(object):
         self.bind_card_uid = config.getboolean("bind_card_uid", True)
         self.match_filament = config.getboolean("spoolman_match_filament", True)
         self.platform = make_platform(platform, self, config)
+        self.pressure_advance = PressureAdvance(self, config)
         self.disabled_formats = [f.strip() for f in config.get("disabled_formats", "").split(",")
                                  if f.strip()]
         self.qr_url = config.get("qr_snapshot_url", self.platform.qr_url)
@@ -308,6 +310,9 @@ class FfNfc(object):
     def _handle_ready(self):
         self._ready_since = time.monotonic()
         self.platform.ready()
+        pa_hooks = getattr(self.platform, "pa_hooks", None)
+        if self.pressure_advance.enabled and pa_hooks is not None:
+            pa_hooks(self.pressure_advance)
         self._stop.clear()
         run = self._run_slots if getattr(self.platform, "slot_reader", False) else self._run
         self._thread = threading.Thread(target=run, name="ff_nfc reader")
@@ -1019,6 +1024,12 @@ class FfNfc(object):
             producer = self.lane_data_producer()
             lines.append("lane_data: %s" % ("written by %s; LaneTag for Klipper hands the spool to it" % producer
                                              if producer else "written by LaneTag for Klipper (no producer here)"))
+        pa_line = self.pressure_advance.status_line()
+        if pa_line:
+            if getattr(self.platform, "pa_hooks", None) is None:
+                pa_line += ("\n  This printer has no pressure advance calibration"
+                            " LaneTag for Klipper can read")
+            lines.append(pa_line)
         if self.last is not None:
             age = time.time() - self.last.time
             lines.append("Last scan (%s), %ds ago: %s" % (self.last.source(), age, self.last.title()))
@@ -1400,6 +1411,9 @@ class FfNfc(object):
             # Readers in the slots (Snapmaker U1): a spool is read as it
             # loads, and NFC_WRITE is refused.
             "slot_reader": bool(getattr(self.platform, "slot_reader", False)),
+            # Auto pressure advance results: the Spoolman field this printer
+            # writes (pressure_advance.py), for LaneTag OrcaSync.
+            "pressure_advance": self.pressure_advance.get_status(),
         }
 
 

@@ -75,6 +75,8 @@ class ZmodPlatform(object):
         self.zmod_color = None
         self._assigned = {}          # slot -> reactor time of the NFC assignment
         self._zmod_run_zcolor = None
+        self._pa = None              # pressure advance recorder (pa_hooks)
+        self._set_pa_advance = None
 
     def connect(self):
         gcode = self.core.gcode
@@ -249,3 +251,60 @@ class ZmodPlatform(object):
 
     def qr_args(self):
         return ["--chroot", self.qr_chroot]
+
+    # Pressure advance -------------------------------------------------------
+    #
+    # With Auto PA on, the Creator 5's firmware measures the heads before a
+    # print and sends SET_PA_ADVANCE ENABLE=1 T0=<pa> ... T3=<pa> (99: head
+    # not measured). The values stay inside its virtual_sdcard; this wrapper
+    # passes the command on and records each measured head.
+
+    def _toolchanger(self):
+        if self.zmod_color is None:
+            return False
+        try:
+            status = self.zmod_color.get_status(self.core.reactor.monotonic())
+            return int(status.get("total_tools", 1) or 1) > 1
+        except Exception:
+            return False
+
+    def pa_default_key(self):
+        return "c5" if self._toolchanger() else "ad5x"
+
+    def pa_default_name(self):
+        return "Creator 5" if self._toolchanger() else "AD5X"
+
+    def pa_hooks(self, recorder):
+        self._pa = recorder
+        gcode = self.core.gcode
+        if not recorder.record_enabled or "SET_PA_ADVANCE" not in gcode.ready_gcode_handlers:
+            return
+        self._set_pa_advance = gcode.register_command("SET_PA_ADVANCE", None)
+        gcode.register_command("SET_PA_ADVANCE", self.cmd_SET_PA_ADVANCE,
+                               desc="Auto PA results; LaneTag for Klipper keeps them in Spoolman")
+
+    def _head_spool(self, head):
+        """The spool in head's lane: Zmod's AFC panel (afc_spool_lane<n>), else
+        the one LaneTag for Klipper assigned (ff_nfc_slot<n>_spool)."""
+        save_variables = self.printer.lookup_object("save_variables", None)
+        variables = getattr(save_variables, "allVariables", None) or {}
+        for name in ("afc_spool_lane%d", SPOOL_VARIABLE):
+            try:
+                spool = int(variables.get(name % (head + 1)) or 0)
+            except (TypeError, ValueError):
+                spool = 0
+            if spool > 0:
+                return spool
+        return None
+
+    def cmd_SET_PA_ADVANCE(self, gcmd):
+        self._set_pa_advance(gcmd)
+        if gcmd.get_int("ENABLE", 0) != 1:
+            return
+        for head in range(SLOTS_PER_IFS):
+            try:
+                value = float(gcmd.get("T%d" % head, ""))
+            except ValueError:
+                continue
+            if 0. < value < 10.:
+                self._pa.record(head, value, self._head_spool(head))

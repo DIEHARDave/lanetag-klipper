@@ -35,6 +35,7 @@ the setting is a real switch. Firmware Config restarts Klipper on a
 change, and the setting is read when Klipper is ready."""
 
 import logging
+import re
 
 from ..decoders.materials import normalize
 from ..readers.base import ReaderError
@@ -61,6 +62,9 @@ QR_WIDTH = 1024
 OPTIONS = ("slot_scan_tries", "slot_scan_interval")
 # Option defaults that differ from the other platforms.
 DEFAULTS = {"spoolman_auto_create": True}
+# flow_calibrator.py's line for a measured head (an out-of-range result
+# prints "flow k is out of range, use default value:..." instead).
+FLOW_RESULT_RE = re.compile(r"Got pressure advance:\s*([-+0-9.eE]+)")
 
 
 def _rgb(hex_color):
@@ -182,6 +186,12 @@ class SnapmakerU1Platform(object):
         self._asked = set()          # channels whose read is queued or running
         self.last_reads = {}         # channel -> short text of the last answer
         self.rfid = None             # Filament Detection when Klipper got ready
+        # Pressure advance (pa_hooks): the recorder, Snapmaker's
+        # flow_calibrator and its commands this platform wraps.
+        self._pa = None
+        self._flow = None
+        self._flow_calibrate = None
+        self._flow_reset_k = None
 
     def active(self):
         """Whether Filament Detection hands the readers to LaneTag for
@@ -432,3 +442,98 @@ class SnapmakerU1Platform(object):
 
     def qr_args(self):
         return []
+
+    # Pressure advance -------------------------------------------------------
+    #
+    # Snapmaker's flow calibration (FLOW_CALIBRATE, run per head at print
+    # start when "flow calibration" is on) prints "Got pressure advance: <k>"
+    # and keeps k in flow_calibrator's _current_k, saved to
+    # snapmaker/flow_calibrator.json. FLOW_RESET_K EXTRUDER=<n> (run on every
+    # tag read and filament edit) resets the head to the filament's default,
+    # and PRINT_START's FLOW_APPLY_CALIBRATE_K applies _current_k.
+
+    def pa_default_key(self):
+        return "u1"
+
+    def pa_default_name(self):
+        return "Snapmaker U1"
+
+    def pa_hooks(self, recorder):
+        self._pa = recorder
+        self._flow = self.printer.lookup_object("flow_calibrator", None)
+        if self._flow is None:
+            LOGGER.info("ff_nfc: no flow_calibrator; pressure advance not recorded")
+            return
+        gcode = self.core.gcode
+        if recorder.record_enabled and "FLOW_CALIBRATE" in gcode.ready_gcode_handlers:
+            self._flow_calibrate = gcode.register_command("FLOW_CALIBRATE", None)
+            gcode.register_command("FLOW_CALIBRATE", self.cmd_FLOW_CALIBRATE,
+                                   desc="Snapmaker flow calibration; LaneTag for Klipper keeps"
+                                        " the result in Spoolman")
+        if recorder.apply_on_load and "FLOW_RESET_K" in gcode.ready_gcode_handlers:
+            self._flow_reset_k = gcode.register_command("FLOW_RESET_K", None)
+            gcode.register_command("FLOW_RESET_K", self.cmd_FLOW_RESET_K,
+                                   desc="Snapmaker's default flow k for a head; LaneTag for"
+                                        " Klipper then sets the spool's own value")
+
+    def _head_spool(self, head):
+        config = self.printer.lookup_object("print_task_config", None)
+        if config is None or head is None:
+            return None
+        try:
+            spool = int(config.get_status()["filament_spool_id"][head] or 0)
+        except (KeyError, IndexError, TypeError, ValueError):
+            return None
+        return spool if spool > 0 else None
+
+    def _active_head(self):
+        toolhead = self.printer.lookup_object("toolhead", None)
+        try:
+            return int(toolhead.get_extruder().extruder_index)
+        except Exception:
+            return None
+
+    def cmd_FLOW_CALIBRATE(self, gcmd):
+        head = self._active_head()
+        results = []
+        respond = gcmd.respond_info
+
+        def capture(msg, *args, **kwargs):
+            match = FLOW_RESULT_RE.search(str(msg))
+            if match:
+                try:
+                    results.append(float(match.group(1)))
+                except ValueError:
+                    pass
+            return respond(msg, *args, **kwargs)
+
+        gcmd.respond_info = capture
+        try:
+            self._flow_calibrate(gcmd)
+        finally:
+            gcmd.respond_info = respond
+        if results and head is not None:
+            self._pa.record(head, results[-1], self._head_spool(head))
+
+    def cmd_FLOW_RESET_K(self, gcmd):
+        self._flow_reset_k(gcmd)
+        head = gcmd.get_int("EXTRUDER", None)
+        spool = self._head_spool(head)
+        if spool is not None:
+            self._pa.lookup(spool, lambda value: self._apply_pa(head, spool, value))
+
+    def _apply_pa(self, head, spool, value):
+        """Reactor: the spool's stored value becomes the head's calibrated k,
+        unless the head has another spool by now."""
+        if value is None or self._head_spool(head) != spool:
+            return
+        current = getattr(self._flow, "_current_k", None)
+        save = getattr(self._flow, "_save_config", None)
+        apply_k = getattr(self._flow, "_apply_calibrate_k", None)
+        if not isinstance(current, dict) or save is None or apply_k is None:
+            LOGGER.warning("ff_nfc: flow_calibrator changed; pressure advance not applied")
+            return
+        current["extruder" if head == 0 else "extruder%d" % head] = value
+        save()
+        apply_k(head)
+        LOGGER.info("ff_nfc: toolhead %d uses spool %s's pressure advance %s", head + 1, spool, value)
