@@ -63,15 +63,24 @@ def linked_uids(spool):
                         if isinstance(t, dict)) if u]
 
 
+def card_uids(spool):
+    """UIDs in the spool's card_uids field only: the one PAXX SpoolLink and
+    zmod_afclite read, so a UID only in the tag list is not enough there."""
+    return [u for u in (normalize_uid(u) for u in _extra_text(spool, CARD_UIDS_FIELD).split(","))
+            if u]
+
+
 def spool_uids(spool):
-    uids = [normalize_uid(u) for u in _extra_text(spool, CARD_UIDS_FIELD).split(",")]
-    uids.append(normalize_uid(_extra_text(spool, NFC_ID_FIELD)))
-    return [u for u in uids if u] + linked_uids(spool)
+    uids = card_uids(spool)
+    uid = normalize_uid(_extra_text(spool, NFC_ID_FIELD))
+    if uid:
+        uids.append(uid)
+    return uids + linked_uids(spool)
 
 
 def is_bound(spool, uid):
     """uid is in card_uids and, where Spoolman has one, its tag list."""
-    return uid in spool_uids(spool) and ("tags" not in spool or uid in linked_uids(spool))
+    return uid in card_uids(spool) and ("tags" not in spool or uid in linked_uids(spool))
 
 
 TAG_KIND_FORMATS = {"type2": "ntag", "mifare_classic": "mifare_classic",
@@ -215,7 +224,7 @@ class Spoolman(object):
         # A UID already in card_uids (written by an older ff_nfc or by
         # zmod_afclite) still gets linked in the tag list.
         self.link_tag(spool, uid, fmt)
-        if uid in spool_uids(spool):
+        if uid in card_uids(spool):
             return spool
         self.ensure_card_field()
         for other in self.request("GET", "/v1/spool", {"allow_archived": "true"}) or []:

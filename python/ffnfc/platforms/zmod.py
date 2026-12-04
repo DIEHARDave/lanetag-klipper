@@ -9,7 +9,7 @@ tag skip it, and so an insert while the tag's prompt is open answers it."""
 
 from ..camera import DEFAULT_CHROOT
 from ..lane_data import LaneData
-from ..spoolman import is_bound, spool_uids
+from ..spoolman import card_uids, is_bound
 from ..tag import normalize_color
 
 SLOTS_PER_IFS = 4
@@ -165,7 +165,7 @@ class ZmodPlatform(object):
             # the loaded lane.
             if afclite is not None:
                 cmd = "SET_SPOOL_ID LANE=E%d SPOOL_ID=%d" % (slot_number - 1, spool["id"])
-                if core.bind_card_uid and scan.uid and scan.uid not in spool_uids(spool):
+                if core.bind_card_uid and scan.uid and scan.uid not in card_uids(spool):
                     cmd += " CARD_UID=%s" % scan.uid
                 run_gcode(cmd)
                 # zmod_afclite only writes card_uids; Spoolman's own tag list

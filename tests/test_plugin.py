@@ -479,6 +479,14 @@ class PluginTest(unittest.TestCase):
         del calls[:]
         Fake().bind_uid({"id": 2, "extra": {"card_uids": '"04AA"'}, "tags": [{"uid": "04aa"}]}, "04AA")
         self.assertEqual(calls, [])
+        # Only in Spoolman's tag list (linked in the Spoolman UI): SpoolLink
+        # reads card_uids, so it is still written there.
+        del calls[:]
+        spool = {"id": 110, "extra": {"card_uids": '""'}, "tags": [{"uid": "04a32658d82a81"}]}
+        from ffnfc.spoolman import is_bound
+        self.assertFalse(is_bound(spool, "04A32658D82A81"))
+        Fake().bind_uid(spool, "04A32658D82A81")
+        self.assertIn(("PATCH", "/v1/spool/110", {"extra": {"card_uids": '"04A32658D82A81"'}}), calls)
 
     def test_created_spool_links_native_tag(self):
         from ffnfc.spoolman import Spoolman
