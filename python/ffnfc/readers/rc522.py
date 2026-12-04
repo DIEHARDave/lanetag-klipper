@@ -262,6 +262,15 @@ class Iso14443Session(CardSession):
             return None
         return data if len(data) >= 16 else None
 
+    def type2_write(self, page, data):
+        # The answer to a WRITE is a 4-bit ACK (0xA) without CRC.
+        frame = bytes([0xA2, page]) + bytes(data[:4])
+        try:
+            answer, rx_bits = self.chip.run(CMD_TRANSCEIVE, frame + crc_a(frame))
+        except Rc522Error:
+            return False
+        return len(answer) >= 1 and rx_bits == 4 and answer[0] & 0x0F == 0x0A
+
     def mifare_auth(self, block, key, key_b=False):
         return self.chip.mifare_authenticate(key, key_b, block, self.uid[-4:])
 

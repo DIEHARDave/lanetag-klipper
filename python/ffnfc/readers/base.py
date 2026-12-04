@@ -67,6 +67,11 @@ class CardSession(object):
         """16 bytes (4 pages) from page, or None."""
         return None
 
+    def type2_write(self, page, data):
+        """Write 4 bytes to one page (NTAG WRITE, 0xA2). True when the tag
+        acknowledged; None when the reader cannot write."""
+        return None
+
     def mifare_auth(self, block, key, key_b=False):
         """True when key opens block's sector."""
         return False
@@ -88,6 +93,11 @@ class CardSession(object):
         """(block_count, block_size) or None."""
         return None
 
+    def iso15693_write(self, block, data):
+        """Write one block. True when the tag accepted it; None when the
+        reader cannot write."""
+        return None
+
     def apdu(self, command):
         """ISO 7816 APDU exchange for ISO-DEP cards; response with SW1 SW2."""
         return None
@@ -105,6 +115,10 @@ class Reader(object):
     def __init__(self, keysets_for_uid=None):
         # Callable(uid) -> [KeySet], from the decoders that read MIFARE Classic.
         self.keysets_for_uid = keysets_for_uid or (lambda uid: [])
+        # Callable(session, tag) -> result, set while a tag write waits: it
+        # runs on the next card read, while the card is still selected, and
+        # its result rides on the Tag as tag.write_result.
+        self.writer = None
 
     def open(self):
         raise NotImplementedError
@@ -131,7 +145,21 @@ class Reader(object):
     # Shared tag reading, for drivers ------------------------------------
 
     def read_card(self, session):
-        """Read everything a session offers into a Tag."""
+        """Read everything a session offers into a Tag, and hand it to a
+        waiting writer while the card is still selected."""
+        tag = self._read_card(session)
+        writer = getattr(self, "writer", None)
+        if writer is not None and tag is not None and not tag.incomplete:
+            try:
+                tag.write_result = writer(session, tag)
+            except ReaderError:
+                raise
+            except Exception as exc:          # a writer bug must not kill the loop
+                LOGGER.exception("ff_nfc: tag write failed")
+                tag.write_result = {"ok": False, "error": str(exc)}
+        return tag
+
+    def _read_card(self, session):
         if session.tech == TECH_ISO15693:
             return read_type5(session, self.name)
         sak = session.sak if session.sak is not None else 0

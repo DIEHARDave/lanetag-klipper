@@ -29,7 +29,7 @@ import sys
 import threading
 import time
 
-from . import decoders
+from . import decoders, tag_writer
 from .beeper import Beeper
 from .decoders.crypto import key_matches
 from .decoders import vendors
@@ -229,6 +229,11 @@ class FfNfc(object):
         self._slot_cond = threading.Condition()
         self._qr_process = None      # camera child process while scanning
         self._qr_prompt = False      # the "hold the label up" prompt is shown
+        # NFC_WRITE: the job the reader thread writes onto the next tag, and
+        # what the status shows about it.
+        self._write_job = None
+        self._write = None
+        self._write_timer = None
 
         for cmd, desc in (
                 ("NFC_STATUS", "Show the NFC reader state and the last scanned tag"),
@@ -245,6 +250,10 @@ class FfNfc(object):
                                   "SPOOL=<id> or UID=<hex>"),
                 ("NFC_QR_SCAN", "Read a spool's QR label with the printer camera [TIME=<s>]"),
                 ("NFC_QR_CANCEL", "Stop looking for a QR label"),
+                ("NFC_WRITE", "Write a spool to the next tag on the reader: NFC_WRITE"
+                              " SPOOL=<id> or MATERIAL= COLOR= BRAND= NAME="
+                              " [FORMAT=auto|openspool|openprinttag] [TIMEOUT=<s>]"),
+                ("NFC_WRITE_CANCEL", "Stop waiting for a tag to write"),
                 ("NFC_ENABLE", "Resume handling scanned tags"),
                 ("NFC_DISABLE", "Ignore scanned tags until NFC_ENABLE")):
             self.gcode.register_command(cmd, getattr(self, "cmd_" + cmd), desc=desc)
@@ -358,6 +367,7 @@ class FfNfc(object):
                 if self._rescan.is_set():
                     self._rescan.clear()
                     reader.forget()
+                reader.writer = self._tag_writer if self._write_job is not None else None
                 tag = reader.poll()
             except ReaderError as exc:
                 LOGGER.warning("ff_nfc: reader lost: %s", exc)
@@ -377,12 +387,41 @@ class FfNfc(object):
                            "NFC: the tag left the reader too soon (%s). Hold the spool"
                            " on the reader until it beeps." % tag.describe())
                 self._post(self._signal, False)
+            elif tag is not None and tag.write_result is not None:
+                # Written (or refused) for NFC_WRITE: not a scan.
+                self._post(self._write_done, tag.write_result)
             elif tag is not None:
                 scan = self._process(tag)
                 self._post(self._handle_scan, scan)
             self._rescan.wait(self.poll_interval)
         if reader is not None:
             reader.close()
+
+    def _tag_writer(self, session, tag):
+        """Reader thread, card selected: write the waiting job onto it."""
+        job = self._write_job
+        if job is None:
+            return None
+        filament, _records = decoders.decode(tag, self.settings)
+        result = {"job": job, "ok": False, "uid": tag.uid_hex}
+        reason = tag_writer.refusal(tag, filament.fmt if filament is not None else None)
+        if reason:
+            result["refused"] = reason
+            return result
+        try:
+            plan = tag_writer.plan(tag, job["data"], job["format"])
+        except tag_writer.WriteRefused as exc:
+            result["refused"] = str(exc)
+            return result
+        try:
+            size = tag_writer.write_tag(session, tag, plan)
+        except tag_writer.WriteFailed as exc:
+            result["error"] = str(exc)
+            return result
+        LOGGER.info("ff_nfc: wrote %s (%s, %d bytes) to %s", job["data"].title(), plan.written,
+                    size, tag.describe())
+        result.update(ok=True, written=plan.written, note=plan.note, bytes=size)
+        return result
 
     # Slot readers ---------------------------------------------------------
     # A platform with slot_reader (the Snapmaker U1) has a reader per slot
@@ -1149,6 +1188,85 @@ class FfNfc(object):
             self._qr_prompt = False
         gcmd.respond_info("NFC: stopped looking for a QR label")
 
+    def cmd_NFC_WRITE(self, gcmd):
+        if getattr(self.platform, "slot_reader", False):
+            raise gcmd.error("NFC: this printer's slot readers do not write tags")
+        if self.reader_state != "connected":
+            raise gcmd.error("NFC: no reader is connected")
+        fmt = gcmd.get("FORMAT", tag_writer.FORMAT_AUTO).strip().lower()
+        if fmt not in tag_writer.FORMATS:
+            raise gcmd.error("NFC: FORMAT must be one of %s" % ", ".join(tag_writer.FORMATS))
+        spool_id = gcmd.get_int("SPOOL", 0, minval=0)
+        spool = None
+        if spool_id:
+            if not self._spoolman_available():
+                raise gcmd.error("NFC: Spoolman is not configured in Moonraker")
+            spool = self._wait_background(self.spoolman.get_spool, spool_id)
+            data = tag_writer.SpoolData.from_spoolman(spool)
+        else:
+            material = gcmd.get("MATERIAL", "").strip()
+            if not material:
+                raise gcmd.error("NFC: give SPOOL=<id> or MATERIAL=")
+            data = tag_writer.SpoolData(
+                material=material, color=gcmd.get("COLOR", None),
+                brand=gcmd.get("BRAND", ""), name=gcmd.get("NAME", ""),
+                nozzle_temp=gcmd.get_int("NOZZLE_TEMP", 0, minval=0),
+                bed_temp=gcmd.get_int("BED_TEMP", 0, minval=0),
+                weight=gcmd.get_int("WEIGHT", 0, minval=0))
+        timeout = gcmd.get_float("TIMEOUT", 60., minval=5., maxval=600.)
+        self._end_write(None)
+        self._write_job = {"data": data, "format": fmt, "spool": spool}
+        self._write = {"state": "waiting", "title": data.title(), "format": fmt,
+                       "spool": spool_id or None, "timeout": timeout,
+                       "message": "Hold a tag to the reader"}
+        self._write_timer = self.reactor.register_timer(
+            self._write_timeout, self.reactor.monotonic() + timeout)
+        self._rescan.set()           # a tag already on the reader is written too
+        gcmd.respond_info("NFC: hold a tag to the reader to write %s (%ds)"
+                          % (data.title(), timeout))
+
+    def cmd_NFC_WRITE_CANCEL(self, gcmd):
+        if self._write_job is not None:
+            self._end_write("failed", "Cancelled")
+            gcmd.respond_info("NFC: tag write cancelled")
+
+    def _end_write(self, state, message=""):
+        self._write_job = None
+        if self._write_timer is not None:
+            self.reactor.unregister_timer(self._write_timer)
+            self._write_timer = None
+        if state is not None and self._write is not None:
+            self._write = dict(self._write, state=state, message=message)
+
+    def _write_timeout(self, eventtime):
+        self._write_timer = None
+        if self._write_job is not None:
+            self._end_write("failed", "No tag was written in time")
+            self.gcode.respond_info("NFC: no tag was written in time")
+        return self.reactor.NEVER
+
+    def _write_done(self, result):
+        job = result.get("job")
+        if job is None or job is not self._write_job:
+            return
+        if result.get("ok"):
+            message = "Wrote %s" % result["written"]
+            if result.get("note"):
+                message += " (left out: %s)" % result["note"]
+            self._end_write("done", message)
+            self._write["written"] = result["written"]
+            self.gcode.respond_info("NFC: %s to tag %s" % (message, result.get("uid", "")))
+            self._signal(True)
+            return
+        if result.get("refused"):
+            message = "%s. Hold another tag to the reader." % result["refused"]
+        else:
+            message = ("Writing failed: %s. Take the tag away and hold it to the reader"
+                       " again." % result.get("error", "unknown error"))
+        self._write = dict(self._write, message=message)
+        self.gcode.respond_info("NFC: %s" % message)
+        self._signal(False)
+
     def cmd_NFC_ENABLE(self, gcmd):
         self.enabled = True
         gcmd.respond_info("NFC: scanning enabled")
@@ -1264,6 +1382,8 @@ class FfNfc(object):
             # The printer screen holding the slot prompt, and what it offers.
             "screen": self._screen if self._screen_active(eventtime) else "",
             "choices": self._choices if self.pending is not None else None,
+            # NFC_WRITE: state waiting|done|failed, title, format, message.
+            "write": self._write,
         }
 
 

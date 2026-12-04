@@ -766,6 +766,8 @@ the Spoolman lookup and the slot prompt.
 | `NFC_QR_CANCEL` | Stop looking for a QR label. |
 | `NFC_ENABLE` / `NFC_DISABLE` | Resume or ignore scans. |
 | `NFC_SCREEN CLIENT=<name> LEASE=<s>` | For a printer screen that draws its own slot picker, such as [LaneTag for HelixScreen](https://github.com/DIEHARDave/lanetag-helixscreen). While the lease lasts, no slot prompt goes to Mainsail or Fluidd. The screen renews it; when it runs out, the prompt goes to the web UI again, also for a tag already waiting. `LEASE=0` ends it. |
+| `NFC_WRITE SPOOL=<id>` / `MATERIAL= COLOR= BRAND= NAME= [NOZZLE_TEMP= BED_TEMP= WEIGHT=]` `[FORMAT=auto\|openspool\|openprinttag] [TIMEOUT=60]` | Write a Spoolman spool, or the given filament, to the next tag on the reader. NTAG gets OpenSpool; an ISO 15693 tag (ICODE SLIX2) gets OpenPrintTag unless `FORMAT=openspool`. The same images LaneTag Station Wi-Fi writes. Only blank, OpenSpool, OpenPrintTag and Spoolman tags are overwritten; vendor (Bambu, Creality, ...), locked and unformatted tags are refused, and the write waits for another tag. Not on the Snapmaker U1's slot readers. |
+| `NFC_WRITE_CANCEL` | Stop waiting for a tag to write. |
 
 `printer.ff_nfc` reports `state`, `reader`, `error`, `pending`,
 `qr_scanning`, `remote` (the outcome of the last network reader scan) and
@@ -774,6 +776,12 @@ other clients. A QR scan has an empty UID. `screen` names the screen holding
 the slot prompt (empty when none does), and while a tag waits, `choices`
 holds what the prompt offers: `hint`, `create_spool`, and `slots` (each with
 `slot`, `label`, `material`, `color`, `loaded`).
+`write` follows the last `NFC_WRITE`: `state` (`waiting`, `done`,
+`failed`), `title`, `format`, `spool`, `timeout`, `message`, and once done,
+`written` (`OpenSpool` or `OpenPrintTag`).
+
+OpenPrintTag needs an ISO 15693 reader (PN5180, ACR1552U). The PN532 and
+ACR122U only see NTAGs, so they write OpenSpool.
 
 ## Testing a reader without Klipper
 

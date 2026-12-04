@@ -151,6 +151,15 @@ class Iso14443Session(CardSession):
         data = self._try(bytes([0x30, page]))
         return data if data is not None and len(data) >= 16 else None
 
+    def type2_write(self, page, data):
+        # The ACK is 4 bits without CRC: receive without the CRC check.
+        self.chip.and_register(REG_CRC_RX_CONFIG, 0xFFFFFFFE)
+        try:
+            answer = self._try(bytes([0xA2, page]) + bytes(data[:4]), timeout=0.1)
+        finally:
+            self.chip.or_register(REG_CRC_RX_CONFIG, 0x01)
+        return bool(answer) and answer[0] & 0x0F == 0x0A
+
     def mifare_auth(self, block, key, key_b=False):
         return self.chip.mifare_authenticate(key, key_b, block, self.uid[-4:])
 
@@ -186,6 +195,15 @@ class Iso15693Session(CardSession):
         if not resp or resp[0] & 0x01:
             return None
         return resp[1:]
+
+    def iso15693_write(self, block, data):
+        # WRITE SINGLE BLOCK, addressed; ICODE tags answer within ~20 ms.
+        cmd = bytes([0x22, 0x21]) + self.uid_lsb + bytes([block]) + bytes(data)
+        try:
+            resp = self.chip.transceive(cmd, timeout=0.1)
+        except Pn5180Error:
+            return False
+        return bool(resp) and not resp[0] & 0x01
 
     def iso15693_system_info(self):
         try:

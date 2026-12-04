@@ -30,6 +30,7 @@ CMD_IN_LIST_PASSIVE_TARGET = 0x4A
 CMD_IN_RELEASE = 0x52
 
 MIFARE_READ = 0x30
+NTAG_WRITE = 0xA2
 MIFARE_AUTH_A = 0x60
 MIFARE_AUTH_B = 0x61
 
@@ -140,6 +141,9 @@ class Pn532Session(CardSession):
     def type2_read(self, page):
         data = self._exchange(bytes([MIFARE_READ, page]))
         return data if data is not None and len(data) >= 16 else None
+
+    def type2_write(self, page, data):
+        return self._exchange(bytes([NTAG_WRITE, page]) + bytes(data[:4])) is not None
 
     def mifare_auth(self, block, key, key_b=False):
         cmd = MIFARE_AUTH_B if key_b else MIFARE_AUTH_A

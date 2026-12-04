@@ -214,6 +214,18 @@ class CcidSession(CardSession):
     def _read_binary_16(self, page):
         return self._read_binary(page, 16)
 
+    def type2_write(self, page, data):
+        # UPDATE BINARY of one page; the ACR122U (a PN532 underneath) may
+        # refuse it past an NTAG213's size like READ BINARY, so fall back to
+        # a raw WRITE through its PN532.
+        data = bytes(data[:4])
+        if self._ok(self.slot.apdu(bytes([0xFF, 0xD6, 0x00, page, 0x04]) + data)) is not None:
+            return True
+        if self._has_pn532():
+            resp = self._pn532(0x42, bytes([0xA2, page]) + data)   # InCommunicateThru
+            return resp is not None and len(resp) >= 1 and resp[0] & 0x3F == 0
+        return False
+
     # PN532 passthrough (ACR122U) -----------------------------------------
 
     def _pn532(self, command, params=b""):
@@ -296,6 +308,10 @@ class CcidSession(CardSession):
                 return None if not data else bytes(data)
             data += chunk[:4]
         return bytes(data)
+
+    def iso15693_write(self, block, data):
+        data = bytes(data)
+        return self._ok(self.slot.apdu(bytes([0xFF, 0xD6, 0x00, block, len(data)]) + data)) is not None
 
     def apdu(self, command):
         return self.slot.apdu(command)

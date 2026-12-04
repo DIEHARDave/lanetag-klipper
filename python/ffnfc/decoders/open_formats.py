@@ -229,6 +229,10 @@ def decode_openprinttag(tag, records, settings):
         if isinstance(made, int) and made > 0:
             manufactured = datetime.datetime.fromtimestamp(made, datetime.timezone.utc).date().isoformat()
         instance = main.get(0)
+        # LaneTag writes the Spoolman spool into aux: {2: "spoolman", 65400: id}.
+        spool_id = None
+        if isinstance(aux, dict) and aux.get(2) == "spoolman":
+            spool_id = _int(aux.get(65400))
         return _with_defaults(Filament(
             "OpenPrintTag",
             material=material, modifiers=modifiers,
@@ -240,7 +244,7 @@ def decode_openprinttag(tag, records, settings):
             bed_temp=main.get(38) or main.get(37),
             dry_temp=main.get(57), dry_time=(main.get(58) / 60.) if main.get(58) else None,
             external_id=(instance.hex() if isinstance(instance, bytes) else main.get(5)),
-            manufactured=manufactured,
+            manufactured=manufactured, spool_id=spool_id,
         ))
     return None
 

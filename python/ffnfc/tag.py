@@ -63,6 +63,7 @@ class Tag(object):
         self.sector_keys = {}
         # True when the tag left the reader before it was fully read.
         self.incomplete = False
+        self.write_result = None     # set when a waiting tag write ran on it
 
     @property
     def uid_hex(self):

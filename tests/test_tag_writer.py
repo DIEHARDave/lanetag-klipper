@@ -1,0 +1,208 @@
+import unittest
+
+from helpers import text_record, type2_tag
+
+from ffnfc import decoders, tag_writer
+from ffnfc.tag import Tag
+
+from test_plugin import FakeGcmd, make_plugin
+
+SPOOLMAN_SPOOL = {
+    "id": 42, "initial_weight": 1000, "used_weight": 120, "spool_weight": 180,
+    "filament": {"material": "PLA+", "name": "Olive Green", "color_hex": "6B8E23",
+                 "diameter": 1.75, "density": 1.24, "settings_extruder_temp": 215,
+                 "settings_bed_temp": 60, "vendor": {"name": "Hatchbox"}},
+}
+
+
+class FakeSession(object):
+    """A card that keeps what is written into its memory image."""
+
+    def __init__(self, tag, fail_at=None):
+        self.tag = tag
+        self.memory = bytearray(tag.memory)
+        self.order = []
+        self.fail_at = fail_at
+
+    def _put(self, unit, size, data):
+        if unit == self.fail_at:
+            return False
+        self.order.append(unit)
+        self.memory[unit * size:unit * size + len(data)] = data
+        return True
+
+    def type2_write(self, page, data):
+        return self._put(page, 4, data)
+
+    def iso15693_write(self, block, data):
+        return self._put(block, self.tag.block_size, data)
+
+    def reselect(self):
+        return True
+
+    def written(self):
+        return Tag(self.tag.uid, self.tag.tech, self.tag.kind, bytes(self.memory),
+                   sak=self.tag.sak, block_size=self.tag.block_size)
+
+
+def blank_ntag(pages=135):
+    return type2_tag(user=b"\x03\x00\xfe", pages=pages)
+
+
+def blank_slix2():
+    return Tag(b"\xe0\x04\x01\x08\x11\x22\x33\x44", "iso15693", "type5", bytes(320), block_size=4)
+
+
+def write(tag, spool, fmt=tag_writer.FORMAT_AUTO):
+    plan = tag_writer.plan(tag, spool, fmt)
+    session = FakeSession(tag)
+    tag_writer.write_tag(session, tag, plan)
+    return plan, session
+
+
+class EncoderTest(unittest.TestCase):
+    def test_openspool_round_trip(self):
+        spool = tag_writer.SpoolData.from_spoolman(SPOOLMAN_SPOOL)
+        plan, session = write(blank_ntag(), spool)
+        self.assertEqual(plan.written, "OpenSpool")
+        self.assertEqual(plan.note, "")
+        filament, _ = decoders.decode(session.written())
+        self.assertEqual(filament.fmt, "OpenSpool")
+        self.assertEqual(filament.color, "6B8E23")
+        self.assertEqual(filament.spool_id, 42)
+        self.assertEqual(filament.brand, "Hatchbox")
+        self.assertIn("PLA", filament.material)
+        # The NDEF TLV's first page goes on last.
+        self.assertEqual(session.order[-1], 4)
+        self.assertEqual(sorted(session.order), list(range(4, 4 + len(session.order))))
+
+    def test_small_tag_drops_optional_fields(self):
+        spool = tag_writer.SpoolData(material="PLA", brand="Elegoo", color="6B8E23",
+                                     nozzle_temp=210, bed_temp=60, spool_id=5, weight=1000,
+                                     diameter=1.75)
+        tag = blank_ntag(pages=45)          # NTAG213: 144 bytes
+        tag.memory = tag.memory[:14] + bytes([18]) + tag.memory[15:]
+        plan, session = write(tag, spool)
+        self.assertTrue(plan.note)
+        self.assertLessEqual(len(plan.data), 144)
+        filament, _ = decoders.decode(session.written())
+        self.assertEqual(filament.fmt, "OpenSpool")
+        self.assertEqual(filament.color, "6B8E23")
+
+    def test_too_big_for_ntag213(self):
+        spool = tag_writer.SpoolData.from_spoolman(SPOOLMAN_SPOOL)
+        tag = blank_ntag(pages=45)
+        tag.memory = tag.memory[:14] + bytes([18]) + tag.memory[15:]
+        with self.assertRaises(tag_writer.WriteRefused):
+            tag_writer.plan(tag, spool)
+
+    def test_json_is_compact_in_order(self):
+        spool = tag_writer.SpoolData(material="petg", color="#00ff00", nozzle_temp=240)
+        data, skipped = tag_writer.openspool_json(spool, 0)
+        self.assertEqual(data, b'{"protocol":"openspool","version":"1.0","type":"PETG",'
+                               b'"color_hex":"00FF00","brand":"Generic","min_temp":"240",'
+                               b'"max_temp":"240"}')
+        self.assertEqual(skipped, [])
+
+    def test_openprinttag_round_trip(self):
+        spool = tag_writer.SpoolData.from_spoolman(SPOOLMAN_SPOOL)
+        plan, session = write(blank_slix2(), spool)
+        self.assertEqual(plan.written, "OpenPrintTag")
+        self.assertEqual(plan.first, 0)
+        self.assertEqual(bytes(session.memory[:4]), bytes([0xE1, 0x40, 40, 0x01]))
+        filament, _ = decoders.decode(session.written())
+        self.assertEqual(filament.fmt, "OpenPrintTag")
+        self.assertEqual(filament.color, "6B8E23")
+        self.assertEqual(filament.spool_id, 42)
+
+    def test_openspool_on_slix2_keeps_cc(self):
+        tag = blank_slix2()
+        tag.memory = bytes([0xE1, 0x40, 40, 0x01]) + tag.memory[4:]
+        spool = tag_writer.SpoolData(material="PLA", color="FF0000", spool_id=7)
+        plan, session = write(tag, spool, tag_writer.FORMAT_OPENSPOOL)
+        self.assertEqual(plan.first, 1)
+        self.assertNotIn(0, session.order)
+        filament, _ = decoders.decode(session.written())
+        self.assertEqual((filament.fmt, filament.spool_id), ("OpenSpool", 7))
+
+
+class RefusalTest(unittest.TestCase):
+    def spool(self):
+        return tag_writer.SpoolData(material="PLA", color="FF0000")
+
+    def test_unformatted_ntag(self):
+        tag = blank_ntag()
+        tag.memory = tag.memory[:12] + b"\x00\x00\x00\x00" + tag.memory[16:]
+        with self.assertRaises(tag_writer.WriteRefused):
+            tag_writer.plan(tag, self.spool())
+
+    def test_locked_ntag(self):
+        tag = blank_ntag()
+        tag.memory = tag.memory[:10] + b"\x0f\x00" + tag.memory[12:]
+        with self.assertRaises(tag_writer.WriteRefused):
+            tag_writer.plan(tag, self.spool())
+
+    def test_openprinttag_on_ntag(self):
+        with self.assertRaises(tag_writer.WriteRefused):
+            tag_writer.plan(blank_ntag(), self.spool(), tag_writer.FORMAT_OPENPRINTTAG)
+
+    def test_vendor_data(self):
+        self.assertIsNotNone(tag_writer.refusal(blank_ntag(), "Bambu"))
+        self.assertIsNotNone(tag_writer.refusal(
+            Tag(b"\x01\x02\x03\x04", "iso14443a", "mifare_classic"), None))
+        self.assertIsNone(tag_writer.refusal(blank_ntag(), "OpenSpool"))
+        self.assertIsNone(tag_writer.refusal(blank_ntag(), None))
+
+    def test_failed_write(self):
+        tag = blank_ntag()
+        plan = tag_writer.plan(tag, self.spool())
+        with self.assertRaises(tag_writer.WriteFailed):
+            tag_writer.write_tag(FakeSession(tag, fail_at=5), tag, plan)
+
+
+class CommandTest(unittest.TestCase):
+    def plugin(self):
+        plugin, gcode, objects = make_plugin()
+        plugin.reader_state = "connected"
+        return plugin, gcode
+
+    def test_write_by_material(self):
+        plugin, gcode = self.plugin()
+        gcode.commands["NFC_WRITE"](FakeGcmd(gcode, MATERIAL="PETG", COLOR="00FF00"))
+        status = plugin.get_status(0)["write"]
+        self.assertEqual(status["state"], "waiting")
+        tag = blank_ntag()
+        session = FakeSession(tag)
+        result = plugin._tag_writer(session, tag)
+        self.assertTrue(result["ok"])
+        plugin._write_done(result)
+        status = plugin.get_status(0)["write"]
+        self.assertEqual((status["state"], status["written"]), ("done", "OpenSpool"))
+        self.assertIsNone(plugin._tag_writer(session, tag))
+        filament, _ = decoders.decode(session.written())
+        self.assertEqual((filament.material, filament.color), ("PETG", "00FF00"))
+
+    def test_refused_tag_keeps_waiting(self):
+        plugin, gcode = self.plugin()
+        gcode.commands["NFC_WRITE"](FakeGcmd(gcode, MATERIAL="PLA"))
+        tag = type2_tag(text_record("PLA:FF0000"))
+        result = plugin._tag_writer(FakeSession(tag), tag)
+        self.assertIn("refused", result)
+        plugin._write_done(result)
+        status = plugin.get_status(0)["write"]
+        self.assertEqual(status["state"], "waiting")
+        self.assertIn("Hold another tag", status["message"])
+
+    def test_cancel_and_needs_reader(self):
+        plugin, gcode = self.plugin()
+        gcode.commands["NFC_WRITE"](FakeGcmd(gcode, MATERIAL="PLA"))
+        gcode.commands["NFC_WRITE_CANCEL"](FakeGcmd(gcode))
+        self.assertEqual(plugin.get_status(0)["write"]["state"], "failed")
+        self.assertIsNone(plugin._write_job)
+        plugin.reader_state = "searching"
+        with self.assertRaises(Exception):
+            gcode.commands["NFC_WRITE"](FakeGcmd(gcode, MATERIAL="PLA"))
+
+
+if __name__ == "__main__":
+    unittest.main()
