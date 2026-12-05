@@ -35,6 +35,7 @@ the setting is a real switch. Firmware Config restarts Klipper on a
 change, and the setting is read when Klipper is ready."""
 
 import logging
+import os
 import re
 
 from ..decoders.materials import normalize
@@ -64,6 +65,32 @@ OPTIONS = ("slot_scan_tries", "slot_scan_interval")
 DEFAULTS = {"spoolman_auto_create": True}
 # flow_calibrator.py's line for a measured head (an out-of-range result
 # prints "flow k is out of range, use default value:..." instead).
+# Orca/PrusaSlicer stats at the end of a G-code file: grams (or mm) per tool.
+FILAMENT_USED_RE = re.compile(rb"^; filament used \[(g|mm)\] = (.*)$")
+FILE_TAIL = 512 * 1024
+
+
+def file_filament_used(path):
+    """Grams (else mm) per slicer tool from the stats at the end of a G-code file; None when absent."""
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, handle.tell() - FILE_TAIL))
+            tail = handle.read()
+    except OSError:
+        return None
+    found = {}
+    for line in tail.splitlines():
+        match = FILAMENT_USED_RE.match(line.strip())
+        if match:
+            try:
+                found[match.group(1)] = [float(v) for v in match.group(2).replace(b";", b",").split(b",")
+                                         if v.strip()]
+            except ValueError:
+                continue
+    return found.get(b"g") or found.get(b"mm")
+
+
 FLOW_RESULT_RE = re.compile(r"Got pressure advance:\s*([-+0-9.eE]+)")
 
 
@@ -470,6 +497,11 @@ class SnapmakerU1Platform(object):
             gcode.register_command("FLOW_CALIBRATE", self.cmd_FLOW_CALIBRATE,
                                    desc="Snapmaker flow calibration; LaneTag for Klipper keeps"
                                         " the result in Spoolman")
+        if recorder.auto_calibrate != "off" and "SDCARD_PRINT_FILE" in gcode.ready_gcode_handlers:
+            self._sdcard_print_file = gcode.register_command("SDCARD_PRINT_FILE", None)
+            gcode.register_command("SDCARD_PRINT_FILE", self.cmd_SDCARD_PRINT_FILE,
+                                   desc="Start a print; LaneTag for Klipper first marks the used"
+                                        " heads and picks the ones flow calibration measures")
         if recorder.apply_on_load and "FLOW_RESET_K" in gcode.ready_gcode_handlers:
             self._flow_reset_k = gcode.register_command("FLOW_RESET_K", None)
             gcode.register_command("FLOW_RESET_K", self.cmd_FLOW_RESET_K,
@@ -526,6 +558,53 @@ class SnapmakerU1Platform(object):
             gcmd.respond_info = respond
         if results and head is not None:
             self._pa.record(head, results[-1], self.pa_head_spool(head))
+
+    def cmd_SDCARD_PRINT_FILE(self, gcmd):
+        """A print started without Snapmaker's parameters (OrcaSlicer, Fluidd, Mainsail:
+        SDCARD_PRINT_FILE): the U1 then marks no head as used, so its start steps
+        (heat, feed, flow calibration) skip every head. Before the print starts,
+        while the U1 still takes them: SET_PRINT_USED_EXTRUDERS from the file's
+        filament use, and SET_PRINT_PREFERENCES for flow calibration by
+        pa_auto_calibrate. Nothing here may stop the print."""
+        try:
+            self._print_setup(gcmd.get("FILENAME", ""))
+        except Exception:
+            LOGGER.exception("ff_nfc: print setup skipped")
+        self._sdcard_print_file(gcmd)
+
+    def _print_setup(self, filename):
+        stats = self.printer.lookup_object("print_stats", None)
+        config = self.printer.lookup_object("print_task_config", None)
+        sdcard = self.printer.lookup_object("virtual_sdcard", None)
+        if config is None or sdcard is None:
+            return
+        if stats is not None and stats.get_status(self.core.reactor.monotonic()).get("state") in (
+                "printing", "paused"):
+            return
+        name = str(filename).strip().strip('"').lstrip("/")
+        used = file_filament_used(os.path.join(sdcard.sdcard_dirname, name)) if name else None
+        if not used:
+            LOGGER.info("ff_nfc: %s has no filament use stats; used heads left to the U1", name)
+            return
+        table = list(config.get_status().get("extruder_map_table") or range(CHANNELS))
+        heads = sorted({table[tool] if tool < len(table) else tool
+                        for tool, amount in enumerate(used) if amount > 0})
+        heads = [h for h in heads if 0 <= h < CHANNELS]
+        if not heads:
+            return
+        gcode = self.core.gcode
+        gcode.run_script_from_command("SET_PRINT_USED_EXTRUDERS EXTRUDERS=%s" % ",".join(map(str, heads)))
+        measure, skip = self._pa.calibration_plan(heads)
+        if measure:
+            gcode.run_script_from_command("SET_PRINT_PREFERENCES FLOW_CALIBRATE=1 FLOW_CALIBRATE_EXTRUDERS=%s"
+                                          % ",".join(map(str, sorted(measure))))
+        else:
+            gcode.run_script_from_command("SET_PRINT_PREFERENCES FLOW_CALIBRATE=0")
+        for head in heads:
+            if head in measure:
+                gcode.respond_info("PA T%d: auto PA runs (%s)" % (head, measure[head]))
+            else:
+                gcode.respond_info("PA T%d: no auto PA, %s" % (head, skip[head]))
 
     def cmd_FLOW_RESET_K(self, gcmd):
         self._flow_reset_k(gcmd)

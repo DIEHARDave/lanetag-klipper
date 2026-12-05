@@ -625,6 +625,34 @@ the console line shows which spool it used.
 Values are read from Spoolman in the background, when a head's spool
 changes and when a print starts; a value not read yet leaves the slicer's.
 
+#### Measure only what's missing: `pa_auto_calibrate` (Snapmaker U1)
+
+```ini
+[ff_nfc]
+pa_record: True
+pa_override: True
+pa_auto_calibrate: missing
+```
+
+When a print starts, flow calibration measures only the heads whose spool's
+filament has no `pa_u1` yet (or whose spool isn't known); the others print
+with their stored value. `always` measures every used head, `off` (default)
+leaves it to the printer. The console says what each head gets:
+
+```
+PA T0: no auto PA, spool 29 SUNLU White has pa_u1 = 0.03
+PA T2: auto PA runs (spool 91 Snapmaker SnapSpeed PLA Cocoa Brown has no pa_u1)
+```
+
+A print the U1's app or screen starts passes the filament use per tool, and
+the U1 marks the heads the print uses. A print started with plain
+`SDCARD_PRINT_FILE` (OrcaSlicer, Fluidd, Mainsail) doesn't, so the U1
+marks none and its start steps (heating, feeding, flow calibration) skip
+every head. With `pa_auto_calibrate` on, LaneTag for Klipper reads the
+file's `; filament used [g]` line first and marks the used heads, through
+the U1's tool map. Leave `FLOW_CALIBRATE` out of the printer preset's start
+G-code: this setting turns it on or off per print.
+
 `NFC_STATUS` shows the field and the last result.
 
 ### Tag reader status for UIs (`lane_tags ff_nfc`)

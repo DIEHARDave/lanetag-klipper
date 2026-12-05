@@ -255,6 +255,112 @@ class SnapmakerU1Test(unittest.TestCase):
         self.assertEqual(plugin.pressure_advance.field, "pa_u1")
 
 
+class FakeMapConfig(FakeTaskConfig):
+    def __init__(self, spools, table=None):
+        FakeTaskConfig.__init__(self, spools)
+        self.table = list(table or [0, 1, 2, 3]) + [0] * 28
+
+    def get_status(self, eventtime=None):
+        return {"filament_spool_id": list(self.spools), "extruder_map_table": list(self.table)}
+
+
+class FakeU1Sdcard(object):
+    def __init__(self, dirname):
+        self.sdcard_dirname = dirname
+
+
+def write_gcode(dirname, grams):
+    path = os.path.join(dirname, "plate.gcode")
+    with open(path, "w") as handle:
+        handle.write("; HEADER_BLOCK_START\nG1 X1\n" * 50)
+        handle.write("; filament used [mm] = %s\n" % ", ".join("%.2f" % (g * 300) for g in grams))
+        handle.write("; filament used [g] = %s\n" % ", ".join("%.2f" % g for g in grams))
+        handle.write("; total filament used [g] = %.2f\n" % sum(grams))
+    return path
+
+
+def make_u1_print(tmp, grams, spools, mode="missing", table=None, state="standby"):
+    plugin, gcode, _, _ = make_u1(options={"pa_auto_calibrate": mode}, spools=spools)
+    started = []
+    gcode.commands["SDCARD_PRINT_FILE"] = lambda gcmd: started.append(gcmd.get("FILENAME"))
+    stats = FakePrintStats()
+    stats.state = state
+    plugin.printer.objects.update({"print_task_config": FakeMapConfig(spools, table),
+                                   "virtual_sdcard": FakeU1Sdcard(tmp), "print_stats": stats})
+    plugin.platform.pa_hooks(plugin.pressure_advance)
+    write_gcode(tmp, grams)
+    return plugin, gcode, started
+
+
+class AutoCalibrateTest(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_file_filament_used(self):
+        from ffnfc.platforms.snapmaker_u1 import file_filament_used
+        path = write_gcode(self.tmp, [0.67, 0, 7.48, 22.31, 0, 0, 0, 0])
+        self.assertEqual(file_filament_used(path), [0.67, 0.0, 7.48, 22.31, 0.0, 0.0, 0.0, 0.0])
+        self.assertIsNone(file_filament_used(os.path.join(self.tmp, "missing.gcode")))
+
+    def test_only_heads_without_a_value_are_measured(self):
+        plugin, gcode, started = make_u1_print(self.tmp, [5, 0, 3, 0], spools=(29, 102, 91, 0))
+        pa = plugin.pressure_advance
+        pa._cache = {29: {"value": 0.03, "title": "SUNLU White"}, 91: {"value": None, "title": "Cocoa"}}
+        gcode.commands["SDCARD_PRINT_FILE"](Gcmd(gcode, FILENAME='"plate.gcode"'))
+        self.assertEqual(gcode.scripts, ["SET_PRINT_USED_EXTRUDERS EXTRUDERS=0,2",
+                                         "SET_PRINT_PREFERENCES FLOW_CALIBRATE=1 FLOW_CALIBRATE_EXTRUDERS=2"])
+        self.assertEqual(started, ['"plate.gcode"'])
+        self.assertIn("PA T0: no auto PA, spool 29 SUNLU White has pa_u1 = 0.03", gcode.info)
+        self.assertIn("PA T2: auto PA runs (spool 91 Cocoa has no pa_u1)", gcode.info)
+
+    def test_all_known_turns_calibration_off(self):
+        plugin, gcode, _ = make_u1_print(self.tmp, [5, 0, 0, 0], spools=(29, 0, 0, 0))
+        plugin.pressure_advance._cache = {29: {"value": 0.03, "title": "SUNLU White"}}
+        gcode.commands["SDCARD_PRINT_FILE"](Gcmd(gcode, FILENAME="plate.gcode"))
+        self.assertEqual(gcode.scripts[-1], "SET_PRINT_PREFERENCES FLOW_CALIBRATE=0")
+
+    def test_unknown_spool_is_measured_and_looked_up(self):
+        plugin, gcode, _ = make_u1_print(self.tmp, [5, 0, 0, 0], spools=(7, 0, 0, 0))
+        attach_spoolman(plugin, FakeSpoolman({7: spool(7, 70, {"pa_u1": "0.04"})}))
+        gcode.commands["SDCARD_PRINT_FILE"](Gcmd(gcode, FILENAME="plate.gcode"))
+        self.assertIn("FLOW_CALIBRATE_EXTRUDERS=0", gcode.scripts[-1])
+        self.assertEqual(plugin.pressure_advance._cache[7]["value"], 0.04)   # next print skips it
+
+    def test_tool_map_moves_the_heads(self):
+        _, gcode, _ = make_u1_print(self.tmp, [5, 2, 0, 0], spools=(0, 0, 0, 0), table=[3, 1, 2, 0])
+        gcode.commands["SDCARD_PRINT_FILE"](Gcmd(gcode, FILENAME="plate.gcode"))
+        self.assertEqual(gcode.scripts[0], "SET_PRINT_USED_EXTRUDERS EXTRUDERS=1,3")
+
+    def test_always(self):
+        plugin, gcode, _ = make_u1_print(self.tmp, [5, 0, 0, 0], spools=(29, 0, 0, 0), mode="always")
+        plugin.pressure_advance._cache = {29: {"value": 0.03, "title": "SUNLU White"}}
+        gcode.commands["SDCARD_PRINT_FILE"](Gcmd(gcode, FILENAME="plate.gcode"))
+        self.assertIn("FLOW_CALIBRATE_EXTRUDERS=0", gcode.scripts[-1])
+
+    def test_no_stats_or_printing_starts_unchanged(self):
+        _, gcode, started = make_u1_print(self.tmp, [5, 0, 0, 0], spools=(0, 0, 0, 0))
+        gcode.commands["SDCARD_PRINT_FILE"](Gcmd(gcode, FILENAME="other.gcode"))
+        self.assertEqual((gcode.scripts, started), ([], ["other.gcode"]))
+        _, gcode, started = make_u1_print(self.tmp, [5, 0, 0, 0], spools=(0, 0, 0, 0), state="printing")
+        gcode.commands["SDCARD_PRINT_FILE"](Gcmd(gcode, FILENAME="plate.gcode"))
+        self.assertEqual((gcode.scripts, started), ([], ["plate.gcode"]))
+
+    def test_off_leaves_print_start_alone(self):
+        plugin, gcode, _, _ = make_u1()
+        gcode.commands["SDCARD_PRINT_FILE"] = started = (lambda gcmd: None)
+        plugin.platform.pa_hooks(plugin.pressure_advance)
+        self.assertIs(gcode.commands["SDCARD_PRINT_FILE"], started)
+
+    def test_bad_mode_refused(self):
+        with self.assertRaises(Exception):
+            make_u1(options={"pa_auto_calibrate": "sometimes"})
+
+
 # --- pa_override ----------------------------------------------------------------
 
 class PaGcode(WrappingGcode):

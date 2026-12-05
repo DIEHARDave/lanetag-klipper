@@ -23,6 +23,13 @@ before v0.6 read with "Read printer PA").
 pa_apply_on_load: a head that gets a spool whose filament has a value starts
 the next print with it (only where the platform can set it: the U1).
 
+pa_auto_calibrate (Snapmaker U1): which heads the printer's own calibration
+measures when a print starts. "missing" measures only the heads whose spool's
+filament has no pa_<key> yet (or whose spool is unknown), "always" every
+used head, "off" (default) leaves it to the printer. The decision comes from
+the same cache as pa_override, so a spool looked up for the first time is
+measured once.
+
 pa_override: every SET_PRESSURE_ADVANCE the slicer sends is checked against
 the spool really feeding that head, whatever preset the slicer's slot had:
 
@@ -56,7 +63,8 @@ KEY_RE = re.compile(r"^[a-z0-9_]{1,40}$")
 FIELD_ORDER = 200
 # Values outside this are not pressure advance (the C5 sends 99 for a head it did not measure).
 MIN_VALUE, MAX_VALUE = 0., 2.
-OPTIONS = ("pa_record", "pa_apply_on_load", "pa_override", "pa_key", "pa_name")
+OPTIONS = ("pa_record", "pa_apply_on_load", "pa_override", "pa_auto_calibrate", "pa_key", "pa_name")
+AUTO_CALIBRATE = ("off", "missing", "always")
 WATCH_INTERVAL = 2.
 
 
@@ -93,6 +101,9 @@ class PressureAdvance(object):
         self.record_enabled = config.getboolean("pa_record", False)
         self.apply_on_load = config.getboolean("pa_apply_on_load", False)
         self.override = config.getboolean("pa_override", False)
+        self.auto_calibrate = config.get("pa_auto_calibrate", "off").strip().lower()
+        if self.auto_calibrate not in AUTO_CALIBRATE:
+            raise config.error("pa_auto_calibrate must be one of: %s" % ", ".join(AUTO_CALIBRATE))
         self._key = config.get("pa_key", "").strip().lower()
         if self._key and not valid_key(self._key):
             raise config.error("pa_key may only hold a-z, 0-9 and _ (at most 40)")
@@ -112,7 +123,7 @@ class PressureAdvance(object):
 
     @property
     def enabled(self):
-        return self.record_enabled or self.apply_on_load or self.override
+        return self.record_enabled or self.apply_on_load or self.override or self.auto_calibrate != "off"
 
     @property
     def key(self):
@@ -210,21 +221,48 @@ class PressureAdvance(object):
 
         self.core._in_background(run)
 
+    # Auto calibration ---------------------------------------------------------
+
+    def calibration_plan(self, heads):
+        """({head: why it is measured}, {head: why it is not}) for the used heads,
+        by pa_auto_calibrate. A spool not in the cache yet is measured (and looked up)."""
+        measure, skip = {}, {}
+        platform = self.core.platform
+        for head in heads:
+            spool = platform.pa_head_spool(head)
+            entry = self._cache.get(spool) if spool else None
+            if self.auto_calibrate == "always":
+                measure[head] = "pa_auto_calibrate: always"
+            elif not spool:
+                measure[head] = "no spool known for this head"
+            elif entry is None:
+                self.prefetch(spool)
+                measure[head] = "spool %d not looked up yet" % spool
+            elif entry["value"] is None:
+                measure[head] = "spool %d %s has no %s" % (spool, entry["title"], self.field)
+            else:
+                skip[head] = "spool %d %s has %s = %s" % (spool, entry["title"], self.field, entry["value"])
+        return measure, skip
+
     # Override -------------------------------------------------------------
 
     def start_override(self):
-        """klippy:ready: wrap SET_PRESSURE_ADVANCE and watch the heads' spools."""
+        """klippy:ready: wrap SET_PRESSURE_ADVANCE (pa_override) and watch the heads'
+        spools (pa_override, pa_auto_calibrate: both read the cache it fills)."""
         platform = self.core.platform
-        if not self.override or getattr(platform, "pa_head_spool", None) is None:
+        if getattr(platform, "pa_head_spool", None) is None:
+            return
+        if not self.override and self.auto_calibrate == "off":
             return
         gcode = self.core.gcode
-        if "SET_PRESSURE_ADVANCE" not in gcode.ready_gcode_handlers:
+        if self.override and "SET_PRESSURE_ADVANCE" not in gcode.ready_gcode_handlers:
             LOGGER.warning("ff_nfc: no SET_PRESSURE_ADVANCE command; pa_override is off")
-            return
-        self._set_pa = gcode.register_command("SET_PRESSURE_ADVANCE", None)
-        gcode.register_command("SET_PRESSURE_ADVANCE", self.cmd_SET_PRESSURE_ADVANCE,
-                               desc="Set pressure advance; LaneTag for Klipper uses the loaded"
-                                    " spool's value (pa_override)")
+            self.override = False
+        elif self.override:
+            self._set_pa = gcode.register_command("SET_PRESSURE_ADVANCE", None)
+            gcode.register_command("SET_PRESSURE_ADVANCE", self.cmd_SET_PRESSURE_ADVANCE,
+                                   desc="Set pressure advance; LaneTag for Klipper uses the loaded"
+                                        " spool's value (pa_override)")
         reactor = self.core.reactor
         self._timer = reactor.register_timer(self._watch, reactor.monotonic() + WATCH_INTERVAL)
 
@@ -279,7 +317,7 @@ class PressureAdvance(object):
                 known = head in self._spools
                 self._spools[head] = spool
                 self.prefetch(spool)
-                if known and state == "paused":
+                if known and state == "paused" and self.override:
                     self._pending.add(head)
         if state == "paused":
             for head in list(self._pending):
@@ -370,6 +408,7 @@ class PressureAdvance(object):
         parts.append("record " + ("on" if self.record_enabled else "off"))
         parts.append("apply on load " + ("on" if self.apply_on_load else "off"))
         parts.append("override " + ("on" if self.override else "off"))
+        parts.append("auto calibrate " + self.auto_calibrate)
         line = ", ".join(parts)
         for head in sorted(self.used):
             used = self.used[head]
@@ -389,6 +428,7 @@ class PressureAdvance(object):
             "record": self.record_enabled,
             "apply_on_load": self.apply_on_load,
             "override": self.override,
+            "auto_calibrate": self.auto_calibrate,
             # head -> {"value", "source", "slicer"} of its last SET_PRESSURE_ADVANCE
             "used": {str(h): dict(u) for h, u in self.used.items()},
             "last": dict(last) if last is not None else None,
