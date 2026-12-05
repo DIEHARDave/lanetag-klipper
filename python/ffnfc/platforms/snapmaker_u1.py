@@ -253,6 +253,7 @@ class SnapmakerU1Platform(object):
         self._pa = None
         self._flow = None
         self._flow_calibrate = None
+        self._pa_capture = None      # NFC_PA_CALIBRATE: FLOW_CALIBRATE results land here
         self._flow_reset_k = None
 
     def active(self):
@@ -527,7 +528,7 @@ class SnapmakerU1Platform(object):
             LOGGER.info("ff_nfc: no flow_calibrator; pressure advance not recorded")
             return
         gcode = self.core.gcode
-        if recorder.record_enabled and "FLOW_CALIBRATE" in gcode.ready_gcode_handlers:
+        if "FLOW_CALIBRATE" in gcode.ready_gcode_handlers:
             self._flow_calibrate = gcode.register_command("FLOW_CALIBRATE", None)
             gcode.register_command("FLOW_CALIBRATE", self.cmd_FLOW_CALIBRATE,
                                    desc="Snapmaker flow calibration; LaneTag for Klipper keeps"
@@ -601,7 +602,31 @@ class SnapmakerU1Platform(object):
         finally:
             gcmd.respond_info = respond
         if results and head is not None:
-            self._pa.record(head, results[-1], self.pa_head_spool(head))
+            if self._pa_capture is not None:   # NFC_PA_CALIBRATE records it
+                self._pa_capture.append(results[-1])
+            else:
+                self._pa.record(head, results[-1], self.pa_head_spool(head))
+
+    def pa_calibrate_head(self, gcmd, head):
+        """NFC_PA_CALIBRATE: switch to head (T<n> homes X/Y itself) and run Snapmaker's
+        flow calibration at the purge position, nothing on the bed. Returns the measured
+        value (None: out of range, the U1 then keeps its default)."""
+        if self._flow_calibrate is None:
+            raise gcmd.error("NFC: no FLOW_CALIBRATE on this printer")
+        gcode = self.core.gcode
+        self._pa_capture = []
+        try:
+            gcode.run_script_from_command("T%d" % head)
+            gcode.run_script_from_command("FLOW_CALIBRATE")
+            captured = list(self._pa_capture)
+        finally:
+            self._pa_capture = None
+            heater = "extruder" if head == 0 else "extruder%d" % head
+            try:
+                gcode.run_script_from_command("SET_HEATER_TEMPERATURE HEATER=%s TARGET=0" % heater)
+            except Exception as exc:
+                LOGGER.info("ff_nfc: %s not turned off: %s", heater, exc)
+        return captured[-1] if captured else None
 
     def cmd_SDCARD_PRINT_FILE(self, gcmd):
         """A print started without Snapmaker's parameters (OrcaSlicer, Fluidd, Mainsail:

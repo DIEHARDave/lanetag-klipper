@@ -125,6 +125,17 @@ def extra_float(entity, field):
     return value if valid_value(value) else None
 
 
+class _Responder(object):
+    """gcmd with respond_info sent elsewhere (NFC_PA_CALIBRATE keeps its last line for screens)."""
+
+    def __init__(self, gcmd, respond_info):
+        self._gcmd = gcmd
+        self.respond_info = respond_info
+
+    def __getattr__(self, name):
+        return getattr(self._gcmd, name)
+
+
 class PressureAdvance(object):
     def __init__(self, core, config):
         self.core = core
@@ -154,6 +165,8 @@ class PressureAdvance(object):
         self._said = {}             # head -> (value, source) last shown on the console
         self.used = {}              # head -> {"value", "source", "slicer"}: the last line's choice
         self._set_pa = None         # the wrapped SET_PRESSURE_ADVANCE
+        # NFC_PA_CALIBRATE: {"running", "message"} for screens (status "calibration")
+        self.calibration = {"running": False, "message": ""}
         self._timer = None
 
     @property
@@ -217,10 +230,11 @@ class PressureAdvance(object):
 
     # Recording ------------------------------------------------------------
 
-    def record(self, head, value, spool_id):
+    def record(self, head, value, spool_id, force=False):
         """A head measured value with spool_id loaded (None: unknown). Runs
-        on the reactor; Spoolman is written on a thread."""
-        if not self.record_enabled or not valid_value(value):
+        on the reactor; Spoolman is written on a thread. force: also with
+        pa_record off (NFC_PA_CALIBRATE asked for it)."""
+        if not (self.record_enabled or force) or not valid_value(value):
             return
         value = round(float(value), 6)
         self._save_variables(head, value, spool_id)
@@ -319,6 +333,126 @@ class PressureAdvance(object):
                 skip[head] = "spool %d %s has %s = %s" % (spool, entry["title"], self.field_for(head),
                                                           self.value_for(entry, head))
         return measure, skip
+
+    # On-demand calibration (NFC_PA_CALIBRATE) ---------------------------------
+
+    def can_calibrate(self):
+        """The platform measures a head while idle (U1: FLOW_CALIBRATE, Creator 5: _T_TEST_PA)."""
+        return getattr(self.core.platform, "pa_calibrate_head", None) is not None
+
+    def refresh(self, spool_ids, timeout=8.):
+        """Read spool_ids' filament values from Spoolman now, into the cache (an older entry may
+        miss a value written or moved since). Waits on the reactor, at most timeout seconds."""
+        left = set(s for s in spool_ids if s)
+        if not left or not self._spoolman_on():
+            return
+
+        def run(spool_id):
+            try:
+                spool = self.core.spoolman.get_spool(spool_id)
+                self._cache[spool_id] = {
+                    "extra": dict((spool.get("filament") or {}).get("extra") or {}),
+                    "title": spool_title(spool)}
+            finally:
+                left.discard(spool_id)
+
+        for spool_id in list(left):
+            self.core._in_background(run, spool_id)
+        reactor = self.core.reactor
+        end = reactor.monotonic() + timeout
+        while left and reactor.monotonic() < end:
+            reactor.pause(reactor.monotonic() + .1)
+
+    def calibrate_heads(self, text):
+        """HEAD=ALL, 2 or 0,2 -> the heads; ValueError for any other."""
+        heads = self._heads()
+        text = str(text or "ALL").strip().upper()
+        if text == "ALL":
+            return heads
+        try:
+            chosen = sorted(set(int(part) for part in text.split(",") if part.strip()))
+        except ValueError:
+            raise ValueError("HEAD is ALL or head numbers from 0, e.g. HEAD=1 or HEAD=0,2")
+        if not chosen or any(head not in heads for head in chosen):
+            raise ValueError("HEAD must be ALL or among %s" % ", ".join(map(str, heads)))
+        return chosen
+
+    def cmd_NFC_PA_CALIBRATE(self, gcmd):
+        platform = self.core.platform
+        state = self._print_state_now(self.core.reactor.monotonic())
+        if state in ("printing", "paused"):
+            raise gcmd.error("NFC: PA calibration runs between prints (the printer is %s)" % state)
+        try:
+            heads = self.calibrate_heads(gcmd.get("HEAD", "ALL"))
+        except ValueError as exc:
+            raise gcmd.error("NFC: %s" % exc)
+        missing = gcmd.get_int("MISSING", 1, minval=0, maxval=1)
+        if not self._spoolman_on():
+            raise gcmd.error("NFC: PA calibration saves to Spoolman, which is off ([ff_nfc] spoolman)")
+        if self.calibration["running"]:
+            raise gcmd.error("NFC: a PA calibration is already running")
+        script = "NFC_PA_CALIBRATE HEAD=%s MISSING=%d" % (",".join(map(str, heads)), missing)
+        if gcmd.get_int("BACKGROUND", 0, minval=0, maxval=1):
+            # For screens: the G-code call returns now; the run follows as its own command
+            # (status "calibration" shows how far it is).
+            self.calibration = {"running": True, "message": "PA calibration starts"}
+
+            def start(eventtime):
+                self.calibration["running"] = False
+                try:
+                    self.core.gcode.run_script(script)
+                except Exception as exc:
+                    self.calibration["message"] = "PA calibration failed: %s" % exc
+            self.core.reactor.register_callback(start)
+            gcmd.respond_info("PA calibration starts: %s" % script)
+            return
+        respond = gcmd.respond_info
+
+        def say(msg):
+            self.calibration["message"] = msg
+            respond(msg)
+        gcmd = _Responder(gcmd, say)
+        self.calibration = {"running": True, "message": "PA calibration: reading Spoolman"}
+        spools = dict((head, platform.pa_head_spool(head)) for head in heads)
+        self.refresh(spools.values())
+        tried, saved = [], []
+        try:
+            for head in heads:
+                spool = spools[head]
+                if not spool:
+                    gcmd.respond_info("PA T%d: skipped, no Spoolman spool on this head" % head)
+                    continue
+                entry = self._cache.get(spool)
+                title = (entry or {}).get("title") or ""
+                label = "spool %d" % spool
+                if title and title.lower() != label:
+                    label += " " + title
+                stored = self.value_for(entry, head)
+                if missing and stored is not None:
+                    gcmd.respond_info("PA T%d: skipped, %s has %s = %s" % (head, label, self.field_for(head), stored))
+                    continue
+                gcmd.respond_info("PA T%d: measuring %s" % (head, label))
+                tried.append(head)
+                try:
+                    value = platform.pa_calibrate_head(gcmd, head)
+                except Exception as exc:  # the head failed (runout, no filament info): next head
+                    if self.core.printer.is_shutdown():
+                        raise
+                    gcmd.respond_info("PA T%d: failed: %s" % (head, exc))
+                    continue
+                if not valid_value(value):
+                    gcmd.respond_info("PA T%d: no value measured" % head)
+                    continue
+                self.record(head, value, spool, force=True)
+                saved.append(head)
+                gcmd.respond_info("PA T%d: %s, saving %s on %s" % (head, round(float(value), 6),
+                                                                   self.field_for(head), label))
+        finally:
+            self.calibration["running"] = False
+            done = getattr(platform, "pa_calibrate_done", None)
+            if tried and done is not None and not self.core.printer.is_shutdown():
+                done(tried)
+        gcmd.respond_info("PA calibration: %d of %d head(s) measured" % (len(saved), len(heads)))
 
     # Override -------------------------------------------------------------
 
@@ -514,6 +648,9 @@ class PressureAdvance(object):
             "apply_on_load": self.apply_on_load,
             "override": self.override,
             "auto_calibrate": self.auto_calibrate,
+            # NFC_PA_CALIBRATE: available here, and how far a run is
+            "calibrate": self.enabled and self.can_calibrate(),
+            "calibration": dict(self.calibration),
             # the printer applies "; lanetag_*" print options (LaneTag OrcaSync's export window)
             "print_setup": bool(getattr(self.core.platform, "print_setup", False)),
             # head -> {"value", "source", "slicer"} of its last SET_PRESSURE_ADVANCE

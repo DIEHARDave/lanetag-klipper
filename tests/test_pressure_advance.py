@@ -634,5 +634,139 @@ class HelpersTest(unittest.TestCase):
         self.assertEqual(json.dumps(0.0315), "0.0315")
 
 
+# --- NFC_PA_CALIBRATE -----------------------------------------------------------
+
+class DispatchGcode(WrappingGcode):
+    """run_script_from_command runs registered commands (one per line), records the rest."""
+
+    def run_script(self, script):
+        for line in script.split("\n"):
+            self.scripts.append(line)
+            name = line.split(" ", 1)[0]
+            if name in self.commands:
+                params = dict(p.split("=", 1) for p in line.split(" ")[1:] if "=" in p)
+                gcmd = Gcmd(self, **params)
+                self.commands[name](gcmd)
+
+    run_script_from_command = run_script
+
+
+class FakeHomedToolhead(FakeToolhead):
+    def __init__(self, index, homed="xyz"):
+        FakeToolhead.__init__(self, index)
+        self.homed = homed
+
+    def get_status(self, eventtime):
+        return {"homed_axes": self.homed}
+
+
+def make_u1_calibrate(spools, results, options=None):
+    gcode = DispatchGcode()
+    toolhead = FakeHomedToolhead(0)
+    answers = list(results)
+
+    def flow_calibrate(gcmd):
+        gcmd.respond_info(answers.pop(0))
+
+    def switch(head):
+        def run(gcmd):
+            toolhead.index = head
+        return run
+    gcode.commands["FLOW_CALIBRATE"] = flow_calibrate
+    for head in range(4):
+        gcode.commands["T%d" % head] = switch(head)
+    objects = {"gcode": gcode, "webhooks": FakeWebhooks(), "flow_calibrator": FakeFlowCalibrator(),
+               "print_task_config": FakeTaskConfig(spools), "toolhead": toolhead}
+    printer = FakePrinter(objects)
+    printer.is_shutdown = lambda: False
+    plugin = klipper_plugin.load_config(FakeConfig(printer, dict({"pa_override": True}, **(options or {}))),
+                                        "snapmaker_u1")
+    plugin.platform.pa_hooks(plugin.pressure_advance)
+    return plugin, gcode
+
+
+class PaCalibrateTest(unittest.TestCase):
+    def test_u1_measures_only_missing(self):
+        plugin, gcode = make_u1_calibrate((5, 0, 7, 9), ["Got pressure advance: 0.0271",
+                                                         "flow k is out of range, use default value:0.02"])
+        spoolman = FakeSpoolman({5: spool(5, 50), 7: spool(7, 70, {"pa_u1_04": "0.03"}), 9: spool(9, 90)},
+                                fields=["pa_u1_04"])
+        attach_spoolman(plugin, spoolman)
+        pa = plugin.pressure_advance
+        self.assertTrue(pa.can_calibrate())
+        pa.cmd_NFC_PA_CALIBRATE(Gcmd(gcode, HEAD="ALL"))
+        self.assertEqual([s for s in gcode.scripts if not s.startswith("SAVE_VARIABLE")],
+                         ["T0", "FLOW_CALIBRATE", "SET_HEATER_TEMPERATURE HEATER=extruder TARGET=0",
+                          "T3", "FLOW_CALIBRATE", "SET_HEATER_TEMPERATURE HEATER=extruder3 TARGET=0"])
+        patches = [(p, b) for m, p, b in spoolman.requests if m == "PATCH"]
+        self.assertEqual(patches, [("/v1/filament/50", {"extra": {"pa_u1_04": "0.0271"}})])
+        self.assertIn("PA T1: skipped, no Spoolman spool on this head", gcode.info)
+        self.assertIn("PA T2: skipped, spool 7 has pa_u1_04 = 0.03", gcode.info)
+        self.assertIn("PA T3: no value measured", gcode.info)
+        self.assertIn("PA calibration: 1 of 4 head(s) measured", gcode.info)
+
+    def test_u1_one_head_measured_again(self):
+        plugin, gcode = make_u1_calibrate((0, 0, 7, 0), ["Got pressure advance: 0.025"])
+        spoolman = FakeSpoolman({7: spool(7, 70, {"pa_u1_04": "0.03"})}, fields=["pa_u1_04"])
+        attach_spoolman(plugin, spoolman)
+        plugin.pressure_advance.cmd_NFC_PA_CALIBRATE(Gcmd(gcode, HEAD="2", MISSING=0))
+        patches = [(p, b) for m, p, b in spoolman.requests if m == "PATCH"]
+        self.assertEqual(patches, [("/v1/filament/70", {"extra": {"pa_u1_04": "0.025"}})])
+
+    def test_refused_while_printing_and_bad_head(self):
+        plugin, gcode = make_u1_calibrate((5, 0, 0, 0), [])
+        attach_spoolman(plugin, FakeSpoolman({}))
+        pa = plugin.pressure_advance
+        with self.assertRaises(Exception):
+            pa.cmd_NFC_PA_CALIBRATE(Gcmd(gcode, HEAD="7"))
+        stats = FakePrintStats()
+        stats.state = "printing"
+        plugin.printer.objects["print_stats"] = stats
+        with self.assertRaises(Exception):
+            pa.cmd_NFC_PA_CALIBRATE(Gcmd(gcode))
+        self.assertEqual(gcode.scripts, [])
+
+    def test_c5_runs_zmod_test_and_restores_its_value(self):
+        gcode = DispatchGcode()
+        zmod_color = FakeZmodColor(4, None)
+        zmod_color.physical_pa = [99.0, 0.04, 99.0, 99.0]
+
+        def test_pa(gcmd):
+            zmod_color.physical_pa[int(gcmd.get("T_FIZ"))] = 0.0333
+        gcode.commands["_T_TEST_PA"] = test_pa
+        objects = {"gcode": gcode, "webhooks": FakeWebhooks(), "zmod_color": zmod_color,
+                   "save_variables": FakeSaveVariables({"afc_spool_lane2": 7}),
+                   "toolhead": FakeHomedToolhead(0, homed="xy")}
+        printer = FakePrinter(objects)
+        printer.is_shutdown = lambda: False
+        plugin = klipper_plugin.FfNfc(FakeConfig(printer, {"lane_data": False, "pa_override": True}))
+        plugin.platform.zmod_color = zmod_color
+        spoolman = FakeSpoolman({7: spool(7, 70)}, fields=["pa_c5_04"])
+        attach_spoolman(plugin, spoolman)
+        plugin.pressure_advance.cmd_NFC_PA_CALIBRATE(Gcmd(gcode, HEAD="1"))
+        self.assertEqual([s for s in gcode.scripts if not s.startswith("SAVE_VARIABLE")],
+                         ["G28", "_T_TEST_PA T_FIZ=1 SAVE=1", "M104 T1 S0", "_T_OUT"])
+        self.assertEqual(zmod_color.physical_pa, [99.0, 0.04, 99.0, 99.0])
+        patches = [(p, b) for m, p, b in spoolman.requests if m == "PATCH"]
+        self.assertEqual(patches, [("/v1/filament/70", {"extra": {"pa_c5_04": "0.0333"}})])
+
+    def test_background_returns_then_runs(self):
+        plugin, gcode = make_u1_calibrate((5, 0, 0, 0), ["Got pressure advance: 0.0271"])
+        attach_spoolman(plugin, FakeSpoolman({5: spool(5, 50)}, fields=["pa_u1_04"]))
+        pa = plugin.pressure_advance
+        gcode.commands["NFC_PA_CALIBRATE"] = pa.cmd_NFC_PA_CALIBRATE
+        queued = []
+        plugin.reactor.register_callback = queued.append
+        pa.cmd_NFC_PA_CALIBRATE(Gcmd(gcode, HEAD="0", BACKGROUND=1))
+        self.assertEqual(gcode.scripts, [])
+        self.assertTrue(pa.get_status()["calibration"]["running"])
+        self.assertTrue(pa.get_status()["calibrate"])
+        queued[0](100.)
+        self.assertEqual(gcode.scripts[0], "NFC_PA_CALIBRATE HEAD=0 MISSING=1")
+        self.assertIn("FLOW_CALIBRATE", gcode.scripts)
+        self.assertEqual(pa.get_status()["calibration"],
+                         {"running": False, "message": "PA calibration: 1 of 1 head(s) measured"})
+
+
 if __name__ == "__main__":
     unittest.main()

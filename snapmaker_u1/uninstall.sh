@@ -15,6 +15,7 @@ FUNCTIONS_FILE=/usr/local/share/firmware-config/functions/16_settings_lanetag_kl
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
 
 rm -f "${KLIPPER_DIR}/klippy/extras/ff_nfc.py"
+rm -f "${EXTENDED}/klipper/lanetag_macros.cfg"
 if [ -f "$FUNCTIONS_FILE" ]; then
     rm -f "$FUNCTIONS_FILE"
     /etc/init.d/S99firmware-config restart > /dev/null 2>&1 || true

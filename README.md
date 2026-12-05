@@ -686,6 +686,33 @@ replaces `pa_auto_calibrate` for that print. A file without these lines
 starts as before. This needs no setting; `printer.ff_nfc.pressure_advance.print_setup`
 is `true` when the printer applies them.
 
+#### Measuring between prints: `NFC_PA_CALIBRATE` (Snapmaker U1, Creator 5)
+
+Measures the loaded spools now, without a print, and saves each value in
+Spoolman like a print's Auto PA does:
+
+```
+NFC_PA_CALIBRATE HEAD=ALL MISSING=1
+```
+
+- `HEAD=ALL` (default), one head (`HEAD=2`) or a list (`HEAD=0,2`), counted from 0.
+- `MISSING=1` (default) skips spools that already have a value for the head's
+  nozzle; `MISSING=0` measures them again.
+- A head without a Spoolman spool is skipped.
+- `BACKGROUND=1` returns at once and runs the measurement next, for screens:
+  `printer.ff_nfc.pressure_advance.calibration` gives `running` and the last
+  console line (`message`), and `calibrate` is `true` where the command exists.
+
+The printer's own test does the measuring, at the purge position, with
+nothing on the bed. On the U1 that is `T<n>` and Snapmaker's
+`FLOW_CALIBRATE`; on the Creator 5 it is Zmod's `_T_TEST_PA` (the test a
+print's Auto PA runs), and the head goes back to its dock at the end. The
+printer homes first when it needs to. Each head's heater is turned off after
+its test. Only between prints, and only with one of the `pa_` options set.
+The macro `PA_CALIBRATE` (same `HEAD` and `MISSING`) shows it as a button in
+Fluidd and Mainsail; on the U1 it comes from `lanetag_macros.cfg`, which
+`install.sh` links into `extended/klipper/`.
+
 ### Tag reader status for UIs (`lane_tags ff_nfc`)
 
 LaneTag for Klipper publishes the Klipper object `lane_tags ff_nfc`, the tag reader part
@@ -897,6 +924,7 @@ the Spoolman lookup and the slot prompt.
 | `NFC_SCREEN CLIENT=<name> LEASE=<s>` | For a printer screen that draws its own slot picker, such as [LaneTag for HelixScreen](https://github.com/DIEHARDave/lanetag-helixscreen). While the lease lasts, no slot prompt goes to Mainsail or Fluidd. The screen renews it; when it runs out, the prompt goes to the web UI again, also for a tag already waiting. `LEASE=0` ends it. Screens renew through the `ff_nfc/screen` endpoint instead ([docs/remote-api.md](docs/remote-api.md)), so the renewals stay out of the console. |
 | `NFC_WRITE SPOOL=<id>` / `MATERIAL= COLOR= BRAND= NAME= [NOZZLE_TEMP= BED_TEMP= WEIGHT=]` `[FORMAT=auto\|openspool\|openprinttag] [TIMEOUT=60]` | Write a Spoolman spool, or the given filament, to the next tag on the reader. NTAG gets OpenSpool; an ISO 15693 tag (ICODE SLIX2) gets OpenPrintTag unless `FORMAT=openspool`. The same images LaneTag Station Wi-Fi writes. Only blank, OpenSpool, OpenPrintTag and Spoolman tags are overwritten; vendor (Bambu, Creality, ...), locked and unformatted tags are refused, and the write waits for another tag. Not on the Snapmaker U1's slot readers. |
 | `NFC_WRITE_CANCEL` | Stop waiting for a tag to write. |
+| `NFC_PA_CALIBRATE [HEAD=ALL\|<n>[,<n>]] [MISSING=1\|0]` | Snapmaker U1 and Creator 5, between prints: measure pressure advance for the loaded spools and save it in Spoolman (the `PA_CALIBRATE` macro runs this). See [Measuring between prints](#measuring-between-prints-nfc_pa_calibrate-snapmaker-u1-creator-5). |
 
 `printer.ff_nfc` reports `state`, `reader`, `error`, `pending`,
 `qr_scanning`, `remote` (the outcome of the last network reader scan) and

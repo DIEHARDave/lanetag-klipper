@@ -57,6 +57,10 @@ if [ ! -f /oem/.debug ]; then
     sync
 fi
 
+msg "Linking the macros (lanetag_macros.cfg)"
+ln -sfn "${REPO_DIR}/snapmaker_u1/lanetag_macros.cfg" "${EXTENDED}/klipper/lanetag_macros.cfg"
+chown -h lava:lava "${EXTENDED}/klipper/lanetag_macros.cfg" 2> /dev/null || true
+
 msg "Adding ${CFG}"
 if [ ! -f "$CFG" ]; then
     cp "${REPO_DIR}/snapmaker_u1/lanetag_nfc.cfg" "$CFG"

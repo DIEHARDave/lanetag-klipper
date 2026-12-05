@@ -7,11 +7,14 @@ After a filament insert Zmod runs RUN_ZCOLOR SLOT=<n> HIDE=1, a popup to
 pick the slot's color and material; it is wrapped so slots just set from a
 tag skip it, and so an insert while the tag's prompt is open answers it."""
 
+import logging
+
 from ..camera import DEFAULT_CHROOT
 from ..lane_data import LaneData
 from ..spoolman import card_uids, is_bound
 from ..tag import normalize_color
 
+LOGGER = logging.getLogger("ff_nfc")
 SLOTS_PER_IFS = 4
 UNSET_MATERIALS = ("NONE", "N/A", "?", "")
 SPOOL_VARIABLE = "ff_nfc_slot%d_spool"
@@ -320,6 +323,39 @@ class ZmodPlatform(object):
         if isinstance(value, (int, float)) and 0. < value <= 10.:
             return float(value)
         return None
+
+    def pa_calibrate_head(self, gcmd, head):
+        """NFC_PA_CALIBRATE on the Creator 5: Zmod's own Auto PA test (_T_TEST_PA, the one a
+        print start runs) loads the head and measures it over the purge bin, nothing on the
+        bed. Its result goes to zmod_color.physical_pa, which a print's Auto PA also uses:
+        the value from before is put back afterwards."""
+        zmod_color = self.zmod_color
+        if not self._toolchanger() or zmod_color is None or not hasattr(zmod_color, "physical_pa")                 or "_T_TEST_PA" not in self.core.gcode.ready_gcode_handlers:
+            raise gcmd.error("NFC: PA calibration needs a Creator 5 with Zmod's _T_TEST_PA")
+        gcode = self.core.gcode
+        toolhead = self.printer.lookup_object("toolhead")
+        homed = str(toolhead.get_status(self.core.reactor.monotonic()).get("homed_axes", "")).lower()
+        if not all(axis in homed for axis in "xyz"):
+            gcode.run_script_from_command("G28")
+        before = zmod_color.physical_pa[head]
+        zmod_color.physical_pa[head] = 99.0   # 99: not measured, so SAVE=1 measures
+        try:
+            gcode.run_script_from_command("_T_TEST_PA T_FIZ=%d SAVE=1" % head)
+            value = zmod_color.physical_pa[head]
+        finally:
+            zmod_color.physical_pa[head] = before
+            try:
+                gcode.run_script_from_command("M104 T%d S0" % head)
+            except Exception as exc:
+                LOGGER.info("ff_nfc: T%d heater not turned off: %s", head, exc)
+        return float(value) if isinstance(value, (int, float)) and 0. < value < 10. else None
+
+    def pa_calibrate_done(self, heads):
+        """After NFC_PA_CALIBRATE: put the last head back in its dock (as Zmod's TEST_PA does)."""
+        try:
+            self.core.gcode.run_script_from_command("_T_OUT")
+        except Exception as exc:
+            LOGGER.info("ff_nfc: _T_OUT after PA calibration: %s", exc)
 
     def cmd_SET_PA_ADVANCE(self, gcmd):
         self._set_pa_advance(gcmd)

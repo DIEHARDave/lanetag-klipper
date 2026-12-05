@@ -316,6 +316,11 @@ class FfNfc(object):
         print_hooks = getattr(self.platform, "print_hooks", None)
         if print_hooks is not None:
             print_hooks(self.pressure_advance)
+        if self.pressure_advance.enabled and self.pressure_advance.can_calibrate()                 and "NFC_PA_CALIBRATE" not in self.gcode.ready_gcode_handlers:
+            self.gcode.register_command(
+                "NFC_PA_CALIBRATE", self.pressure_advance.cmd_NFC_PA_CALIBRATE,
+                desc="Measure pressure advance now and save it in Spoolman: NFC_PA_CALIBRATE"
+                     " HEAD=ALL|<n>[,<n>] MISSING=1 (only spools with no value) or 0")
         self.pressure_advance.start_override()
         self._stop.clear()
         run = self._run_slots if getattr(self.platform, "slot_reader", False) else self._run
