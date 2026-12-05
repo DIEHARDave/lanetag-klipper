@@ -269,9 +269,10 @@ class FakeU1Sdcard(object):
         self.sdcard_dirname = dirname
 
 
-def write_gcode(dirname, grams):
+def write_gcode(dirname, grams, header=""):
     path = os.path.join(dirname, "plate.gcode")
     with open(path, "w") as handle:
+        handle.write(header)
         handle.write("; HEADER_BLOCK_START\nG1 X1\n" * 50)
         handle.write("; filament used [mm] = %s\n" % ", ".join("%.2f" % (g * 300) for g in grams))
         handle.write("; filament used [g] = %s\n" % ", ".join("%.2f" % g for g in grams))
@@ -279,8 +280,9 @@ def write_gcode(dirname, grams):
     return path
 
 
-def make_u1_print(tmp, grams, spools, mode="missing", table=None, state="standby"):
-    plugin, gcode, _, _ = make_u1(options={"pa_auto_calibrate": mode}, spools=spools)
+def make_u1_print(tmp, grams, spools, mode="missing", table=None, state="standby", header=""):
+    options = {"pa_auto_calibrate": mode} if mode is not None else {}
+    plugin, gcode, _, _ = make_u1(options=options, spools=spools)
     started = []
     gcode.commands["SDCARD_PRINT_FILE"] = lambda gcmd: started.append(gcmd.get("FILENAME"))
     stats = FakePrintStats()
@@ -288,8 +290,60 @@ def make_u1_print(tmp, grams, spools, mode="missing", table=None, state="standby
     plugin.printer.objects.update({"print_task_config": FakeMapConfig(spools, table),
                                    "virtual_sdcard": FakeU1Sdcard(tmp), "print_stats": stats})
     plugin.platform.pa_hooks(plugin.pressure_advance)
-    write_gcode(tmp, grams)
+    plugin.platform.print_hooks(plugin.pressure_advance)
+    write_gcode(tmp, grams, header)
     return plugin, gcode, started
+
+
+HEADER = ("; HEADER_BLOCK_START\n; HEADER_BLOCK_END\n"
+          "; lanetag_map = 0:2,1:0,7:9,x\n; lanetag_bed_level = 0\n"
+          "; lanetag_timelapse = 1\n; lanetag_auto_pa = %s\n")
+
+
+class PrintOptionsTest(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_parse(self):
+        from ffnfc.platforms.snapmaker_u1 import file_print_options, parse_tool_map
+        path = write_gcode(self.tmp, [1, 1], HEADER % "Always")
+        self.assertEqual(file_print_options(path), {"map": "0:2,1:0,7:9,x", "bed_level": "0",
+                                                    "timelapse": "1", "auto_pa": "always"})
+        self.assertEqual(parse_tool_map("0:2,1:0,7:9,x"), {0: 2, 1: 0})
+        self.assertEqual(file_print_options(os.path.join(self.tmp, "none.gcode")), {})
+
+    def test_header_applied_before_used_heads(self):
+        plugin, gcode, started = make_u1_print(self.tmp, [5, 3, 0, 0], spools=(29, 102, 91, 0),
+                                               table=[2, 0, 2, 3], header=HEADER % "off")
+        gcode.commands["SDCARD_PRINT_FILE"](Gcmd(gcode, FILENAME="plate.gcode"))
+        self.assertEqual(gcode.scripts, [
+            "SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=0 MAP_EXTRUDER=2",
+            "SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=1 MAP_EXTRUDER=0",
+            "SET_PRINT_PREFERENCES BED_LEVEL=0 TIME_LAPSE_CAMERA=1",
+            "SET_PRINT_USED_EXTRUDERS EXTRUDERS=0,2",
+            "SET_PRINT_PREFERENCES FLOW_CALIBRATE=0"])
+        self.assertEqual(started, ["plate.gcode"])
+        self.assertIn("PA: no auto PA in this print", gcode.info)
+
+    def test_header_auto_pa_overrides_config(self):
+        plugin, gcode, _ = make_u1_print(self.tmp, [5, 0, 0, 0], spools=(29, 0, 0, 0), mode="off",
+                                         header="; lanetag_auto_pa = always\n")
+        plugin.pressure_advance._cache = {29: {"extra": {"pa_u1_04": "0.03"}, "title": "White"}}
+        gcode.commands["SDCARD_PRINT_FILE"](Gcmd(gcode, FILENAME="plate.gcode"))
+        self.assertEqual(gcode.scripts, ["SET_PRINT_USED_EXTRUDERS EXTRUDERS=0",
+                                         "SET_PRINT_PREFERENCES FLOW_CALIBRATE=1 FLOW_CALIBRATE_EXTRUDERS=0"])
+
+    def test_no_header_and_off_changes_nothing(self):
+        plugin, gcode, started = make_u1_print(self.tmp, [5, 0, 0, 0], spools=(29, 0, 0, 0), mode=None)
+        self.assertTrue(plugin.pressure_advance.get_status()["print_setup"])
+        gcode.commands["SDCARD_PRINT_FILE"](Gcmd(gcode, FILENAME="plate.gcode"))
+        self.assertEqual(gcode.scripts, [])
+        self.assertEqual(started, ["plate.gcode"])
 
 
 class AutoCalibrateTest(unittest.TestCase):

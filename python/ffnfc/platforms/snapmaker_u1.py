@@ -91,6 +91,41 @@ def file_filament_used(path):
     return found.get(b"g") or found.get(b"mm")
 
 
+# "; lanetag_<option> = <value>" lines LaneTag OrcaSync's export window writes near the top.
+PRINT_OPTION_RE = re.compile(rb"^;\s*lanetag_([a-z_]+)\s*=\s*(.*?)\s*$")
+FILE_HEAD = 64 * 1024
+AUTO_CALIBRATE = ("off", "missing", "always")
+
+
+def file_print_options(path):
+    """{option: value} from the "; lanetag_<option> = <value>" lines in a G-code file's first 64 KB."""
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(FILE_HEAD)
+    except OSError:
+        return {}
+    options = {}
+    for line in head.splitlines():
+        match = PRINT_OPTION_RE.match(line.strip())
+        if match:
+            options[match.group(1).decode("ascii")] = match.group(2).decode("utf-8", "replace").strip().lower()
+    return options
+
+
+def parse_tool_map(text):
+    """'0:2,1:0' -> {0: 2, 1: 0} (slicer tool -> toolhead, 0-based); bad pairs are dropped."""
+    result = {}
+    for pair in str(text or "").split(","):
+        tool, _, head = pair.partition(":")
+        try:
+            tool, head = int(tool), int(head)
+        except ValueError:
+            continue
+        if 0 <= tool < 32 and 0 <= head < CHANNELS:
+            result[tool] = head
+    return result
+
+
 FLOW_RESULT_RE = re.compile(r"Got pressure advance:\s*([-+0-9.eE]+)")
 
 
@@ -497,16 +532,25 @@ class SnapmakerU1Platform(object):
             gcode.register_command("FLOW_CALIBRATE", self.cmd_FLOW_CALIBRATE,
                                    desc="Snapmaker flow calibration; LaneTag for Klipper keeps"
                                         " the result in Spoolman")
-        if recorder.auto_calibrate != "off" and "SDCARD_PRINT_FILE" in gcode.ready_gcode_handlers:
-            self._sdcard_print_file = gcode.register_command("SDCARD_PRINT_FILE", None)
-            gcode.register_command("SDCARD_PRINT_FILE", self.cmd_SDCARD_PRINT_FILE,
-                                   desc="Start a print; LaneTag for Klipper first marks the used"
-                                        " heads and picks the ones flow calibration measures")
         if recorder.apply_on_load and "FLOW_RESET_K" in gcode.ready_gcode_handlers:
             self._flow_reset_k = gcode.register_command("FLOW_RESET_K", None)
             gcode.register_command("FLOW_RESET_K", self.cmd_FLOW_RESET_K,
                                    desc="Snapmaker's default flow k for a head; LaneTag for"
                                         " Klipper then sets the spool's own value")
+
+    def print_hooks(self, recorder):
+        """klippy:ready, always: wrap SDCARD_PRINT_FILE for the print setup (used heads, the
+        file's "; lanetag_*" choices, pa_auto_calibrate)."""
+        self._pa = recorder
+        gcode = self.core.gcode
+        if self.printer.lookup_object("print_task_config", None) is None \
+                or "SDCARD_PRINT_FILE" not in gcode.ready_gcode_handlers:
+            return
+        self._sdcard_print_file = gcode.register_command("SDCARD_PRINT_FILE", None)
+        gcode.register_command("SDCARD_PRINT_FILE", self.cmd_SDCARD_PRINT_FILE,
+                               desc="Start a print; LaneTag for Klipper first applies the file's"
+                                    " tool map and print options and marks the used heads")
+        self.print_setup = True
 
     def pa_heads(self):
         return list(range(CHANNELS))
@@ -582,7 +626,29 @@ class SnapmakerU1Platform(object):
                 "printing", "paused"):
             return
         name = str(filename).strip().strip('"').lstrip("/")
-        used = file_filament_used(os.path.join(sdcard.sdcard_dirname, name)) if name else None
+        if not name:
+            return
+        path = os.path.join(sdcard.sdcard_dirname, name)
+        options = file_print_options(path)
+        gcode = self.core.gcode
+        # 1. The tool map and print options LaneTag OrcaSync's export window wrote.
+        for tool, head in sorted(parse_tool_map(options.get("map")).items()):
+            gcode.run_script_from_command("SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=%d MAP_EXTRUDER=%d"
+                                          % (tool, head))
+            gcode.respond_info("Print setup: T%d prints from toolhead %d" % (tool, head + 1))
+        prefs = []
+        for option, param in (("bed_level", "BED_LEVEL"), ("timelapse", "TIME_LAPSE_CAMERA")):
+            if options.get(option) in ("0", "1"):
+                prefs.append("%s=%s" % (param, options[option]))
+        if prefs:
+            gcode.run_script_from_command("SET_PRINT_PREFERENCES " + " ".join(prefs))
+            gcode.respond_info("Print setup: " + ", ".join(prefs))
+        mode = options.get("auto_pa")
+        mode = mode if mode in AUTO_CALIBRATE else self._pa.auto_calibrate
+        if mode == "off" and not options:
+            return              # nothing asked: the print starts as the U1 would start it
+        # 2. The heads the print uses, which the U1 only learns from its own app's start.
+        used = file_filament_used(path)
         if not used:
             LOGGER.info("ff_nfc: %s has no filament use stats; used heads left to the U1", name)
             return
@@ -592,9 +658,13 @@ class SnapmakerU1Platform(object):
         heads = [h for h in heads if 0 <= h < CHANNELS]
         if not heads:
             return
-        gcode = self.core.gcode
         gcode.run_script_from_command("SET_PRINT_USED_EXTRUDERS EXTRUDERS=%s" % ",".join(map(str, heads)))
-        measure, skip = self._pa.calibration_plan(heads)
+        # 3. Flow calibration (auto PA): the file's choice, else pa_auto_calibrate.
+        if mode == "off":
+            gcode.run_script_from_command("SET_PRINT_PREFERENCES FLOW_CALIBRATE=0")
+            gcode.respond_info("PA: no auto PA in this print")
+            return
+        measure, skip = self._pa.calibration_plan(heads, mode)
         if measure:
             gcode.run_script_from_command("SET_PRINT_PREFERENCES FLOW_CALIBRATE=1 FLOW_CALIBRATE_EXTRUDERS=%s"
                                           % ",".join(map(str, sorted(measure))))

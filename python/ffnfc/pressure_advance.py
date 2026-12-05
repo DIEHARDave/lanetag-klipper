@@ -296,16 +296,18 @@ class PressureAdvance(object):
 
     # Auto calibration ---------------------------------------------------------
 
-    def calibration_plan(self, heads):
-        """({head: why it is measured}, {head: why it is not}) for the used heads,
-        by pa_auto_calibrate. A spool not in the cache yet is measured (and looked up)."""
+    def calibration_plan(self, heads, mode=None):
+        """({head: why it is measured}, {head: why it is not}) for the used heads, by mode
+        ("missing" or "always"; default pa_auto_calibrate). A spool not in the cache yet is
+        measured (and looked up)."""
         measure, skip = {}, {}
         platform = self.core.platform
+        mode = mode or self.auto_calibrate
         for head in heads:
             spool = platform.pa_head_spool(head)
             entry = self._cache.get(spool) if spool else None
-            if self.auto_calibrate == "always":
-                measure[head] = "pa_auto_calibrate: always"
+            if mode == "always":
+                measure[head] = "auto PA: always"
             elif not spool:
                 measure[head] = "no spool known for this head"
             elif entry is None:
@@ -512,6 +514,8 @@ class PressureAdvance(object):
             "apply_on_load": self.apply_on_load,
             "override": self.override,
             "auto_calibrate": self.auto_calibrate,
+            # the printer applies "; lanetag_*" print options (LaneTag OrcaSync's export window)
+            "print_setup": bool(getattr(self.core.platform, "print_setup", False)),
             # head -> {"value", "source", "slicer"} of its last SET_PRESSURE_ADVANCE
             "used": {str(h): dict(u) for h, u in self.used.items()},
             "last": dict(last) if last is not None else None,

@@ -664,6 +664,28 @@ G-code: this setting turns it on or off per print.
 
 `NFC_STATUS` shows the field and the last result.
 
+#### Print options in the file (Snapmaker U1)
+
+[LaneTag OrcaSync](https://github.com/DIEHARDave/lanetag-orcasync)'s export
+window writes the tool map and print options it asked for near the top of
+the G-code:
+
+```
+; lanetag_map = 0:2,1:0
+; lanetag_bed_level = 1
+; lanetag_timelapse = 0
+; lanetag_auto_pa = missing
+```
+
+When `SDCARD_PRINT_FILE` starts that file and the printer is idle, LaneTag
+for Klipper applies them in this order: the tool map (`lanetag_map`, slicer
+tool `:` toolhead, both from 0) with `SET_PRINT_EXTRUDER_MAP`, then bed
+leveling and timelapse with `SET_PRINT_PREFERENCES`, then marks the used
+heads through the new map. `lanetag_auto_pa` (`missing`, `always` or `off`)
+replaces `pa_auto_calibrate` for that print. A file without these lines
+starts as before. This needs no setting; `printer.ff_nfc.pressure_advance.print_setup`
+is `true` when the printer applies them.
+
 ### Tag reader status for UIs (`lane_tags ff_nfc`)
 
 LaneTag for Klipper publishes the Klipper object `lane_tags ff_nfc`, the tag reader part
