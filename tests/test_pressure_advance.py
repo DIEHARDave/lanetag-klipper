@@ -830,13 +830,19 @@ class CreatorFivePrintTest(unittest.TestCase):
                                     "T0": "3", "T1": "1"}])
         self.assertIn("Print setup: T0 prints from head 3", gcode.info)
 
-    def test_flashforge_host_tools_kept_where_map_is_silent(self):
-        plugin, gcode, started, _, _ = make_c5_print(self.tmp, C5_HEADER % "off")
-        gcode.commands["_ZSDCARD_PRINT_FILE"](Gcmd(gcode, FILENAME="plate.gcode", SILENT=1, AUTO_ASSIGN=0,
-                                                   T0=1, T1=2, T2=4))
-        self.assertEqual(started[0]["T0"], "3")
-        self.assertEqual(started[0]["T1"], "1")
-        self.assertEqual(started[0]["T2"], "4")
+    def test_sender_slots_and_choices_win(self):
+        """OrcaSlicer's Flashforge send dialog (Zmod orca_ff) passes its own slots, leveling and
+        Auto PA: the file's map and choices don't override them; "missing" still applies."""
+        spools = {7: c5_spool(7, 70, pa="0.031")}
+        plugin, gcode, started, tested, variables = make_c5_print(
+            self.tmp, C5_HEADER % "missing", variables={"afc_spool_lane1": 7, "print_leveling": 0}, spools=spools)
+        gcmd = Gcmd(gcode, FILENAME="plate.gcode", SILENT=1, AUTO_ASSIGN=0, T0=1, T1=2)
+        gcode.commands["_ZSDCARD_PRINT_FILE"](gcmd)
+        self.assertEqual(started, [dict(gcmd.params)])
+        self.assertEqual(variables["print_leveling"], 0)
+        self.assertIn("Print setup: slots, bed leveling and Auto PA as the sender chose", gcode.info)
+        gcode.commands["_T_TEST_PA"](Gcmd(gcode, T_FIZ=0))
+        self.assertEqual(tested, [])
 
     def test_3mf_plate(self):
         plugin, gcode, started, _, _ = make_c5_print(self.tmp, C5_HEADER % "off", plate_3mf=True)

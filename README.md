@@ -698,8 +698,7 @@ host type). LaneTag for Klipper reads the options there, also from a `.3mf`
 ("Use 3MF instead of G-code": the plate's G-code inside it):
 
 - `lanetag_map`: the print starts with those slots (`T<tool>=<head + 1>`),
-  without Zmod's color window. Tools the map leaves out keep what the sender
-  gave.
+  without Zmod's color window.
 - `lanetag_bed_level`: Zmod's `print_leveling`.
 - `lanetag_auto_pa`: `off` turns Zmod's `print_autopa` off; `missing` and
   `always` turn it on, and `missing` skips heads with a stored value (see
@@ -708,8 +707,12 @@ host type). LaneTag for Klipper reads the options there, also from a `.3mf`
   plugin is installed.
 
 Zmod keeps `print_leveling`, `print_autopa` and the timelapse setting until
-something changes them again, as its own color window does. The file's
-choices win over the Flashforge send dialog's.
+something changes them again, as its own color window does.
+
+A sender that passes its own slots (`T<n>=`, as OrcaSlicer's Flashforge send
+dialog does through `orca_ff`, also with "Use 3MF instead of G-code") made
+its choices in its own window: its slots, bed leveling and Auto PA on/off
+stand, and the file only adds timelapse and Auto PA `missing`.
 
 #### Measuring between prints: `NFC_PA_CALIBRATE` (Snapmaker U1, Creator 5)
 

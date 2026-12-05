@@ -433,14 +433,20 @@ class ZmodPlatform(object):
             plate = 1
         options = file_print_options(os.path.join(sdcard.sdcard_dirname, name), plate)
         gcode = self.core.gcode
-        if options.get("bed_level") in ("0", "1"):
+        # A sender that passes its own slots (OrcaSlicer's Flashforge send dialog through Zmod's
+        # orca_ff, or any print start with T<n>=) made its choices in its own window: its slots,
+        # bed leveling and Auto PA on/off stand. The file still adds timelapse and "missing".
+        sender_chose = any(key[:1] == "T" and key[1:].isdigit() for key in params)
+        if sender_chose and options:
+            gcode.respond_info("Print setup: slots, bed leveling and Auto PA as the sender chose")
+        if not sender_chose and options.get("bed_level") in ("0", "1"):
             gcode.run_script_from_command("SAVE_VARIABLE VARIABLE=print_leveling VALUE=%s" % options["bed_level"])
             gcode.respond_info("Print setup: bed leveling %s" % ("on" if options["bed_level"] == "1" else "off"))
         mode = options.get("auto_pa")
-        if mode in AUTO_PA:
+        if mode in AUTO_PA and not sender_chose:
             gcode.run_script_from_command("SAVE_VARIABLE VARIABLE=print_autopa VALUE=%d" % (mode != "off"))
             gcode.respond_info("Print setup: Auto PA %s" % mode)
-        elif self._pa is not None and self._pa.auto_calibrate != "off":
+        elif mode not in AUTO_PA and self._pa is not None and self._pa.auto_calibrate != "off":
             mode = self._pa.auto_calibrate
         if options.get("timelapse") in ("0", "1"):
             self._set_timelapse(options["timelapse"] == "1", gcode)
@@ -448,12 +454,9 @@ class ZmodPlatform(object):
             self._auto_pa = "missing"
             self._pa.refresh([self.pa_head_spool(head) for head in self.pa_heads()])
         tool_map = parse_tool_map(options.get("map"), SLOTS_PER_IFS)
-        if not tool_map:
+        if not tool_map or sender_chose:
             return None
         slots = {}
-        for key, value in params.items():
-            if key[:1] == "T" and key[1:].isdigit():
-                slots[int(key[1:])] = value
         for tool, head in sorted(tool_map.items()):
             slots[tool] = str(head + 1)
             gcode.respond_info("Print setup: T%d prints from head %d" % (tool, head + 1))
