@@ -6,9 +6,11 @@ and keep the value to themselves. The platform wraps the command that
 carries the result (platforms/zmod.py: SET_PA_ADVANCE, platforms/
 snapmaker_u1.py: FLOW_CALIBRATE) and hands each measured head to
 PressureAdvance.record(). That writes the value into the Spoolman field
-pa_<key> of the head's spool's filament, the field LaneTag OrcaSync reads to
-put the value into the slicer's filament preset. Then the printer's own
-calibration can stay off.
+pa_<key>_<nozzle> (pa_u1_04, pa_c5_06_hf) of the head's spool's filament,
+the field LaneTag OrcaSync reads to put the value into the slicer's
+filament preset. Then the printer's own calibration can stay off. Values
+are kept per nozzle (pa_nozzle, else what the head's extruder reports, else
+0.4) and never used for another nozzle.
 
 The key names the printer, not the slicer's printer preset: the printer
 reports it (printer.ff_nfc.pressure_advance.key), so OrcaSync links each
@@ -25,7 +27,7 @@ the next print with it (only where the platform can set it: the U1).
 
 pa_auto_calibrate (Snapmaker U1): which heads the printer's own calibration
 measures when a print starts. "missing" measures only the heads whose spool's
-filament has no pa_<key> yet (or whose spool is unknown), "always" every
+filament has no value for its nozzle yet (or whose spool is unknown), "always" every
 used head, "off" (default) leaves it to the printer. The decision comes from
 the same cache as pa_override, so a spool looked up for the first time is
 measured once.
@@ -35,7 +37,7 @@ the spool really feeding that head, whatever preset the slicer's slot had:
 
   1. the printer's own calibration measured the head in this print: that
      value (Auto PA, flow calibration);
-  2. the spool's filament has pa_<key> in Spoolman (measured earlier, or a
+  2. the spool's filament has pa_<key>_<nozzle> in Spoolman (measured earlier, or a
      preset value LaneTag OrcaSync pushed): that value;
   3. else the slicer's value runs unchanged.
 
@@ -63,9 +65,37 @@ KEY_RE = re.compile(r"^[a-z0-9_]{1,40}$")
 FIELD_ORDER = 200
 # Values outside this are not pressure advance (the C5 sends 99 for a head it did not measure).
 MIN_VALUE, MAX_VALUE = 0., 2.
-OPTIONS = ("pa_record", "pa_apply_on_load", "pa_override", "pa_auto_calibrate", "pa_key", "pa_name")
+OPTIONS = ("pa_record", "pa_apply_on_load", "pa_override", "pa_auto_calibrate", "pa_key", "pa_name",
+           "pa_nozzle")
 AUTO_CALIBRATE = ("off", "missing", "always")
 WATCH_INTERVAL = 2.
+DEFAULT_NOZZLE = 0.4
+HIGH_FLOW_WORDS = ("hf", "high_flow", "highflow", "high-flow")
+NOZZLE_RE = re.compile(r"^\s*([0-9]*\.?[0-9]+)\s*(?:mm)?\s*([a-z_-]*)\s*$")
+
+
+def parse_nozzle(text):
+    """'0.6', '0.6 hf', '0.4 standard' -> (0.6, True/False); None for ''. Raises ValueError."""
+    text = (text or "").strip().lower()
+    if not text:
+        return None
+    match = NOZZLE_RE.match(text)
+    if not match or not 0.05 < float(match.group(1)) < 3:
+        raise ValueError(text)
+    kind = match.group(2)
+    if kind and kind not in HIGH_FLOW_WORDS and kind != "standard":
+        raise ValueError(text)
+    return float(match.group(1)), kind in HIGH_FLOW_WORDS
+
+
+def nozzle_suffix(diameter, high_flow=False):
+    """(0.4, False) -> '04', (0.25, False) -> '025', (0.6, True) -> '06_hf': the field's nozzle part."""
+    text = ("%g" % round(float(diameter), 2)).replace(".", "")
+    return text + ("_hf" if high_flow else "")
+
+
+def nozzle_label(diameter, high_flow=False):
+    return "%g" % round(float(diameter), 2) + (" HF" if high_flow else "")
 
 
 def valid_key(key):
@@ -108,10 +138,15 @@ class PressureAdvance(object):
         if self._key and not valid_key(self._key):
             raise config.error("pa_key may only hold a-z, 0-9 and _ (at most 40)")
         self._name = config.get("pa_name", "").strip()
+        try:
+            self._nozzle = parse_nozzle(config.get("pa_nozzle", ""))
+        except ValueError:
+            raise config.error("pa_nozzle is a diameter, optionally followed by hf (high flow),"
+                               " e.g. 0.4 or 0.6 hf")
         self.last = None            # {"head", "value", "spool", "filament", "state", "message", "time"}
         self._lock = threading.Lock()
         # pa_override
-        self._cache = {}            # spool id -> {"value": float or None, "title": str}
+        self._cache = {}            # spool id -> {"extra": filament extra, "title": str}
         self._fetching = set()
         self._spools = {}           # head -> spool id seen by the watcher
         self._pending = set()       # heads whose spool changed while paused
@@ -139,9 +174,46 @@ class PressureAdvance(object):
         default = getattr(self.core.platform, "pa_default_name", None)
         return (default() if default else None) or socket.gethostname()
 
+    def nozzle(self, head):
+        """(diameter, high flow) of head's nozzle: pa_nozzle, else what the platform or
+        the extruder reports (the U1: nozzle_diameter, nozzle_volume_type), else 0.4."""
+        if self._nozzle is not None:
+            return self._nozzle
+        reported = getattr(self.core.platform, "pa_nozzle", None)
+        if reported is not None:
+            found = reported(head)
+            if found:
+                return found
+        name = "extruder" if not head else "extruder%d" % head
+        extruder = self.core.printer.lookup_object(name, None)
+        diameter = getattr(extruder, "nozzle_diameter", None)
+        if not isinstance(diameter, (int, float)) or isinstance(diameter, bool) or not diameter > 0:
+            diameter = DEFAULT_NOZZLE
+        kind = str(getattr(extruder, "nozzle_volume_type", "") or "").lower()
+        return float(diameter), kind in HIGH_FLOW_WORDS
+
+    def field_for(self, head):
+        """The Spoolman field of head's values: pa_<key>_<nozzle>, e.g. pa_u1_04, pa_c5_06_hf."""
+        return "%s%s_%s" % (FIELD_PREFIX, self.key, nozzle_suffix(*self.nozzle(head)))
+
+    def field_name(self, head):
+        return "PA: %s %s" % (self.name, nozzle_label(*self.nozzle(head)))
+
     @property
     def field(self):
-        return FIELD_PREFIX + self.key
+        """Head 0's field (one-head printers; the status's "field")."""
+        return self.field_for(0)
+
+    def _heads(self):
+        heads = getattr(self.core.platform, "pa_heads", None)
+        try:
+            return list(heads()) if heads else [0]
+        except Exception:
+            return [0]
+
+    def value_for(self, entry, head):
+        """head's stored value in a cache entry (None: none for that nozzle)."""
+        return extra_float(entry, self.field_for(head)) if entry else None
 
     # Recording ------------------------------------------------------------
 
@@ -153,6 +225,7 @@ class PressureAdvance(object):
         value = round(float(value), 6)
         self._save_variables(head, value, spool_id)
         entry = {"head": head, "value": value, "spool": spool_id, "filament": None,
+                 "field": self.field_for(head), "field_name": self.field_name(head),
                  "state": "pending", "message": "", "time": time.time()}
         self.last = entry
         if not spool_id:
@@ -174,31 +247,31 @@ class PressureAdvance(object):
             LOGGER.info("ff_nfc: pa_t%d not saved: %s", head, exc)
 
     def _write(self, entry):
-        """Thread: pa_<key> on the spool's filament."""
+        """Thread: the head's pa_<key>_<nozzle> on the spool's filament."""
         try:
             spool = self.core.spoolman.get_spool(entry["spool"])
             filament = spool.get("filament") or {}
             if "id" not in filament:
                 raise SpoolmanError("spool %s has no filament" % entry["spool"])
             entry["filament"] = filament["id"]
-            self.ensure_field()
+            self.ensure_field(entry["field"], entry["field_name"])
             self.core.spoolman.request("PATCH", "/v1/filament/%d" % filament["id"], body={
-                "extra": {self.field: json.dumps(entry["value"])}})
+                "extra": {entry["field"]: json.dumps(entry["value"])}})
         except SpoolmanError as exc:
             self._finish(entry, "failed", str(exc))
             return
         cached = self._cache.get(entry["spool"])
         if cached is not None:
-            cached["value"] = entry["value"]
+            cached["extra"] = dict(cached.get("extra") or {}, **{entry["field"]: json.dumps(entry["value"])})
         self._finish(entry, "saved", "%s = %s on filament %s (spool %s)"
-                     % (self.field, entry["value"], entry["filament"], entry["spool"]))
+                     % (entry["field"], entry["value"], entry["filament"], entry["spool"]))
 
-    def ensure_field(self):
+    def ensure_field(self, field, name):
         spoolman = self.core.spoolman
         fields = spoolman.request("GET", "/v1/field/filament") or []
-        if not any(f.get("key") == self.field for f in fields):
-            spoolman.request("POST", "/v1/field/filament/" + self.field, body={
-                "name": "PA: %s" % self.name, "field_type": "float", "order": FIELD_ORDER})
+        if not any(f.get("key") == field for f in fields):
+            spoolman.request("POST", "/v1/field/filament/" + field, body={
+                "name": name, "field_type": "float", "order": FIELD_ORDER})
 
     def _finish(self, entry, state, message):
         with self._lock:
@@ -208,16 +281,16 @@ class PressureAdvance(object):
 
     # Applying -------------------------------------------------------------
 
-    def lookup(self, spool_id, done):
-        """Thread: done(value or None) on the reactor with the stored value for
-        spool_id's filament."""
+    def lookup(self, spool_id, done, head=0):
+        """Thread: done(value or None) on the reactor with spool_id's filament's
+        stored value for head's nozzle."""
         if not self.apply_on_load or not spool_id or self.core.spoolman is None \
                 or not self.core.use_spoolman:
             return
 
         def run():
             spool = self.core.spoolman.get_spool(spool_id)
-            self.core._post(done, extra_float(spool.get("filament") or {}, self.field))
+            self.core._post(done, extra_float(spool.get("filament") or {}, self.field_for(head)))
 
         self.core._in_background(run)
 
@@ -238,10 +311,11 @@ class PressureAdvance(object):
             elif entry is None:
                 self.prefetch(spool)
                 measure[head] = "spool %d not looked up yet" % spool
-            elif entry["value"] is None:
-                measure[head] = "spool %d %s has no %s" % (spool, entry["title"], self.field)
+            elif self.value_for(entry, head) is None:
+                measure[head] = "spool %d %s has no %s" % (spool, entry["title"], self.field_for(head))
             else:
-                skip[head] = "spool %d %s has %s = %s" % (spool, entry["title"], self.field, entry["value"])
+                skip[head] = "spool %d %s has %s = %s" % (spool, entry["title"], self.field_for(head),
+                                                          self.value_for(entry, head))
         return measure, skip
 
     # Override -------------------------------------------------------------
@@ -284,7 +358,7 @@ class PressureAdvance(object):
             try:
                 spool = self.core.spoolman.get_spool(spool_id)
                 self._cache[spool_id] = {
-                    "value": extra_float(spool.get("filament") or {}, self.field),
+                    "extra": dict((spool.get("filament") or {}).get("extra") or {}),
                     "title": spool_title(spool)}
             finally:
                 self._fetching.discard(spool_id)
@@ -333,12 +407,13 @@ class PressureAdvance(object):
         if spool and entry is None:
             return              # still looking it up: the next watch tries again
         self._pending.discard(head)
-        if entry is None or entry["value"] is None:
+        value = self.value_for(entry, head)
+        if value is None:
             return
         name = "extruder" if head == 0 else "extruder%d" % head
         try:
             self.core.gcode.run_script("SET_PRESSURE_ADVANCE EXTRUDER=%s ADVANCE=%s"
-                                       % (name, repr(entry["value"])))
+                                       % (name, repr(value)))
         except Exception as exc:
             LOGGER.warning("ff_nfc: pressure advance for T%d after the swap: %s", head, exc)
 
@@ -354,9 +429,10 @@ class PressureAdvance(object):
         if entry is None:
             self.prefetch(spool)
             return slicer, "slicer value (spool %d not looked up yet)" % spool
-        if entry["value"] is None:
-            return slicer, "slicer value (spool %d %s has no %s)" % (spool, entry["title"], self.field)
-        return entry["value"], "Spoolman %s (spool %d %s)" % (self.field, spool, entry["title"])
+        value, field = self.value_for(entry, head), self.field_for(head)
+        if value is None:
+            return slicer, "slicer value (spool %d %s has no %s)" % (spool, entry["title"], field)
+        return value, "Spoolman %s (spool %d %s)" % (field, spool, entry["title"])
 
     @staticmethod
     def _extruder_head(name):
@@ -404,7 +480,11 @@ class PressureAdvance(object):
     def status_line(self):
         if not self.enabled:
             return None
-        parts = ["Pressure advance: %s (%s)" % (self.field, self.name)]
+        fields = []
+        for head in self._heads():
+            if self.field_for(head) not in fields:
+                fields.append(self.field_for(head))
+        parts = ["Pressure advance: %s (%s)" % (", ".join(fields), self.name)]
         parts.append("record " + ("on" if self.record_enabled else "off"))
         parts.append("apply on load " + ("on" if self.apply_on_load else "off"))
         parts.append("override " + ("on" if self.override else "off"))
@@ -425,6 +505,9 @@ class PressureAdvance(object):
             "key": self.key,
             "name": self.name,
             "field": self.field,
+            # head -> its field and nozzle ("0.4", "0.6 HF"): values are kept per nozzle
+            "fields": {str(h): self.field_for(h) for h in self._heads()},
+            "nozzles": {str(h): nozzle_label(*self.nozzle(h)) for h in self._heads()},
             "record": self.record_enabled,
             "apply_on_load": self.apply_on_load,
             "override": self.override,

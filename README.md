@@ -563,14 +563,22 @@ The Creator 5 (Auto PA) and the Snapmaker U1 (flow calibration) measure
 each head's pressure advance before a print and keep the value to
 themselves. With `pa_record: True` LaneTag for Klipper keeps every measured
 value in Spoolman, on the filament of the spool in that head, in the field
-`pa_<key>` ("PA: <name>"):
+`pa_<key>_<nozzle>` ("PA: <name> <nozzle>"), for example `pa_c5_04` or
+`pa_u1_06_hf` (0.6 mm high flow):
 
 ```ini
 [ff_nfc]
 pa_record: True
 # pa_key: c5          # default: c5, ad5x, u1, else the host name
 # pa_name: Creator 5  # shown in Spoolman and LaneTag OrcaSync
+# pa_nozzle: 0.6 hf   # default: each head's extruder, else 0.4
 ```
+
+Values are kept per nozzle: a 0.4 value is never used for a 0.6 nozzle, so
+a head with a nozzle that has no value yet counts as missing. The U1
+reports each head's nozzle diameter and high-flow type itself; on other
+printers the value is `nozzle_diameter` from `[extruder]` (usually 0.4),
+so set `pa_nozzle` when you fit another nozzle.
 
 LaneTag OrcaSync reads the key from the printer
 (`printer.ff_nfc.pressure_advance`) and puts the value into the slot's
@@ -597,7 +605,7 @@ colors, and each head still prints with the value of the spool really
 loaded. Every `SET_PRESSURE_ADVANCE` the slicer sends gets, in this order:
 
 1. **Auto PA / flow calibration** measured that head in this print: that value.
-2. **Spoolman `pa_<key>`** on the loaded spool's filament: a value the
+2. **Spoolman `pa_<key>_<nozzle>`** on the loaded spool's filament: a value the
    printer measured earlier, or one LaneTag OrcaSync pushed from a filament
    preset (a pressure advance you change in an Orca preset goes into the
    selected printer's field when the preset is pushed to Spoolman).
@@ -606,9 +614,9 @@ loaded. Every `SET_PRESSURE_ADVANCE` the slicer sends gets, in this order:
 The console shows each head's choice once per change:
 
 ```
-PA T1: 0.0333 from Spoolman pa_c5 (spool 38 SUNLU PLA+ 2.0 Black); slicer 0.04
+PA T1: 0.0333 from Spoolman pa_c5_04 (spool 38 SUNLU PLA+ 2.0 Black); slicer 0.04
 PA T2: 0.031 from Auto PA (measured this print)
-PA T3: 0.04 from slicer value (spool 12 Elegoo PLA Red has no pa_c5)
+PA T3: 0.04 from slicer value (spool 12 Elegoo PLA Red has no pa_c5_04)
 ```
 
 and `NFC_STATUS` lists the last one per head. On an AD5X (one head, IFS)
@@ -635,13 +643,14 @@ pa_auto_calibrate: missing
 ```
 
 When a print starts, flow calibration measures only the heads whose spool's
-filament has no `pa_u1` yet (or whose spool isn't known); the others print
+filament has no value for that head's nozzle yet (or whose spool isn't
+known); the others print
 with their stored value. `always` measures every used head, `off` (default)
 leaves it to the printer. The console says what each head gets:
 
 ```
-PA T0: no auto PA, spool 29 SUNLU White has pa_u1 = 0.03
-PA T2: auto PA runs (spool 91 Snapmaker SnapSpeed PLA Cocoa Brown has no pa_u1)
+PA T0: no auto PA, spool 29 SUNLU White has pa_u1_04 = 0.03
+PA T2: auto PA runs (spool 91 Snapmaker SnapSpeed PLA Cocoa Brown has no pa_u1_04)
 ```
 
 A print the U1's app or screen starts passes the filament use per tool, and

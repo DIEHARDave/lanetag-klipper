@@ -611,7 +611,7 @@ class SnapmakerU1Platform(object):
         head = gcmd.get_int("EXTRUDER", None)
         spool = self.pa_head_spool(head)
         if spool is not None:
-            self._pa.lookup(spool, lambda value: self._apply_pa(head, spool, value))
+            self._pa.lookup(spool, lambda value: self._apply_pa(head, spool, value), head=head)
 
     def _apply_pa(self, head, spool, value):
         """Reactor: the spool's stored value becomes the head's calibrated k,

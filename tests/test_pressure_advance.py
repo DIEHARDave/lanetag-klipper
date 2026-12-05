@@ -95,10 +95,10 @@ class CreatorFiveTest(unittest.TestCase):
         gcode.commands["SET_PA_ADVANCE"](Gcmd(gcode, ENABLE=1, T0=0.035, T1=99, T2=0.04, T3=99))
         self.assertEqual(stock, [{"ENABLE": "1", "T0": "0.035", "T1": "99", "T2": "0.04", "T3": "99"}])
         patches = [(p, b) for m, p, b in spoolman.requests if m == "PATCH"]
-        self.assertEqual(patches, [("/v1/filament/70", {"extra": {"pa_c5": "0.035"}}),
-                                   ("/v1/filament/90", {"extra": {"pa_c5": "0.04"}})])
+        self.assertEqual(patches, [("/v1/filament/70", {"extra": {"pa_c5_04": "0.035"}}),
+                                   ("/v1/filament/90", {"extra": {"pa_c5_04": "0.04"}})])
         created = [b for m, p, b in spoolman.requests if m == "POST"]
-        self.assertEqual(created, [{"name": "PA: Creator 5", "field_type": "float", "order": 200}])
+        self.assertEqual(created, [{"name": "PA: Creator 5 0.4", "field_type": "float", "order": 200}])
         self.assertIn("SAVE_VARIABLE VARIABLE=pa_t0 VALUE=0.035\nSAVE_VARIABLE VARIABLE=pa_t0_spool VALUE=7",
                       gcode.scripts)
         self.assertEqual(plugin.pressure_advance.last["state"], "saved")
@@ -128,7 +128,7 @@ class CreatorFiveTest(unittest.TestCase):
         plugin, _, _ = make_c5(options={"pa_key": "c5_left", "pa_name": "Left C5"})
         status = plugin.get_status(0)["pressure_advance"]
         self.assertEqual((status["key"], status["name"], status["field"]),
-                         ("c5_left", "Left C5", "pa_c5_left"))
+                         ("c5_left", "Left C5", "pa_c5_left_04"))
 
     def test_bad_key_refused(self):
         with self.assertRaises(ValueError):
@@ -202,7 +202,7 @@ def make_u1(options=None, spools=(0, 0, 0, 0), head=0, result="Got pressure adva
 class SnapmakerU1Test(unittest.TestCase):
     def test_calibration_result_recorded(self):
         plugin, gcode, _, calls = make_u1(spools=(0, 0, 12, 0), head=2)
-        spoolman = FakeSpoolman({12: spool(12, 120)}, fields=["pa_u1"])
+        spoolman = FakeSpoolman({12: spool(12, 120)}, fields=["pa_u1_04"])
         attach_spoolman(plugin, spoolman)
         gcmd = Gcmd(gcode)
         gcode.commands["FLOW_CALIBRATE"](gcmd)
@@ -210,7 +210,7 @@ class SnapmakerU1Test(unittest.TestCase):
         self.assertIn("Got pressure advance: 0.0315", gcode.info)   # still shown
         self.assertEqual(gcmd.respond_info, gcode.respond_info)     # restored
         patches = [(p, b) for m, p, b in spoolman.requests if m == "PATCH"]
-        self.assertEqual(patches, [("/v1/filament/120", {"extra": {"pa_u1": "0.0315"}})])
+        self.assertEqual(patches, [("/v1/filament/120", {"extra": {"pa_u1_04": "0.0315"}})])
         self.assertEqual(plugin.pressure_advance.last["head"], 2)
 
     def test_out_of_range_default_not_recorded(self):
@@ -224,7 +224,7 @@ class SnapmakerU1Test(unittest.TestCase):
 
     def test_reset_applies_spools_value(self):
         plugin, gcode, flow, calls = make_u1(spools=(0, 8, 0, 0))
-        attach_spoolman(plugin, FakeSpoolman({8: spool(8, 80, {"pa_u1": "0.041"})}))
+        attach_spoolman(plugin, FakeSpoolman({8: spool(8, 80, {"pa_u1_04": "0.041"})}))
         gcode.commands["FLOW_RESET_K"](Gcmd(gcode, EXTRUDER=1))
         self.assertEqual(calls, ["reset 1"])
         self.assertEqual(flow._current_k["extruder1"], 0.041)
@@ -232,15 +232,15 @@ class SnapmakerU1Test(unittest.TestCase):
 
     def test_reset_keeps_default_without_value(self):
         plugin, gcode, flow, _ = make_u1(spools=(3, 0, 0, 0))
-        attach_spoolman(plugin, FakeSpoolman({3: spool(3, 30, {"pa_c5": "0.05"})}))
+        attach_spoolman(plugin, FakeSpoolman({3: spool(3, 30, {"pa_c5_04": "0.05"})}))
         gcode.commands["FLOW_RESET_K"](Gcmd(gcode, EXTRUDER=0))
         self.assertEqual(flow._current_k["extruder"], 0.02)
         self.assertEqual(flow.saved, 0)
 
     def test_apply_skipped_when_spool_changed(self):
         plugin, gcode, flow, _ = make_u1(spools=(4, 0, 0, 0))
-        attach_spoolman(plugin, FakeSpoolman({4: spool(4, 40, {"pa_u1": "0.03"})}))
-        plugin.pressure_advance.lookup = lambda spool_id, done: (
+        attach_spoolman(plugin, FakeSpoolman({4: spool(4, 40, {"pa_u1_04": "0.03"})}))
+        plugin.pressure_advance.lookup = lambda spool_id, done, head=0: (
             plugin.printer.lookup_object("print_task_config").spools.__setitem__(0, 6), done(0.03))
         gcode.commands["FLOW_RESET_K"](Gcmd(gcode, EXTRUDER=0))
         self.assertEqual(flow._current_k["extruder"], 0.02)
@@ -252,7 +252,7 @@ class SnapmakerU1Test(unittest.TestCase):
 
     def test_default_key(self):
         plugin, _, _, _ = make_u1()
-        self.assertEqual(plugin.pressure_advance.field, "pa_u1")
+        self.assertEqual(plugin.pressure_advance.field, "pa_u1_04")
 
 
 class FakeMapConfig(FakeTaskConfig):
@@ -310,26 +310,26 @@ class AutoCalibrateTest(unittest.TestCase):
     def test_only_heads_without_a_value_are_measured(self):
         plugin, gcode, started = make_u1_print(self.tmp, [5, 0, 3, 0], spools=(29, 102, 91, 0))
         pa = plugin.pressure_advance
-        pa._cache = {29: {"value": 0.03, "title": "SUNLU White"}, 91: {"value": None, "title": "Cocoa"}}
+        pa._cache = {29: {"extra": {"pa_u1_04": "0.03"}, "title": "SUNLU White"}, 91: {"extra": {}, "title": "Cocoa"}}
         gcode.commands["SDCARD_PRINT_FILE"](Gcmd(gcode, FILENAME='"plate.gcode"'))
         self.assertEqual(gcode.scripts, ["SET_PRINT_USED_EXTRUDERS EXTRUDERS=0,2",
                                          "SET_PRINT_PREFERENCES FLOW_CALIBRATE=1 FLOW_CALIBRATE_EXTRUDERS=2"])
         self.assertEqual(started, ['"plate.gcode"'])
-        self.assertIn("PA T0: no auto PA, spool 29 SUNLU White has pa_u1 = 0.03", gcode.info)
-        self.assertIn("PA T2: auto PA runs (spool 91 Cocoa has no pa_u1)", gcode.info)
+        self.assertIn("PA T0: no auto PA, spool 29 SUNLU White has pa_u1_04 = 0.03", gcode.info)
+        self.assertIn("PA T2: auto PA runs (spool 91 Cocoa has no pa_u1_04)", gcode.info)
 
     def test_all_known_turns_calibration_off(self):
         plugin, gcode, _ = make_u1_print(self.tmp, [5, 0, 0, 0], spools=(29, 0, 0, 0))
-        plugin.pressure_advance._cache = {29: {"value": 0.03, "title": "SUNLU White"}}
+        plugin.pressure_advance._cache = {29: {"extra": {"pa_u1_04": "0.03"}, "title": "SUNLU White"}}
         gcode.commands["SDCARD_PRINT_FILE"](Gcmd(gcode, FILENAME="plate.gcode"))
         self.assertEqual(gcode.scripts[-1], "SET_PRINT_PREFERENCES FLOW_CALIBRATE=0")
 
     def test_unknown_spool_is_measured_and_looked_up(self):
         plugin, gcode, _ = make_u1_print(self.tmp, [5, 0, 0, 0], spools=(7, 0, 0, 0))
-        attach_spoolman(plugin, FakeSpoolman({7: spool(7, 70, {"pa_u1": "0.04"})}))
+        attach_spoolman(plugin, FakeSpoolman({7: spool(7, 70, {"pa_u1_04": "0.04"})}))
         gcode.commands["SDCARD_PRINT_FILE"](Gcmd(gcode, FILENAME="plate.gcode"))
         self.assertIn("FLOW_CALIBRATE_EXTRUDERS=0", gcode.scripts[-1])
-        self.assertEqual(plugin.pressure_advance._cache[7]["value"], 0.04)   # next print skips it
+        self.assertEqual(plugin.pressure_advance._cache[7]["extra"], {"pa_u1_04": "0.04"})   # next print skips it
 
     def test_tool_map_moves_the_heads(self):
         _, gcode, _ = make_u1_print(self.tmp, [5, 2, 0, 0], spools=(0, 0, 0, 0), table=[3, 1, 2, 0])
@@ -338,7 +338,7 @@ class AutoCalibrateTest(unittest.TestCase):
 
     def test_always(self):
         plugin, gcode, _ = make_u1_print(self.tmp, [5, 0, 0, 0], spools=(29, 0, 0, 0), mode="always")
-        plugin.pressure_advance._cache = {29: {"value": 0.03, "title": "SUNLU White"}}
+        plugin.pressure_advance._cache = {29: {"extra": {"pa_u1_04": "0.03"}, "title": "SUNLU White"}}
         gcode.commands["SDCARD_PRINT_FILE"](Gcmd(gcode, FILENAME="plate.gcode"))
         self.assertIn("FLOW_CALIBRATE_EXTRUDERS=0", gcode.scripts[-1])
 
@@ -359,6 +359,67 @@ class AutoCalibrateTest(unittest.TestCase):
     def test_bad_mode_refused(self):
         with self.assertRaises(Exception):
             make_u1(options={"pa_auto_calibrate": "sometimes"})
+
+
+class FakeExtruder(object):
+    def __init__(self, diameter, volume_type="standard"):
+        self.nozzle_diameter, self.nozzle_volume_type = diameter, volume_type
+
+
+class NozzleTest(unittest.TestCase):
+    def test_parse_and_names(self):
+        parse = pressure_advance.parse_nozzle
+        self.assertEqual(parse("0.6 hf"), (0.6, True))
+        self.assertEqual(parse("0.4 standard"), (0.4, False))
+        self.assertEqual(parse(".25mm"), (0.25, False))
+        self.assertIsNone(parse(""))
+        for bad in ("big", "0.4 fast", "9"):
+            with self.assertRaises(ValueError):
+                parse(bad)
+        self.assertEqual(pressure_advance.nozzle_suffix(0.4), "04")
+        self.assertEqual(pressure_advance.nozzle_suffix(0.25), "025")
+        self.assertEqual(pressure_advance.nozzle_suffix(0.6, True), "06_hf")
+        self.assertEqual(pressure_advance.nozzle_label(0.6, True), "0.6 HF")
+
+    def test_u1_heads_follow_their_own_nozzles(self):
+        plugin, _, _, _ = make_u1()
+        plugin.printer.objects.update({"extruder": FakeExtruder(0.4), "extruder1": FakeExtruder(0.6, "high_flow"),
+                                       "extruder2": FakeExtruder(0.2)})
+        pa = plugin.pressure_advance
+        self.assertEqual([pa.field_for(h) for h in range(4)], ["pa_u1_04", "pa_u1_06_hf", "pa_u1_02", "pa_u1_04"])
+        self.assertEqual(pa.field_name(1), "PA: Snapmaker U1 0.6 HF")
+        status = pa.get_status()
+        self.assertEqual(status["fields"]["1"], "pa_u1_06_hf")
+        self.assertEqual(status["nozzles"]["2"], "0.2")
+
+    def test_option_overrides_the_extruder(self):
+        plugin, _, _, _ = make_u1(options={"pa_nozzle": "0.6"})
+        plugin.printer.objects["extruder"] = FakeExtruder(0.4)
+        self.assertEqual(plugin.pressure_advance.field_for(0), "pa_u1_06")
+
+    def test_bad_option_refused(self):
+        with self.assertRaises(Exception):
+            make_u1(options={"pa_nozzle": "huge"})
+
+    def test_another_nozzles_value_is_not_used(self):
+        plugin, _, _, _ = make_u1(spools=(0, 9, 0, 0))
+        plugin.printer.objects["extruder1"] = FakeExtruder(0.6)
+        pa = plugin.pressure_advance
+        pa._cache = {9: {"extra": {"pa_u1_04": "0.03"}, "title": "PLA"}}
+        measure, skip = pa.calibration_plan([1])
+        self.assertEqual(measure, {1: "spool 9 PLA has no pa_u1_06"})
+        pa._cache[9]["extra"]["pa_u1_06"] = "0.02"
+        self.assertEqual(pa.calibration_plan([1])[1], {1: "spool 9 PLA has pa_u1_06 = 0.02"})
+
+    def test_result_goes_to_the_heads_nozzle_field(self):
+        plugin, gcode, _, _ = make_u1(spools=(0, 0, 12, 0), head=2)
+        plugin.printer.objects["extruder2"] = FakeExtruder(0.6, "high_flow")
+        spoolman = FakeSpoolman({12: spool(12, 120)})
+        attach_spoolman(plugin, spoolman)
+        gcode.commands["FLOW_CALIBRATE"](Gcmd(gcode))
+        self.assertIn(("POST", "/v1/field/filament/pa_u1_06_hf",
+                       {"name": "PA: Snapmaker U1 0.6 HF", "field_type": "float", "order": 200}), spoolman.requests)
+        self.assertIn(("PATCH", "/v1/filament/120", {"extra": {"pa_u1_06_hf": "0.0315"}}), spoolman.requests)
 
 
 # --- pa_override ----------------------------------------------------------------
@@ -417,7 +478,7 @@ def make_override(variables, spools):
     return plugin, pa, gcode, sent, objects
 
 
-def c5_spool(spool_id, filament_id, pa=None, name="PLA+ 2.0 Black", field="pa_c5"):
+def c5_spool(spool_id, filament_id, pa=None, name="PLA+ 2.0 Black", field="pa_c5_04"):
     s = spool(spool_id, filament_id, {field: json.dumps(pa)} if pa is not None else {})
     s["filament"].update(name=name, material="PLA+", vendor={"name": "SUNLU"})
     return s
@@ -429,7 +490,7 @@ class OverrideTest(unittest.TestCase):
         pa._watch(0.)                                   # caches the heads' spools
         gcode.commands["SET_PRESSURE_ADVANCE"](PaGcmd(gcode, ADVANCE=0.04, SMOOTH_TIME=0.04))
         self.assertEqual(sent, [{"ADVANCE": "0.0333", "SMOOTH_TIME": "0.04"}])
-        self.assertEqual(gcode.info[-1], "PA T1: 0.0333 from Spoolman pa_c5 (spool 38 SUNLU PLA+ 2.0 Black)"
+        self.assertEqual(gcode.info[-1], "PA T1: 0.0333 from Spoolman pa_c5_04 (spool 38 SUNLU PLA+ 2.0 Black)"
                                          "; slicer 0.04")
         # The same choice again says nothing new on the console.
         gcode.commands["SET_PRESSURE_ADVANCE"](PaGcmd(gcode, ADVANCE=0.04))
@@ -446,7 +507,7 @@ class OverrideTest(unittest.TestCase):
         pa._watch(0.)
         gcode.commands["SET_PRESSURE_ADVANCE"](PaGcmd(gcode, ADVANCE=0.04))
         self.assertEqual(sent[-1]["ADVANCE"], "0.04")
-        self.assertIn("slicer value (spool 38 SUNLU PLA+ 2.0 Black has no pa_c5)", gcode.info[-1])
+        self.assertIn("slicer value (spool 38 SUNLU PLA+ 2.0 Black has no pa_c5_04)", gcode.info[-1])
         plugin2, pa2, gcode2, sent2, _ = make_override({}, {})
         gcode2.commands["SET_PRESSURE_ADVANCE"](PaGcmd(gcode2, ADVANCE=0.04))
         self.assertIn("slicer value (no spool known for T1)", gcode2.info[-1])
@@ -500,12 +561,12 @@ class OverrideTest(unittest.TestCase):
         plugin = klipper_plugin.FfNfc(FakeConfig(FakePrinter(objects),
                                                  {"lane_data": False, "pa_override": True}))
         plugin.platform.zmod_color = color
-        attach_spoolman(plugin, FakeSpoolman({12: c5_spool(12, 120, 0.06, field="pa_ad5x")}))
+        attach_spoolman(plugin, FakeSpoolman({12: c5_spool(12, 120, 0.06, field="pa_ad5x_04")}))
         plugin.pressure_advance.start_override()
         plugin.pressure_advance._watch(0.)
         gcode.commands["SET_PRESSURE_ADVANCE"](PaGcmd(gcode, ADVANCE=0.02))
         self.assertEqual(sent[-1]["ADVANCE"], "0.06")
-        self.assertIn("Spoolman pa_ad5x (spool 12", gcode.info[-1])
+        self.assertIn("Spoolman pa_ad5x_04 (spool 12", gcode.info[-1])
 
 
 class HelpersTest(unittest.TestCase):
