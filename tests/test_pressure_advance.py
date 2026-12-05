@@ -773,11 +773,11 @@ class PaCalibrateTest(unittest.TestCase):
 
 # --- Creator 5 print start: the file's "; lanetag_*" options -------------------
 
-def make_c5_print(tmp, header, variables=None, spools=None, options=None, plate_3mf=False):
+def make_c5_print(tmp, header, variables=None, spools=None, options=None, plate_3mf=False, tools=4):
     gcode = DispatchGcode()
     started, tested = [], []
     variables = dict({"print_autopa": 1, "print_leveling": 0}, **(variables or {}))
-    zmod_color = FakeZmodColor(4, None)
+    zmod_color = FakeZmodColor(tools, None)
     zmod_color.physical_pa = [99.0, 99.0, 99.0, 99.0]
 
     def save_variable(gcmd):
@@ -887,6 +887,37 @@ class CreatorFivePrintTest(unittest.TestCase):
         gcode.commands["_T_TEST_PA"](Gcmd(gcode, T_FIZ=0))
         self.assertEqual(tested, [])
         self.assertEqual(started, [{"FILENAME": "plate.gcode"}])
+
+
+class Ad5xPrintTest(unittest.TestCase):
+    """The AD5X (one head, an IFS): the file's map picks IFS slots; no Auto PA per head."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_map_picks_slots(self):
+        plugin, gcode, started, _, variables = make_c5_print(self.tmp, C5_HEADER % "off", tools=1)
+        self.assertTrue(plugin.platform.print_setup)
+        gcode.commands["_ZSDCARD_PRINT_FILE"](Gcmd(gcode, FILENAME="plate.gcode"))
+        self.assertEqual(variables["print_leveling"], 1)
+        self.assertEqual(started, [{"FILENAME": '"plate.gcode"', "SILENT": "1", "AUTO_ASSIGN": "0",
+                                    "T0": "3", "T1": "1"}])
+        self.assertIn("Print setup: T0 prints from slot 3", gcode.info)
+
+    def test_no_auto_pa_hook(self):
+        spools = {7: c5_spool(7, 70, pa="0.031")}
+        plugin, gcode, started, tested, _ = make_c5_print(
+            self.tmp, C5_HEADER % "missing", variables={"afc_spool_lane1": 7}, spools=spools, tools=1)
+        gcode.commands["_ZSDCARD_PRINT_FILE"](Gcmd(gcode, FILENAME="plate.gcode"))
+        self.assertIsNone(plugin.platform._t_test_pa)
+        self.assertIsNone(plugin.platform._auto_pa)
+        gcode.commands["_T_TEST_PA"](Gcmd(gcode, T_FIZ=0))
+        self.assertEqual(tested, [0])
 
 
 if __name__ == "__main__":

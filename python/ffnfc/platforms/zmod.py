@@ -379,13 +379,13 @@ class ZmodPlatform(object):
     # which runs _T_TEST_PA for each used head when Auto PA is on.
 
     def print_hooks(self, recorder):
-        """klippy:ready (Creator 5): wrap _ZSDCARD_PRINT_FILE to apply the file's tool map,
-        bed leveling, timelapse and Auto PA choice, and _T_TEST_PA so a print's Auto PA
-        skips heads whose spool already has a value (lanetag_auto_pa / pa_auto_calibrate
-        "missing")."""
+        """klippy:ready (Creator 5, AD5X): wrap _ZSDCARD_PRINT_FILE to apply the file's tool
+        map, bed leveling, timelapse and Auto PA choice; on the Creator 5 also _T_TEST_PA so a
+        print's Auto PA skips heads whose spool already has a value (lanetag_auto_pa /
+        pa_auto_calibrate "missing")."""
         self._pa = recorder
         gcode = self.core.gcode
-        if not self._toolchanger():
+        if self.zmod_color is None:
             return
         if "_ZSDCARD_PRINT_FILE" in gcode.ready_gcode_handlers:
             self._zsdcard_print_file = gcode.register_command("_ZSDCARD_PRINT_FILE", None)
@@ -393,7 +393,8 @@ class ZmodPlatform(object):
                                    desc="Start a print; LaneTag for Klipper first applies the file's"
                                         " tool map and print options")
             self.print_setup = True
-        if "_T_TEST_PA" in gcode.ready_gcode_handlers and hasattr(self.zmod_color, "physical_pa"):
+        if self._toolchanger() and "_T_TEST_PA" in gcode.ready_gcode_handlers \
+                and hasattr(self.zmod_color, "physical_pa"):
             self._t_test_pa = gcode.register_command("_T_TEST_PA", None)
             gcode.register_command("_T_TEST_PA", self.cmd_T_TEST_PA,
                                    desc="Zmod Auto PA for a head; LaneTag for Klipper uses the"
@@ -450,16 +451,19 @@ class ZmodPlatform(object):
             mode = self._pa.auto_calibrate
         if options.get("timelapse") in ("0", "1"):
             self._set_timelapse(options["timelapse"] == "1", gcode)
-        if mode == "missing" and self._pa is not None and self._variable("print_autopa") == 1:
+        if mode == "missing" and self._pa is not None and self._t_test_pa is not None \
+                and self._variable("print_autopa") == 1:
             self._auto_pa = "missing"
             self._pa.refresh([self.pa_head_spool(head) for head in self.pa_heads()])
         tool_map = parse_tool_map(options.get("map"), SLOTS_PER_IFS)
         if not tool_map or sender_chose:
             return None
+        # The map's lane n-1 is Zmod's slot n: a head on the Creator 5, an IFS slot on the AD5X.
+        where = "head" if self._toolchanger() else "slot"
         slots = {}
         for tool, head in sorted(tool_map.items()):
             slots[tool] = str(head + 1)
-            gcode.respond_info("Print setup: T%d prints from head %d" % (tool, head + 1))
+            gcode.respond_info("Print setup: T%d prints from %s %d" % (tool, where, head + 1))
         line = '_ZSDCARD_PRINT_FILE FILENAME="%s"' % name.replace('"', '\\"')
         if "PLATE" in params:
             line += " PLATE=%d" % plate

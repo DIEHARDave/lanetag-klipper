@@ -669,7 +669,7 @@ value gets that value instead of the test, and Zmod skips it.
 
 `NFC_STATUS` shows the field and the last result.
 
-#### Print options in the file (Snapmaker U1, Creator 5)
+#### Print options in the file (Snapmaker U1, Creator 5, AD5X with Zmod)
 
 [LaneTag OrcaSync](https://github.com/DIEHARDave/lanetag-orcasync)'s export
 window writes the tool map and print options it asked for near the top of
@@ -691,18 +691,19 @@ replaces `pa_auto_calibrate` for that print. A file without these lines
 starts as before. This needs no setting; `printer.ff_nfc.pressure_advance.print_setup`
 is `true` when the printer applies them.
 
-On the Creator 5 (Zmod) every print start reaches Klipper as
+On Zmod (Creator 5, AD5X) every print start reaches Klipper as
 `_ZSDCARD_PRINT_FILE`: from Moonraker (OrcaSlicer's Moonraker host type,
 Fluidd, Mainsail) and from Zmod's `orca_ff` service (OrcaSlicer's Flashforge
 host type). LaneTag for Klipper reads the options there, also from a `.3mf`
 ("Use 3MF instead of G-code": the plate's G-code inside it):
 
-- `lanetag_map`: the print starts with those slots (`T<tool>=<head + 1>`),
-  without Zmod's color window.
+- `lanetag_map`: the print starts with those slots (`T<tool>=<lane + 1>`),
+  without Zmod's color window. A lane is a head on the Creator 5 and an IFS
+  slot on the AD5X.
 - `lanetag_bed_level`: Zmod's `print_leveling`.
-- `lanetag_auto_pa`: `off` turns Zmod's `print_autopa` off; `missing` and
-  `always` turn it on, and `missing` skips heads with a stored value (see
-  `pa_auto_calibrate`).
+- `lanetag_auto_pa` (Creator 5): `off` turns Zmod's `print_autopa` off;
+  `missing` and `always` turn it on, and `missing` skips heads with a stored
+  value (see `pa_auto_calibrate`).
 - `lanetag_timelapse`: the timelapse plugin's setting in Moonraker, when the
   plugin is installed.
 
