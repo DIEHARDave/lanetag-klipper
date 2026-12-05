@@ -38,6 +38,8 @@ import logging
 import os
 import re
 
+from ..print_options import AUTO_PA, FILE_HEAD, PRINT_OPTION_RE, file_print_options  # noqa: F401
+from ..print_options import parse_tool_map as _parse_tool_map
 from ..decoders.materials import normalize
 from ..readers.base import ReaderError
 from ..readers.fm175xx import SnapmakerU1Readers
@@ -92,38 +94,12 @@ def file_filament_used(path):
 
 
 # "; lanetag_<option> = <value>" lines LaneTag OrcaSync's export window writes near the top.
-PRINT_OPTION_RE = re.compile(rb"^;\s*lanetag_([a-z_]+)\s*=\s*(.*?)\s*$")
-FILE_HEAD = 64 * 1024
-AUTO_CALIBRATE = ("off", "missing", "always")
-
-
-def file_print_options(path):
-    """{option: value} from the "; lanetag_<option> = <value>" lines in a G-code file's first 64 KB."""
-    try:
-        with open(path, "rb") as handle:
-            head = handle.read(FILE_HEAD)
-    except OSError:
-        return {}
-    options = {}
-    for line in head.splitlines():
-        match = PRINT_OPTION_RE.match(line.strip())
-        if match:
-            options[match.group(1).decode("ascii")] = match.group(2).decode("utf-8", "replace").strip().lower()
-    return options
+AUTO_CALIBRATE = AUTO_PA
 
 
 def parse_tool_map(text):
     """'0:2,1:0' -> {0: 2, 1: 0} (slicer tool -> toolhead, 0-based); bad pairs are dropped."""
-    result = {}
-    for pair in str(text or "").split(","):
-        tool, _, head = pair.partition(":")
-        try:
-            tool, head = int(tool), int(head)
-        except ValueError:
-            continue
-        if 0 <= tool < 32 and 0 <= head < CHANNELS:
-            result[tool] = head
-    return result
+    return _parse_tool_map(text, CHANNELS)
 
 
 FLOW_RESULT_RE = re.compile(r"Got pressure advance:\s*([-+0-9.eE]+)")

@@ -7,10 +7,14 @@ After a filament insert Zmod runs RUN_ZCOLOR SLOT=<n> HIDE=1, a popup to
 pick the slot's color and material; it is wrapped so slots just set from a
 tag skip it, and so an insert while the tag's prompt is open answers it."""
 
+import json
 import logging
+import os
+import urllib.request
 
 from ..camera import DEFAULT_CHROOT
 from ..lane_data import LaneData
+from ..print_options import AUTO_PA, file_print_options, parse_tool_map
 from ..spoolman import card_uids, is_bound
 from ..tag import normalize_color
 
@@ -80,6 +84,12 @@ class ZmodPlatform(object):
         self._zmod_run_zcolor = None
         self._pa = None              # pressure advance recorder (pa_hooks)
         self._set_pa_advance = None
+        self._zsdcard_print_file = None
+        self._t_test_pa = None
+        self._passing = False        # our own rebuilt print start runs the original
+        self._calibrating = False    # NFC_PA_CALIBRATE runs _T_TEST_PA
+        self._auto_pa = None         # "missing": this print's Auto PA skips stored heads
+        self.print_setup = False
 
     def connect(self):
         gcode = self.core.gcode
@@ -339,10 +349,12 @@ class ZmodPlatform(object):
             gcode.run_script_from_command("G28")
         before = zmod_color.physical_pa[head]
         zmod_color.physical_pa[head] = 99.0   # 99: not measured, so SAVE=1 measures
+        self._calibrating = True
         try:
             gcode.run_script_from_command("_T_TEST_PA T_FIZ=%d SAVE=1" % head)
             value = zmod_color.physical_pa[head]
         finally:
+            self._calibrating = False
             zmod_color.physical_pa[head] = before
             try:
                 gcode.run_script_from_command("M104 T%d S0" % head)
@@ -356,6 +368,145 @@ class ZmodPlatform(object):
             self.core.gcode.run_script_from_command("_T_OUT")
         except Exception as exc:
             LOGGER.info("ff_nfc: _T_OUT after PA calibration: %s", exc)
+
+    # Print start: the file's "; lanetag_*" options ----------------------------
+    #
+    # Every print start on Zmod without the stock screen reaches Klipper as
+    # _ZSDCARD_PRINT_FILE FILENAME=... [PLATE=n] [SILENT=1 AUTO_ASSIGN=0 T0=<slot> ...]:
+    # from Moonraker (OrcaSlicer's Moonraker host type, Fluidd, Mainsail) and from
+    # Zmod's orca_ff service (OrcaSlicer's Flashforge host type uploads through it).
+    # It saves print_leveling / print_autopa and runs SET_ZCOLOR, then PRINT_ZCOLOR,
+    # which runs _T_TEST_PA for each used head when Auto PA is on.
+
+    def print_hooks(self, recorder):
+        """klippy:ready (Creator 5): wrap _ZSDCARD_PRINT_FILE to apply the file's tool map,
+        bed leveling, timelapse and Auto PA choice, and _T_TEST_PA so a print's Auto PA
+        skips heads whose spool already has a value (lanetag_auto_pa / pa_auto_calibrate
+        "missing")."""
+        self._pa = recorder
+        gcode = self.core.gcode
+        if not self._toolchanger():
+            return
+        if "_ZSDCARD_PRINT_FILE" in gcode.ready_gcode_handlers:
+            self._zsdcard_print_file = gcode.register_command("_ZSDCARD_PRINT_FILE", None)
+            gcode.register_command("_ZSDCARD_PRINT_FILE", self.cmd_ZSDCARD_PRINT_FILE,
+                                   desc="Start a print; LaneTag for Klipper first applies the file's"
+                                        " tool map and print options")
+            self.print_setup = True
+        if "_T_TEST_PA" in gcode.ready_gcode_handlers and hasattr(self.zmod_color, "physical_pa"):
+            self._t_test_pa = gcode.register_command("_T_TEST_PA", None)
+            gcode.register_command("_T_TEST_PA", self.cmd_T_TEST_PA,
+                                   desc="Zmod Auto PA for a head; LaneTag for Klipper uses the"
+                                        " spool's stored value instead when asked to")
+
+    def cmd_ZSDCARD_PRINT_FILE(self, gcmd):
+        """Nothing here may stop the print: a failed setup starts it as Zmod would."""
+        if self._passing:
+            self._zsdcard_print_file(gcmd)
+            return
+        line = None
+        try:
+            line = self._print_setup(gcmd)
+        except Exception:
+            LOGGER.exception("ff_nfc: print setup skipped")
+        if line is None:
+            self._zsdcard_print_file(gcmd)
+            return
+        self._passing = True
+        try:
+            self.core.gcode.run_script_from_command(line)
+        finally:
+            self._passing = False
+
+    def _print_setup(self, gcmd):
+        """Apply the file's options; returns the print start to run instead (with the
+        file's tool map), else None."""
+        self._auto_pa = None
+        params = gcmd.get_command_parameters()
+        name = str(params.get("FILENAME", "")).strip().strip('"').lstrip("/")
+        sdcard = self.printer.lookup_object("virtual_sdcard", None)
+        if not name or sdcard is None:
+            return None
+        try:
+            plate = int(params.get("PLATE", 1) or 1)
+        except ValueError:
+            plate = 1
+        options = file_print_options(os.path.join(sdcard.sdcard_dirname, name), plate)
+        gcode = self.core.gcode
+        if options.get("bed_level") in ("0", "1"):
+            gcode.run_script_from_command("SAVE_VARIABLE VARIABLE=print_leveling VALUE=%s" % options["bed_level"])
+            gcode.respond_info("Print setup: bed leveling %s" % ("on" if options["bed_level"] == "1" else "off"))
+        mode = options.get("auto_pa")
+        if mode in AUTO_PA:
+            gcode.run_script_from_command("SAVE_VARIABLE VARIABLE=print_autopa VALUE=%d" % (mode != "off"))
+            gcode.respond_info("Print setup: Auto PA %s" % mode)
+        elif self._pa is not None and self._pa.auto_calibrate != "off":
+            mode = self._pa.auto_calibrate
+        if options.get("timelapse") in ("0", "1"):
+            self._set_timelapse(options["timelapse"] == "1", gcode)
+        if mode == "missing" and self._pa is not None and self._variable("print_autopa") == 1:
+            self._auto_pa = "missing"
+            self._pa.refresh([self.pa_head_spool(head) for head in self.pa_heads()])
+        tool_map = parse_tool_map(options.get("map"), SLOTS_PER_IFS)
+        if not tool_map:
+            return None
+        slots = {}
+        for key, value in params.items():
+            if key[:1] == "T" and key[1:].isdigit():
+                slots[int(key[1:])] = value
+        for tool, head in sorted(tool_map.items()):
+            slots[tool] = str(head + 1)
+            gcode.respond_info("Print setup: T%d prints from head %d" % (tool, head + 1))
+        line = '_ZSDCARD_PRINT_FILE FILENAME="%s"' % name.replace('"', '\\"')
+        if "PLATE" in params:
+            line += " PLATE=%d" % plate
+        line += " SILENT=1 AUTO_ASSIGN=0"
+        line += "".join(" T%d=%s" % (tool, slots[tool]) for tool in sorted(slots))
+        return line
+
+    def _variable(self, name):
+        save_variables = self.printer.lookup_object("save_variables", None)
+        variables = getattr(save_variables, "allVariables", None) or {}
+        try:
+            return int(variables.get(name, 0) or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    def _set_timelapse(self, enable, gcode):
+        """Moonraker's timelapse setting decides whether frames are taken: set it there (it
+        stays set, as in Fluidd's or Mainsail's timelapse settings)."""
+        if self.printer.lookup_object("gcode_macro _SET_TIMELAPSE_SETUP", None) is None:
+            gcode.respond_info("Print setup: no timelapse plugin, timelapse choice skipped")
+            return
+        url = getattr(self.core, "moonraker_url", "http://127.0.0.1:7125").rstrip("/")
+        body = json.dumps({"enabled": bool(enable)}).encode("utf-8")
+
+        def run():
+            request = urllib.request.Request(url + "/machine/timelapse/settings", data=body,
+                                             headers={"Content-Type": "application/json"})
+            try:
+                urllib.request.urlopen(request, timeout=10).read()
+            except Exception as exc:
+                LOGGER.warning("ff_nfc: timelapse setting not changed: %s", exc)
+        self.core._in_background(run)
+        gcode.respond_info("Print setup: timelapse %s" % ("on" if enable else "off"))
+
+    def cmd_T_TEST_PA(self, gcmd):
+        """In a print start with Auto PA "missing": a head whose spool has a stored value
+        gets it as its measured value (Zmod then skips the test and uses it)."""
+        zmod_color = self.zmod_color
+        head = gcmd.get_int("T_FIZ", -1)
+        if self._auto_pa == "missing" and not self._calibrating and gcmd.get_int("SAVE", 1) == 1 \
+                and 0 <= head < len(zmod_color.physical_pa) and zmod_color.physical_pa[head] == 99.0:
+            measure, skip = self._pa.calibration_plan([head], "missing")
+            if head in skip:
+                spool = self.pa_head_spool(head)
+                value = self._pa.value_for(self._pa._cache.get(spool), head)
+                zmod_color.physical_pa[head] = float(value)
+                gcmd.respond_info("PA T%d: no auto PA, %s" % (head, skip[head]))
+                return
+            gcmd.respond_info("PA T%d: auto PA runs (%s)" % (head, measure.get(head, "")))
+        self._t_test_pa(gcmd)
 
     def cmd_SET_PA_ADVANCE(self, gcmd):
         self._set_pa_advance(gcmd)

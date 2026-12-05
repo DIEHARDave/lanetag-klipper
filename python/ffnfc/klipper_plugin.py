@@ -190,6 +190,7 @@ class FfNfc(object):
         self.scan_gcode = config.get("scan_gcode", "").strip()
         self.scan_error_gcode = config.get("scan_error_gcode", "").strip()
         moonraker_url = config.get("moonraker_url", "http://127.0.0.1:7125")
+        self.moonraker_url = moonraker_url
         self.spoolman = Spoolman(moonraker_url)
         self.lane_data_mode = self._lane_data_mode(config)
         lane_data_class = self.platform.lane_data_class

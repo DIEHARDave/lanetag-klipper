@@ -633,7 +633,7 @@ the console line shows which spool it used.
 Values are read from Spoolman in the background, when a head's spool
 changes and when a print starts; a value not read yet leaves the slicer's.
 
-#### Measure only what's missing: `pa_auto_calibrate` (Snapmaker U1)
+#### Measure only what's missing: `pa_auto_calibrate` (Snapmaker U1, Creator 5)
 
 ```ini
 [ff_nfc]
@@ -662,9 +662,14 @@ file's `; filament used [g]` line first and marks the used heads, through
 the U1's tool map. Leave `FLOW_CALIBRATE` out of the printer preset's start
 G-code: this setting turns it on or off per print.
 
+On the Creator 5, Zmod's own Auto PA does the measuring when it is on
+(`print_autopa`, the Auto PA choice in Zmod's color window or OrcaSlicer's
+Flashforge send dialog). With `missing`, a head whose spool already has a
+value gets that value instead of the test, and Zmod skips it.
+
 `NFC_STATUS` shows the field and the last result.
 
-#### Print options in the file (Snapmaker U1)
+#### Print options in the file (Snapmaker U1, Creator 5)
 
 [LaneTag OrcaSync](https://github.com/DIEHARDave/lanetag-orcasync)'s export
 window writes the tool map and print options it asked for near the top of
@@ -685,6 +690,26 @@ heads through the new map. `lanetag_auto_pa` (`missing`, `always` or `off`)
 replaces `pa_auto_calibrate` for that print. A file without these lines
 starts as before. This needs no setting; `printer.ff_nfc.pressure_advance.print_setup`
 is `true` when the printer applies them.
+
+On the Creator 5 (Zmod) every print start reaches Klipper as
+`_ZSDCARD_PRINT_FILE`: from Moonraker (OrcaSlicer's Moonraker host type,
+Fluidd, Mainsail) and from Zmod's `orca_ff` service (OrcaSlicer's Flashforge
+host type). LaneTag for Klipper reads the options there, also from a `.3mf`
+("Use 3MF instead of G-code": the plate's G-code inside it):
+
+- `lanetag_map`: the print starts with those slots (`T<tool>=<head + 1>`),
+  without Zmod's color window. Tools the map leaves out keep what the sender
+  gave.
+- `lanetag_bed_level`: Zmod's `print_leveling`.
+- `lanetag_auto_pa`: `off` turns Zmod's `print_autopa` off; `missing` and
+  `always` turn it on, and `missing` skips heads with a stored value (see
+  `pa_auto_calibrate`).
+- `lanetag_timelapse`: the timelapse plugin's setting in Moonraker, when the
+  plugin is installed.
+
+Zmod keeps `print_leveling`, `print_autopa` and the timelapse setting until
+something changes them again, as its own color window does. The file's
+choices win over the Flashforge send dialog's.
 
 #### Measuring between prints: `NFC_PA_CALIBRATE` (Snapmaker U1, Creator 5)
 
