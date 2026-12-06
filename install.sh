@@ -1,7 +1,7 @@
 #!/bin/sh
 # LaneTag for Klipper install, as root.
 #
-# Zmod: ENABLE_PLUGIN name=ff_nfc runs this (and update.sh after updates).
+# Zmod: ENABLE_PLUGIN name=ff_nfc runs this.
 # It links ff_nfc.py into Klipper's extras directories.
 #
 # Kiln OS (plugin API 1.6) doesn't run this file: its root part is in
@@ -63,6 +63,16 @@ zmod_install() {
     if [ "$linked" -eq 0 ]; then
         echo "Could not find a supported Zmod Klipper extras directory" >&2
         exit 1
+    fi
+
+    # Up to v0.9.0 the README's update entry was [update_manager ff_nfc]:
+    # Software Updates shows it as lanetag-klipper from Moonraker's next start.
+    USER_CONF=/opt/config/mod_data/user.moonraker.conf
+    if [ -f "$USER_CONF" ] && grep -q '^\[update_manager ff_nfc\]' "$USER_CONF" \
+            && ! grep -q '^\[update_manager lanetag-klipper\]' "$USER_CONF"; then
+        cp "$USER_CONF" "$USER_CONF.before-lanetag-klipper"
+        sed -i 's/^\[update_manager ff_nfc\]/[update_manager lanetag-klipper]/' "$USER_CONF"
+        echo "update entry renamed to lanetag-klipper in $USER_CONF"
     fi
 
     echo "ff_nfc installed"

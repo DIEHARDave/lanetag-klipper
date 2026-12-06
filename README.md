@@ -7,8 +7,10 @@
 
 **Formerly lanetag-nfc / LaneTag USB / FF_NFC.** The repository was renamed; existing installs keep
 updating, because GitHub and Moonraker follow the move. The plugin itself is
-still called `ff_nfc` (`[ff_nfc]` section, `NFC_*` commands, Kiln plugin
-name), so no config changes. Part of the LaneTag family: this plugin runs on
+still called `ff_nfc` (`[ff_nfc]` section, `NFC_*` commands, Zmod and Kiln
+plugin name), so no config changes. From v0.9.1 it is `lanetag-klipper` in
+Fluidd/Mainsail's Software Updates on every printer; see
+[Update entry renamed](#update-entry-renamed-v091). Part of the LaneTag family: this plugin runs on
 the printer with a USB reader; [LaneTag Station Wi-Fi](https://github.com/DIEHARDave/LaneTag)
 is the ESP32 Wi-Fi reader, which also works with it but isn't needed.
 
@@ -138,7 +140,7 @@ override is checked against the key's known SHA-256 at startup.
 ### Zmod
 
 1. Add the section in
-   [`ff_nfc.moonraker.conf.example`](ff_nfc.moonraker.conf.example) to
+   [`lanetag-klipper.moonraker.conf.example`](lanetag-klipper.moonraker.conf.example) to
    `mod_data/user.moonraker.conf`, then restart Moonraker. Moonraker's update
    manager now keeps the plugin up to date (release tags only).
 2. Run:
@@ -177,7 +179,7 @@ ENABLE_PLUGIN NAME=ff_nfc ROOT=1
 first if you like. Kiln runs it, enables the plugin and restarts Klipper.
 Plug the reader in and run `NFC_STATUS`: it names the reader once it is
 found, and says what is missing if it isn't. Fluidd > Settings > Software
-Updates then lists `ff_nfc`. After an update, `RESTART` Klipper: when
+Updates then lists `lanetag-klipper`. After an update, `RESTART` Klipper: when
 `root/` changed, Kiln runs `root/update.sh` by itself.
 
 **The root part** (`root/`) is needed for USB readers and for the scan
@@ -205,12 +207,13 @@ clone.
 
 ### FLSUN T1 / T1 Pro
 
-Turn on `lanetag-nfc` in FLSUN_Updater's PLUGINS window (or set
-`lanetag-nfc: yes` in `flsun_plugins.cfg`). It was FLSUN_NFC: where FLSUN_NFC
-is on, FLSUN_Updater's next run swaps it for lanetag-nfc by itself. The
-Klipper section stays `[flsun_nfc]`, and your `flsun_nfc_user.cfg` keeps
-working. By hand, as the pi user: clone this repository to `~/lanetag-nfc`
-and run `~/lanetag-nfc/flsun/install.sh`.
+Turn on `lanetag-klipper` in FLSUN_Updater's PLUGINS window (or set
+`lanetag-klipper: yes` in `flsun_plugins.cfg`). It was FLSUN_NFC, then
+`lanetag-nfc`: where either is on, FLSUN_Updater's next run swaps it for
+lanetag-klipper by itself. The Klipper section stays `[flsun_nfc]`, and
+your `flsun_nfc_user.cfg` keeps working. By hand, as the pi user: clone
+this repository to `~/lanetag-klipper` and run
+`~/lanetag-klipper/flsun/install.sh`.
 
 ### OpenCreator (Creator 5 / 5 Pro)
 
@@ -224,7 +227,7 @@ oc-plugin install https://github.com/DIEHARDave/lanetag-klipper.git
 
 `oc-plugin` links the Klipper module and `ff_nfc.cfg`, restarts Klipper, and
 adds the plugin to Fluidd/Mainsail's Software Updates as
-**oc-plugin-lanetag-nfc** (`oc-plugin update lanetag-nfc` works too). It runs
+**oc-plugin-lanetag-klipper** (`oc-plugin update lanetag-klipper` works too). It runs
 the generic Klipper platform, so everything under
 [Other Klipper printers](#other-klipper-printers) applies: a scan asks which
 tool (or goes to the tool you insert filament into), and the tool's AFC lane
@@ -241,8 +244,10 @@ color. Then plug a reader into the printer's USB port and run `NFC_STATUS`.
 * Camera QR labels use `http://127.0.0.1/webcam/?action=snapshot`; set
   `qr_snapshot_url` if your camera is elsewhere.
 
-`oc-plugin remove lanetag-nfc` removes it again (`oc-plugin disable
-lanetag-nfc` keeps it installed).
+`oc-plugin remove lanetag-klipper` removes it again (`oc-plugin disable
+lanetag-klipper` keeps it installed). Installed before v0.9.1, it is
+`lanetag-nfc` there: `oc-plugin remove lanetag-nfc`, then install it again
+with the command above.
 
 ### Other Klipper printers
 
@@ -252,8 +257,8 @@ the user Klipper runs as, over SSH:
 
 ```sh
 cd ~
-git clone https://github.com/DIEHARDave/lanetag-klipper.git lanetag-nfc
-~/lanetag-nfc/klipper/install.sh
+git clone https://github.com/DIEHARDave/lanetag-klipper.git
+~/lanetag-klipper/klipper/install.sh
 ```
 
 The installer links the Klipper module, adds `[include ff_nfc.cfg]` to
@@ -280,7 +285,8 @@ restarts Moonraker and Klipper. Other paths: `PRINTER_DATA=...` and
 * **Camera QR labels** use `http://127.0.0.1/webcam/?action=snapshot`
   (crowsnest behind Mainsail or Fluidd); set `qr_snapshot_url` otherwise.
 
-`~/lanetag-nfc/klipper/uninstall.sh` removes it again.
+`~/lanetag-klipper/klipper/uninstall.sh` removes it again (in a clone made
+before v0.9.1: `~/lanetag-nfc/klipper/uninstall.sh`).
 
 ### Snapmaker U1 (Extended Firmware)
 
@@ -359,6 +365,28 @@ does not have it: copy the new release over the folder by hand once.
 previous detection system (OpenRFID) back. It removes `/oem/.debug` only if
 the installer created it.
 
+## Update entry renamed (v0.9.1)
+
+Up to v0.9.0 the update entry had older names: `ff_nfc` on Zmod and Kiln,
+`lanetag-nfc` on the FLSUN T1, other Klipper printers and OpenCreator. From
+v0.9.1 it is `lanetag-klipper` everywhere. What changes by itself:
+
+* **Kiln OS:** with the update. Software Updates shows the new name once
+  Moonraker restarts.
+* **Zmod:** the update to v0.9.1 renames `[update_manager ff_nfc]` in
+  `mod_data/user.moonraker.conf` (the old file is kept as
+  `user.moonraker.conf.before-lanetag-klipper`); the new name shows after
+  Moonraker's next restart. If you wrote the section by hand under another
+  name, rename it as in
+  [`lanetag-klipper.moonraker.conf.example`](lanetag-klipper.moonraker.conf.example).
+* **FLSUN T1:** FLSUN_Updater swaps the `lanetag-nfc` plugin for
+  `lanetag-klipper` at its next run, with your settings.
+* **Other Klipper printers:** run `klipper/install.sh` again after the
+  update. It renames `lanetag-nfc.conf` to `lanetag-klipper.conf` and the
+  include in `moonraker.conf`, keeping your settings.
+* **OpenCreator:** the plugin id changed, so `oc-plugin remove lanetag-nfc`
+  and install it again (see [OpenCreator](#opencreator-creator-5--5-pro)).
+
 ## Moving from zmod_nfc or KILN_NFC
 
 The Klipper section is now `[ff_nfc]` and the plugin is `ff_nfc` on both
@@ -375,7 +403,7 @@ this order:
 2. `DISABLE_PLUGIN name=zmod_nfc`
 3. In `mod_data/user.moonraker.conf`, replace the
    `[update_manager zmod_nfc]` section with the one in
-   [`ff_nfc.moonraker.conf.example`](ff_nfc.moonraker.conf.example), and
+   [`lanetag-klipper.moonraker.conf.example`](lanetag-klipper.moonraker.conf.example), and
    restart Moonraker.
 4. `ENABLE_PLUGIN name=ff_nfc`
 5. If you commented a section out in step 1, put it back as `[ff_nfc]`

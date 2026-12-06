@@ -26,8 +26,9 @@ sudo rm -f /etc/udev/rules.d/99-flsun-nfc.rules /etc/udev/rules.d/61-flsun-nfc-m
 sudo udevadm control --reload-rules
 
 msg "Removing the Moonraker settings"
-sed -i '/^\[include lanetag-nfc\.conf\]/d' "$MOONRAKER_CONF"
-rm -f "${CONFIG_DIR}/lanetag-nfc.conf"
+# lanetag-nfc.conf: the name up to v0.9.0.
+sed -i -e '/^\[include lanetag-klipper\.conf\]/d' -e '/^\[include lanetag-nfc\.conf\]/d' "$MOONRAKER_CONF"
+rm -f "${CONFIG_DIR}/lanetag-klipper.conf" "${CONFIG_DIR}/lanetag-nfc.conf"
 
 msg "Restarting Moonraker and Klipper"
 sudo systemctl restart moonraker
@@ -37,4 +38,4 @@ case "$state" in
     printing|paused) echo "A print is $state; Klipper drops LaneTag for Klipper at its next restart." ;;
     *) sudo systemctl restart klipper ;;
 esac
-msg "Done. Delete flsun_nfc_user.cfg if you made one, then ~/lanetag-nfc."
+msg "Done. Delete flsun_nfc_user.cfg if you made one, then this clone."

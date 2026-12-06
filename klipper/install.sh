@@ -3,8 +3,8 @@
 # Voron, RatRig, ...). Zmod and Kiln OS have their own install paths; see
 # README.md.
 #
-#   cd ~ && git clone https://github.com/DIEHARDave/lanetag-klipper.git lanetag-nfc
-#   ~/lanetag-nfc/klipper/install.sh
+#   cd ~ && git clone https://github.com/DIEHARDave/lanetag-klipper.git
+#   ~/lanetag-klipper/klipper/install.sh
 #
 # Run it as the user Klipper runs as (not root); sudo is used for the udev
 # rule and the service restarts. Running it again is safe.
@@ -63,17 +63,30 @@ for group in dialout plugdev; do
     id -nG | tr ' ' '\n' | grep -qx "$group" || sudo usermod -aG "$group" "$USER"
 done
 if systemctl is-active --quiet pcscd.socket pcscd.service 2> /dev/null; then
-    warn "pcscd is running and claims PC/SC readers (ACR122U, ACR1552U) before lanetag-nfc can."
+    warn "pcscd is running and claims PC/SC readers (ACR122U, ACR1552U) before LaneTag for Klipper can."
     warn "If you use one of those, stop it: sudo systemctl disable --now pcscd.socket pcscd.service"
 fi
 
 msg "Adding the Moonraker update manager entry"
-if [ ! -f "${CONFIG_DIR}/lanetag-nfc.conf" ]; then
-    sed "s#@REPO_DIR@#${REPO_DIR}#" "${REPO_DIR}/klipper/lanetag-nfc.conf" > "${CONFIG_DIR}/lanetag-nfc.conf"
+# Up to v0.9.0 the entry was [update_manager lanetag-nfc] in lanetag-nfc.conf:
+# keep that file's settings under the new name.
+if [ -f "${CONFIG_DIR}/lanetag-nfc.conf" ]; then
+    if [ ! -f "${CONFIG_DIR}/lanetag-klipper.conf" ]; then
+        sed 's/^\(#*\)\[update_manager lanetag-nfc\]/\1[update_manager lanetag-klipper]/' \
+            "${CONFIG_DIR}/lanetag-nfc.conf" > "${CONFIG_DIR}/lanetag-klipper.conf"
+    fi
+    rm -f "${CONFIG_DIR}/lanetag-nfc.conf"
 fi
-if ! grep -q '^\[include lanetag-nfc\.conf\]' "$MOONRAKER_CONF"; then
+if grep -q '^\[include lanetag-nfc\.conf\]' "$MOONRAKER_CONF"; then
     cp "$MOONRAKER_CONF" "${MOONRAKER_CONF}.ff_nfc.bak"
-    printf '\n[include lanetag-nfc.conf]\n' >> "$MOONRAKER_CONF"
+    sed -i 's/^\[include lanetag-nfc\.conf\]/[include lanetag-klipper.conf]/' "$MOONRAKER_CONF"
+fi
+if [ ! -f "${CONFIG_DIR}/lanetag-klipper.conf" ]; then
+    sed "s#@REPO_DIR@#${REPO_DIR}#" "${REPO_DIR}/klipper/lanetag-klipper.conf" > "${CONFIG_DIR}/lanetag-klipper.conf"
+fi
+if ! grep -q '^\[include lanetag-klipper\.conf\]' "$MOONRAKER_CONF"; then
+    cp "$MOONRAKER_CONF" "${MOONRAKER_CONF}.ff_nfc.bak"
+    printf '\n[include lanetag-klipper.conf]\n' >> "$MOONRAKER_CONF"
 fi
 
 msg "Restarting Moonraker and Klipper"

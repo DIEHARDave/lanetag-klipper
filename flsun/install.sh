@@ -1,14 +1,14 @@
 #!/bin/bash
 # LaneTag for Klipper (lanetag-klipper) installer for the FLSun T1 / T1 Pro (formerly FLSUN_NFC).
-# FLSUN_Updater runs it (plugin lanetag-nfc); by hand, as the pi user:
+# FLSUN_Updater runs it (plugin lanetag-klipper); by hand, as the pi user:
 #
-#   cd ~ && git clone https://github.com/DIEHARDave/lanetag-klipper.git lanetag-nfc
-#   ~/lanetag-nfc/flsun/install.sh
+#   cd ~ && git clone https://github.com/DIEHARDave/lanetag-klipper.git
+#   ~/lanetag-klipper/flsun/install.sh
 #
 # It replaces an FLSUN_NFC install in place: same Klipper module
 # (flsun_nfc.py), section ([flsun_nfc]), config (flsun_nfc.cfg,
 # flsun_nfc_user*.cfg) and udev rules, so your settings keep working. Only
-# the update entry moves from flsun_nfc.conf to lanetag-nfc.conf.
+# the update entry moves from flsun_nfc.conf to lanetag-klipper.conf.
 
 set -e
 
@@ -69,12 +69,26 @@ for group in dialout plugdev; do
 done
 
 msg "Adding the Moonraker update manager entry"
-if [ ! -f "${CONFIG_DIR}/lanetag-nfc.conf" ]; then
-    sed "s#@REPO_DIR@#${REPO_DIR}#" "${REPO_DIR}/flsun/lanetag-nfc.conf" > "${CONFIG_DIR}/lanetag-nfc.conf"
+# Up to v0.9.0 the entry was [update_manager lanetag-nfc] in lanetag-nfc.conf
+# (FLSUN_Updater: plugin lanetag-nfc, now lanetag-klipper). A hand install
+# keeps that file's settings under the new name.
+if [ -f "${CONFIG_DIR}/lanetag-nfc.conf" ]; then
+    if [ ! -f "${CONFIG_DIR}/lanetag-klipper.conf" ]; then
+        sed 's/^\(#*\)\[update_manager lanetag-nfc\]/\1[update_manager lanetag-klipper]/' \
+            "${CONFIG_DIR}/lanetag-nfc.conf" > "${CONFIG_DIR}/lanetag-klipper.conf"
+    fi
+    rm -f "${CONFIG_DIR}/lanetag-nfc.conf"
 fi
-if ! grep -q '^\[include lanetag-nfc\.conf\]' "$MOONRAKER_CONF"; then
-    cp "$MOONRAKER_CONF" "${MOONRAKER_CONF}.lanetag-nfc.bak"
-    printf '\n[include lanetag-nfc.conf]\n' >> "$MOONRAKER_CONF"
+if grep -q '^\[include lanetag-nfc\.conf\]' "$MOONRAKER_CONF"; then
+    cp "$MOONRAKER_CONF" "${MOONRAKER_CONF}.lanetag-klipper.bak"
+    sed -i 's/^\[include lanetag-nfc\.conf\]/[include lanetag-klipper.conf]/' "$MOONRAKER_CONF"
+fi
+if [ ! -f "${CONFIG_DIR}/lanetag-klipper.conf" ]; then
+    sed "s#@REPO_DIR@#${REPO_DIR}#" "${REPO_DIR}/flsun/lanetag-klipper.conf" > "${CONFIG_DIR}/lanetag-klipper.conf"
+fi
+if ! grep -q '^\[include lanetag-klipper\.conf\]' "$MOONRAKER_CONF"; then
+    cp "$MOONRAKER_CONF" "${MOONRAKER_CONF}.lanetag-klipper.bak"
+    printf '\n[include lanetag-klipper.conf]\n' >> "$MOONRAKER_CONF"
 fi
 # FLSUN_NFC's own update entry (the repo it pointed at is retired).
 if grep -q '^\[include flsun_nfc\.conf\]' "$MOONRAKER_CONF"; then
