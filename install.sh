@@ -65,14 +65,16 @@ zmod_install() {
         exit 1
     fi
 
-    # Up to v0.9.0 the README's update entry was [update_manager ff_nfc]:
-    # Software Updates shows it as lanetag-klipper from Moonraker's next start.
+    # Zmod only matches an update entry named after the plugin's folder:
+    # [update_manager ff_nfc]. v0.9.1 to v0.10.x renamed it lanetag-klipper,
+    # which broke ENABLE_PLUGIN and update.sh; name it back. (The Klipper
+    # module does the same at start, for printers that never run this.)
     USER_CONF=/opt/config/mod_data/user.moonraker.conf
-    if [ -f "$USER_CONF" ] && grep -q '^\[update_manager ff_nfc\]' "$USER_CONF" \
-            && ! grep -q '^\[update_manager lanetag-klipper\]' "$USER_CONF"; then
-        cp "$USER_CONF" "$USER_CONF.before-lanetag-klipper"
-        sed -i 's/^\[update_manager ff_nfc\]/[update_manager lanetag-klipper]/' "$USER_CONF"
-        echo "update entry renamed to lanetag-klipper in $USER_CONF"
+    if [ -f "$USER_CONF" ] && grep -q '^\[update_manager lanetag-klipper\]' "$USER_CONF" \
+            && ! grep -q '^\[update_manager ff_nfc\]' "$USER_CONF"; then
+        [ -f "$USER_CONF.before-ff_nfc-entry" ] || cp "$USER_CONF" "$USER_CONF.before-ff_nfc-entry"
+        sed -i 's/^\[update_manager lanetag-klipper\]/[update_manager ff_nfc]/' "$USER_CONF"
+        echo "update entry renamed back to ff_nfc in $USER_CONF"
     fi
 
     echo "ff_nfc installed"

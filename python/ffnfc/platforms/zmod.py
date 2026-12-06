@@ -10,6 +10,7 @@ tag skip it, and so an insert while the tag's prompt is open answers it."""
 import json
 import logging
 import os
+import re
 import urllib.request
 
 from ..camera import DEFAULT_CHROOT
@@ -26,6 +27,7 @@ SPOOL_VARIABLE = "ff_nfc_slot%d_spool"
 # the Creator 5) answer mjpg-streamer's snapshot URL.
 QR_URL = "http://127.0.0.1:8080/?action=snapshot"
 QR_WIDTH = 1024
+USER_MOONRAKER_CONF = "/opt/config/mod_data/user.moonraker.conf"
 # The [ff_nfc] options only this platform reads.
 OPTIONS = ("skip_zmod_color_prompt", "skip_zmod_color_window", "qr_chroot")
 
@@ -67,6 +69,39 @@ def nearest_palette_color(color, palette):
     return min(palette, key=distance)
 
 
+def fix_update_entry(path=USER_MOONRAKER_CONF):
+    """v0.9.1 to v0.10.x named the Zmod update entry [update_manager lanetag-klipper].
+    Zmod only matches an entry named after the plugin's folder (ff_nfc): with the
+    new name ENABLE_PLUGIN name=ff_nfc said "not found" and update.sh never ran.
+    Rename it back, once, keeping a copy. Returns True when the file changed."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return False
+    if re.search(r"^\[update_manager ff_nfc\]", text, re.M):
+        return False
+    # The section: its header line, then every line up to the next section
+    m = re.search(r"^\[update_manager lanetag-klipper\][^\n]*\n(?:(?!\[)[^\n]*\n?)*", text, re.M)
+    if m is None or "plugins/ff_nfc" not in m.group(0):
+        return False
+    new = text[:m.start()] + "[update_manager ff_nfc]" + text[m.start() + len("[update_manager lanetag-klipper]"):]
+    try:
+        backup = path + ".before-ff_nfc-entry"
+        if not os.path.exists(backup):
+            with open(backup, "w", encoding="utf-8") as f:
+                f.write(text)
+        tmp = path + ".ff_nfc.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(new)
+        os.replace(tmp, path)
+    except OSError as e:
+        LOGGER.warning("ff_nfc: could not rename the update entry in %s: %s", path, e)
+        return False
+    LOGGER.info("ff_nfc: update entry in %s renamed back to [update_manager ff_nfc]", path)
+    return True
+
+
 class ZmodPlatform(object):
     name = "zmod"
     lane_data_class = LaneData
@@ -93,6 +128,10 @@ class ZmodPlatform(object):
 
     def connect(self):
         gcode = self.core.gcode
+        try:
+            fix_update_entry()
+        except Exception:
+            LOGGER.exception("ff_nfc: update entry check failed")
         if self.skip_zmod_prompt and "RUN_ZCOLOR" in gcode.ready_gcode_handlers:
             self._zmod_run_zcolor = gcode.register_command("RUN_ZCOLOR", None)
             gcode.register_command(

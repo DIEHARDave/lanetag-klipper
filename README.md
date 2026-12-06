@@ -142,7 +142,8 @@ override is checked against the key's known SHA-256 at startup.
 1. Add the section in
    [`lanetag-klipper.moonraker.conf.example`](lanetag-klipper.moonraker.conf.example) to
    `mod_data/user.moonraker.conf`, then restart Moonraker. Moonraker's update
-   manager now keeps the plugin up to date (release tags only).
+   manager now keeps the plugin up to date (release tags only). Keep the
+   section's name `[update_manager ff_nfc]`: Zmod finds the plugin by it.
 2. Run:
 
    ```gcode
@@ -373,12 +374,13 @@ v0.9.1 it is `lanetag-klipper` everywhere. What changes by itself:
 
 * **Kiln OS:** with the update. Software Updates shows the new name once
   Moonraker restarts.
-* **Zmod:** the update to v0.9.1 renames `[update_manager ff_nfc]` in
-  `mod_data/user.moonraker.conf` (the old file is kept as
-  `user.moonraker.conf.before-lanetag-klipper`); the new name shows after
-  Moonraker's next restart. If you wrote the section by hand under another
-  name, rename it as in
-  [`lanetag-klipper.moonraker.conf.example`](lanetag-klipper.moonraker.conf.example).
+* **Zmod:** the entry stays `[update_manager ff_nfc]`. Zmod finds a plugin
+  by its update entry's name, so v0.9.1 to v0.10.x, which renamed it
+  `lanetag-klipper`, broke `ENABLE_PLUGIN name=ff_nfc` ("not found") and
+  the install step after updates. From v0.10.1 the plugin renames it back
+  when Klipper starts (a copy is kept as
+  `user.moonraker.conf.before-ff_nfc-entry`). Software Updates shows
+  `ff_nfc` after Moonraker's next restart.
 * **FLSUN T1:** FLSUN_Updater swaps the `lanetag-nfc` plugin for
   `lanetag-klipper` at its next run, with your settings.
 * **Other Klipper printers:** run `klipper/install.sh` again after the
