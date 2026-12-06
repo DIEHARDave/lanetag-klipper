@@ -338,6 +338,23 @@ outside `/oem` are kept as well. **Reset Extended** in Firmware Config
 removes the flag again. A firmware update still removes the module link, so
 run the installer again afterwards.
 
+**Updating.** The U1's Moonraker has no update manager, so Fluidd and
+Mainsail show no update for it. Instead, as root:
+
+```sh
+bash /oem/printer_data/lanetag-klipper/snapmaker_u1/update.sh
+```
+
+It downloads the newest release (the newest `vX.Y.Z` tag), puts it in place
+of the folder and runs `install.sh` again; your settings in
+`extended/klipper/lanetag_nfc.cfg` stay as they are. If that version is
+already installed it stops (`FORCE=1` installs it again). To try work on
+`main` that is not released yet, run it as
+`CHANNEL=main bash .../update.sh` (or `bash .../update.sh main`); the next
+plain run goes back to the newest release. If `install.sh` fails, the
+previous copy is put back. A copy installed before `update.sh` existed
+does not have it: copy the new release over the folder by hand once.
+
 `snapmaker_u1/uninstall.sh` removes the Firmware Config choice and puts the
 previous detection system (OpenRFID) back. It removes `/oem/.debug` only if
 the installer created it.
