@@ -102,13 +102,15 @@ class KlipperPlatform(object):
     def ready(self):
         self.sensor = self.printer.lookup_object(
             "filament_switch_sensor %s" % self.sensor_name, None)
-        pa = getattr(self.core, "pressure_advance", None)
-        if pa is not None and (pa.override or pa.auto_calibrate != "off")                 and self._spool_timer is None:
+
+    # --- pressure advance --------------------------------------------------
+
+    def pa_activate(self, recorder):
+        """klippy:ready and NFC_PA_SETUP: read Moonraker's active spool while pa_override is on."""
+        if recorder.override and self._spool_timer is None:
             reactor = self.core.reactor
             self._spool_timer = reactor.register_timer(self._poll_active_spool,
                                                        reactor.monotonic())
-
-    # --- pressure advance --------------------------------------------------
 
     def pa_heads(self):
         return [0]

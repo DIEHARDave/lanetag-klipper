@@ -46,10 +46,17 @@ from a cache filled in the background when a head's spool changes and when
 a print starts: a G-code command cannot wait for Spoolman. A head whose
 spool changes while the print is paused (a filament swap) gets the new
 spool's value straight away, as no SET_PRESSURE_ADVANCE may follow before
-it prints again."""
+it prints again.
+
+NFC_PA_SETUP turns pa_override, pa_record and pa_auto_calibrate on or off
+while Klipper runs (LaneTag OrcaSync's "Set up this printer" sends it) and
+keeps the choice in lanetag_pa_settings.json next to printer.cfg, which
+wins over the config file until NFC_PA_SETUP RESET=1. It also creates the
+printer's Spoolman fields."""
 
 import json
 import logging
+import os
 import re
 import socket
 import threading
@@ -71,6 +78,9 @@ AUTO_CALIBRATE = ("off", "missing", "always")
 WATCH_INTERVAL = 2.
 DEFAULT_NOZZLE = 0.4
 HIGH_FLOW_WORDS = ("hf", "high_flow", "highflow", "high-flow")
+# NFC_PA_SETUP's choices, next to printer.cfg; they win over the config file.
+SETTINGS_FILE = "lanetag_pa_settings.json"
+SETUP_OPTIONS = ("pa_override", "pa_record", "pa_auto_calibrate")
 NOZZLE_RE = re.compile(r"^\s*([0-9]*\.?[0-9]+)\s*(?:mm)?\s*([a-z_-]*)\s*$")
 
 
@@ -112,6 +122,41 @@ def hostname_key():
     return key or "printer"
 
 
+def settings_path(printer):
+    """lanetag_pa_settings.json in printer.cfg's folder, or None (no config file known)."""
+    start_args = getattr(printer, "get_start_args", None)
+    try:
+        config_file = (start_args() if start_args else {}).get("config_file")
+    except Exception:
+        config_file = None
+    return os.path.join(os.path.dirname(os.path.abspath(config_file)), SETTINGS_FILE) \
+        if config_file else None
+
+
+def valid_settings(raw):
+    """The usable NFC_PA_SETUP choices in raw (a dict read from the settings file)."""
+    if not isinstance(raw, dict):
+        return {}
+    found = {}
+    for name in ("pa_override", "pa_record"):
+        if isinstance(raw.get(name), bool):
+            found[name] = raw[name]
+    if raw.get("pa_auto_calibrate") in AUTO_CALIBRATE:
+        found["pa_auto_calibrate"] = raw["pa_auto_calibrate"]
+    return found
+
+
+def load_settings(path):
+    if not path or not os.path.exists(path):
+        return {}
+    try:
+        with open(path) as handle:
+            return valid_settings(json.load(handle))
+    except (OSError, ValueError) as exc:
+        LOGGER.warning("ff_nfc: %s ignored: %s", path, exc)
+        return {}
+
+
 def extra_float(entity, field):
     """A float from a Spoolman extra value (JSON text), or None."""
     raw = (entity.get("extra") or {}).get(field)
@@ -149,6 +194,13 @@ class PressureAdvance(object):
         if self._key and not valid_key(self._key):
             raise config.error("pa_key may only hold a-z, 0-9 and _ (at most 40)")
         self._name = config.get("pa_name", "").strip()
+        # NFC_PA_SETUP: the config file's values, and the saved choices that win over them
+        self._config_values = {"pa_override": self.override, "pa_record": self.record_enabled,
+                               "pa_auto_calibrate": self.auto_calibrate}
+        self.settings_path = settings_path(core.printer)
+        self.saved = load_settings(self.settings_path)
+        self._apply_values(dict(self._config_values, **self.saved))
+        self._hooked = False        # the platform's pa_hooks ran
         try:
             self._nozzle = parse_nozzle(config.get("pa_nozzle", ""))
         except ValueError:
@@ -168,6 +220,11 @@ class PressureAdvance(object):
         # NFC_PA_CALIBRATE: {"running", "message"} for screens (status "calibration")
         self.calibration = {"running": False, "message": ""}
         self._timer = None
+
+    def _apply_values(self, values):
+        self.override = bool(values["pa_override"])
+        self.record_enabled = bool(values["pa_record"])
+        self.auto_calibrate = values["pa_auto_calibrate"]
 
     @property
     def enabled(self):
@@ -462,19 +519,139 @@ class PressureAdvance(object):
         platform = self.core.platform
         if getattr(platform, "pa_head_spool", None) is None:
             return
-        if not self.override and self.auto_calibrate == "off":
-            return
         gcode = self.core.gcode
-        if self.override and "SET_PRESSURE_ADVANCE" not in gcode.ready_gcode_handlers:
-            LOGGER.warning("ff_nfc: no SET_PRESSURE_ADVANCE command; pa_override is off")
-            self.override = False
-        elif self.override:
-            self._set_pa = gcode.register_command("SET_PRESSURE_ADVANCE", None)
-            gcode.register_command("SET_PRESSURE_ADVANCE", self.cmd_SET_PRESSURE_ADVANCE,
-                                   desc="Set pressure advance; LaneTag for Klipper uses the loaded"
-                                        " spool's value (pa_override)")
-        reactor = self.core.reactor
-        self._timer = reactor.register_timer(self._watch, reactor.monotonic() + WATCH_INTERVAL)
+        if self.override and self._set_pa is None:
+            if "SET_PRESSURE_ADVANCE" not in gcode.ready_gcode_handlers:
+                LOGGER.warning("ff_nfc: no SET_PRESSURE_ADVANCE command; pa_override is off")
+                self.override = False
+            else:
+                self._set_pa = gcode.register_command("SET_PRESSURE_ADVANCE", None)
+                gcode.register_command("SET_PRESSURE_ADVANCE", self.cmd_SET_PRESSURE_ADVANCE,
+                                       desc="Set pressure advance; LaneTag for Klipper uses the loaded"
+                                            " spool's value (pa_override)")
+        if self._timer is None and (self.override or self.auto_calibrate != "off"):
+            reactor = self.core.reactor
+            self._timer = reactor.register_timer(self._watch, reactor.monotonic() + WATCH_INTERVAL)
+
+    def activate(self):
+        """klippy:ready, and after NFC_PA_SETUP: install what the options now on need. Wrappers
+        stay installed once there and pass commands on unchanged when their option is off."""
+        core = self.core
+        platform = core.platform
+        pa_hooks = getattr(platform, "pa_hooks", None)
+        if self.enabled and pa_hooks is not None and not self._hooked:
+            self._hooked = True
+            pa_hooks(self)
+        gcode = core.gcode
+        if self.enabled and self.can_calibrate() and "NFC_PA_CALIBRATE" not in gcode.ready_gcode_handlers:
+            gcode.register_command(
+                "NFC_PA_CALIBRATE", self.cmd_NFC_PA_CALIBRATE,
+                desc="Measure pressure advance now and save it in Spoolman: NFC_PA_CALIBRATE"
+                     " HEAD=ALL|<n>[,<n>] MISSING=1 (only spools with no value) or 0")
+        self.start_override()
+        pa_activate = getattr(platform, "pa_activate", None)
+        if pa_activate is not None:
+            pa_activate(self)
+
+    # Setup (NFC_PA_SETUP) -------------------------------------------------
+
+    def setup_available(self):
+        """The platform knows each head's spool, so the options do something here."""
+        return getattr(self.core.platform, "pa_head_spool", None) is not None
+
+    def measures(self):
+        """The printer measures pressure advance itself (Creator 5, Snapmaker U1)."""
+        measures = getattr(self.core.platform, "pa_measures", None)
+        try:
+            return bool(measures and measures())
+        except Exception:
+            return False
+
+    def _write_settings(self):
+        path = self.settings_path
+        if not path:
+            return False
+        if not self.saved:
+            if os.path.exists(path):
+                os.remove(path)
+            return True
+        tmp = path + ".tmp"
+        with open(tmp, "w") as handle:
+            json.dump(self.saved, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+        return True
+
+    def ensure_fields(self):
+        """Thread: create this printer's Spoolman fields; returns the ones created."""
+        created = []
+        known = set(f.get("key") for f in self.core.spoolman.request("GET", "/v1/field/filament") or [])
+        for head in self._heads():
+            field = self.field_for(head)
+            if field in known:
+                continue
+            self.core.spoolman.request("POST", "/v1/field/filament/" + field, body={
+                "name": self.field_name(head), "field_type": "float", "order": FIELD_ORDER})
+            known.add(field)
+            created.append(field)
+        return created
+
+    def setup_summary(self):
+        text = "override %s" % ("on" if self.override else "off")
+        if self.measures():
+            text += ", record %s, auto calibrate %s" % ("on" if self.record_enabled else "off",
+                                                        self.auto_calibrate)
+        return text
+
+    def cmd_NFC_PA_SETUP(self, gcmd):
+        """NFC_PA_SETUP [OVERRIDE=0|1] [RECORD=0|1] [AUTO=off|missing|always] [FIELDS=1|0] [RESET=1]"""
+        changes = {}
+        if gcmd.get_int("RESET", 0, minval=0, maxval=1):
+            self.saved = {}
+            values = dict(self._config_values)
+        else:
+            override = gcmd.get_int("OVERRIDE", None, minval=0, maxval=1)
+            record = gcmd.get_int("RECORD", None, minval=0, maxval=1)
+            auto = gcmd.get("AUTO", None)
+            if auto is not None:
+                auto = auto.strip().lower()
+                if auto not in AUTO_CALIBRATE:
+                    raise gcmd.error("NFC: AUTO must be one of: %s" % ", ".join(AUTO_CALIBRATE))
+            if (record or auto not in (None, "off")) and not self.measures():
+                raise gcmd.error("NFC: this printer measures no pressure advance itself, so RECORD"
+                                 " and AUTO do nothing here (Creator 5 and Snapmaker U1 only)")
+            if override is not None:
+                changes["pa_override"] = bool(override)
+            if record is not None:
+                changes["pa_record"] = bool(record)
+            if auto is not None:
+                changes["pa_auto_calibrate"] = auto
+            self.saved = dict(self.saved, **changes)
+            values = dict(self._config_values, **self.saved)
+        reset = not changes and gcmd.get_int("RESET", 0) == 1
+        if changes or reset:
+            try:
+                saved = self._write_settings()
+            except OSError as exc:
+                raise gcmd.error("NFC: could not save %s: %s" % (self.settings_path, exc))
+            self._apply_values(values)
+            self.activate()
+            where = ("saved in %s" % self.settings_path) if saved else "until Klipper restarts"
+            if reset:
+                where = "back to the config file's values"
+            gcmd.respond_info("NFC: pressure advance %s (%s)" % (self.setup_summary(), where))
+        else:
+            gcmd.respond_info("NFC: pressure advance %s%s" % (
+                self.setup_summary(), " (set by NFC_PA_SETUP)" if self.saved else ""))
+        if gcmd.get_int("FIELDS", 1, minval=0, maxval=1) and (self.override or self.record_enabled) \
+                and self.core.spoolman is not None and self.core.use_spoolman:
+            created = self.core._wait_background(self.ensure_fields)
+            fields = sorted(set(self.field_for(h) for h in self._heads()))
+            gcmd.respond_info("NFC: Spoolman field%s %s %s" % (
+                "s" if len(fields) > 1 else "", ", ".join(fields),
+                "created" if created else "ready"))
 
     def stop(self):
         if self._timer is not None:
@@ -582,6 +759,8 @@ class PressureAdvance(object):
         return None
 
     def cmd_SET_PRESSURE_ADVANCE(self, gcmd):
+        if not self.override:            # turned off with NFC_PA_SETUP: as sent
+            return self._set_pa(gcmd)
         params = gcmd.get_command_parameters()
         try:
             slicer = float(params["ADVANCE"])
@@ -626,6 +805,8 @@ class PressureAdvance(object):
         parts.append("override " + ("on" if self.override else "off"))
         parts.append("auto calibrate " + self.auto_calibrate)
         line = ", ".join(parts)
+        if self.saved:
+            line += " (NFC_PA_SETUP: %s)" % (self.settings_path or "not saved")
         for head in sorted(self.used):
             used = self.used[head]
             line += "\n  T%d: %s from %s" % (head, used["value"], used["source"])
@@ -651,6 +832,10 @@ class PressureAdvance(object):
             # NFC_PA_CALIBRATE: available here, and how far a run is
             "calibrate": self.enabled and self.can_calibrate(),
             "calibration": dict(self.calibration),
+            # NFC_PA_SETUP: available here, the printer measures PA itself, choices it saved
+            "setup": self.setup_available(),
+            "measures": self.measures(),
+            "saved": dict(self.saved),
             # the printer applies "; lanetag_*" print options (LaneTag OrcaSync's export window)
             "print_setup": bool(getattr(self.core.platform, "print_setup", False)),
             # head -> {"value", "source", "slicer"} of its last SET_PRESSURE_ADVANCE

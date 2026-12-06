@@ -311,18 +311,16 @@ class FfNfc(object):
     def _handle_ready(self):
         self._ready_since = time.monotonic()
         self.platform.ready()
-        pa_hooks = getattr(self.platform, "pa_hooks", None)
-        if self.pressure_advance.enabled and pa_hooks is not None:
-            pa_hooks(self.pressure_advance)
         print_hooks = getattr(self.platform, "print_hooks", None)
         if print_hooks is not None:
             print_hooks(self.pressure_advance)
-        if self.pressure_advance.enabled and self.pressure_advance.can_calibrate()                 and "NFC_PA_CALIBRATE" not in self.gcode.ready_gcode_handlers:
+        self.pressure_advance.activate()
+        if self.pressure_advance.setup_available() \
+                and "NFC_PA_SETUP" not in self.gcode.ready_gcode_handlers:
             self.gcode.register_command(
-                "NFC_PA_CALIBRATE", self.pressure_advance.cmd_NFC_PA_CALIBRATE,
-                desc="Measure pressure advance now and save it in Spoolman: NFC_PA_CALIBRATE"
-                     " HEAD=ALL|<n>[,<n>] MISSING=1 (only spools with no value) or 0")
-        self.pressure_advance.start_override()
+                "NFC_PA_SETUP", self.pressure_advance.cmd_NFC_PA_SETUP,
+                desc="Pressure advance per spool: NFC_PA_SETUP OVERRIDE=0|1 RECORD=0|1"
+                     " AUTO=off|missing|always (kept over Klipper restarts), RESET=1")
         self._stop.clear()
         run = self._run_slots if getattr(self.platform, "slot_reader", False) else self._run
         self._thread = threading.Thread(target=run, name="ff_nfc reader")

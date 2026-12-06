@@ -290,7 +290,8 @@ class ZmodPlatform(object):
     def pa_hooks(self, recorder):
         self._pa = recorder
         gcode = self.core.gcode
-        if not recorder.record_enabled or "SET_PA_ADVANCE" not in gcode.ready_gcode_handlers:
+        # Wrapped whatever pa_record is: record() checks it, so NFC_PA_SETUP can turn it on.
+        if "SET_PA_ADVANCE" not in gcode.ready_gcode_handlers:
             return
         self._set_pa_advance = gcode.register_command("SET_PA_ADVANCE", None)
         gcode.register_command("SET_PA_ADVANCE", self.cmd_SET_PA_ADVANCE,
@@ -298,6 +299,10 @@ class ZmodPlatform(object):
 
     def pa_heads(self):
         return list(range(SLOTS_PER_IFS)) if self._toolchanger() else [0]
+
+    def pa_measures(self):
+        """The Creator 5 measures pressure advance (Auto PA); the AD5X doesn't."""
+        return self._toolchanger()
 
     def pa_head_spool(self, head):
         """The spool feeding head: on the Creator 5 the one in its lane, on

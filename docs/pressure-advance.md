@@ -35,7 +35,22 @@ Kiln OS has no pressure advance support in LaneTag for Klipper yet.
 
 ## Step 1: turn it on on the printer
 
-Add the options to your own LaneTag for Klipper section, then restart
+**The quick way:** in LaneTag OrcaSync, open the **LaneTag** tab, go to
+**Pressure advance per printer** and click **Set up this printer**. Or run
+this in the printer's console:
+
+```
+NFC_PA_SETUP OVERRIDE=1                          ; FLSUN T1, AD5X, other Klipper printers
+NFC_PA_SETUP OVERRIDE=1 RECORD=1 AUTO=missing    ; Creator 5, Snapmaker U1
+```
+
+It takes effect at once, with no restart. It also creates the Spoolman
+field, so you can skip step 3. The choice is saved in
+`lanetag_pa_settings.json` next to `printer.cfg` and beats the config
+file. `NFC_PA_SETUP` with no options shows what's on. `NFC_PA_SETUP RESET=1`
+deletes the file and goes back to the config file's values.
+
+**By hand:** add the options to your own LaneTag for Klipper section, then restart
 Klipper (`RESTART`). Updates never overwrite these files.
 
 | Printer | File | Section |

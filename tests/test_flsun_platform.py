@@ -85,8 +85,10 @@ class FlsunPlatformTest(unittest.TestCase):
         self.assertEqual(plugin.platform.pa_head_spool(0), 20)
 
     def test_poll_reads_moonraker(self):
-        plugin, _, _ = make_plugin({"pa_override": True})
+        plugin, gcode, _ = make_plugin({"pa_override": True})
         p = plugin.platform
+        self.assertIsNone(p._spool_timer)          # started by pa_activate
+        p.pa_activate(plugin.pressure_advance)
         self.assertIsNotNone(p._spool_timer)
         original = base.platform.read_active_spool
         base.platform.read_active_spool = lambda url: 55

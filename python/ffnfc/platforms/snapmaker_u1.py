@@ -532,6 +532,9 @@ class SnapmakerU1Platform(object):
     def pa_heads(self):
         return list(range(CHANNELS))
 
+    def pa_measures(self):
+        return True             # flow calibration
+
     def pa_auto_value(self, head):
         """The value flow calibration measured for head in this print."""
         name = "extruder" if head == 0 else "extruder%d" % head

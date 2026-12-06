@@ -125,7 +125,12 @@ class CreatorFiveTest(unittest.TestCase):
     def test_off_by_default(self):
         plugin, gcode, stock = make_c5(options={"pa_record": False})
         self.assertFalse(plugin.pressure_advance.enabled)
-        self.assertEqual(gcode.commands["SET_PA_ADVANCE"].__name__, "<lambda>")
+        # The wrapper (installed for NFC_PA_SETUP) passes the command on and records nothing.
+        recorded = []
+        plugin.pressure_advance._write = recorded.append
+        gcode.commands["SET_PA_ADVANCE"](Gcmd(gcode, ENABLE=1, T0="0.03"))
+        self.assertEqual(stock, [{"ENABLE": "1", "T0": "0.03"}])
+        self.assertEqual(recorded, [])
 
     def test_key_and_status(self):
         plugin, _, _ = make_c5(options={"pa_key": "c5_left", "pa_name": "Left C5"})
