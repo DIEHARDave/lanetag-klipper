@@ -230,6 +230,14 @@ class VariablesTest(unittest.TestCase):
         self.assertEqual(self.variables["lanetag_pa_auto"], "missing")
         self.assertFalse(os.path.exists(self.path))
 
+    def test_file_already_in_variables_removed(self):
+        with open(self.path, "w") as handle:
+            json.dump({"pa_override": True}, handle)
+        self.variables["lanetag_pa_override"] = 1
+        plugin, _ = self.make()
+        self.assertTrue(plugin.pressure_advance.override)
+        self.assertFalse(os.path.exists(self.path))
+
     def test_setup_before_the_move_wins(self):
         with open(self.path, "w") as handle:
             json.dump({"pa_override": True}, handle)

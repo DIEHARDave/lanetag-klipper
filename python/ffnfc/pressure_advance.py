@@ -270,6 +270,11 @@ class PressureAdvance(object):
         # Moved by the first watch tick: SAVE_VARIABLE may not run in klippy:ready (upstream
         # Klipper writes the file through an executor that pauses the reactor).
         self._migrate = dict((k, v) for k, v in self.saved.items() if k not in saved)
+        if not self._migrate and self.settings_path and os.path.exists(self.settings_path):
+            try:
+                os.remove(self.settings_path)   # all in save_variables already
+            except OSError as exc:
+                LOGGER.warning("ff_nfc: %s not removed: %s", self.settings_path, exc)
         self.saved = dict(self._migrate, **saved)
         self.saved_in = "variables" if self.saved else None
         self._apply_values(dict(self._config_values, **self.saved))
