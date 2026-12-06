@@ -39,6 +39,7 @@ def make(platform, folder, options=None, objects=None, stock=None):
     plugin._in_background = lambda fn, *args: None
     plugin._post = lambda fn, *args: fn(*args)
     plugin.platform.ready()
+    plugin.pressure_advance.load_saved()
     plugin.pressure_advance.activate()
     return plugin, gcode
 
@@ -151,6 +152,83 @@ class CreatorFiveSetupTest(unittest.TestCase):
         self.assertFalse(plugin.pressure_advance.measures())
         with self.assertRaises(ValueError):
             setup(plugin, gcode, RECORD=1)
+
+
+class VariablesTest(unittest.TestCase):
+    """A printer with [save_variables] keeps the choices there (lanetag_pa_*)."""
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.folder)
+        self.path = os.path.join(self.folder, pressure_advance.SETTINGS_FILE)
+        self.variables = {"print_autopa": 1}
+
+    def make(self, options=None):
+        objects = {"zmod_color": FakeZmodColor(4, None),
+                   "save_variables": FakeSaveVariables(self.variables)}
+        plugin, gcode = make("zmod", self.folder, options=options, objects=objects)
+        plugin.platform.zmod_color = objects["zmod_color"]
+        return plugin, gcode
+
+    def test_setup_writes_variables(self):
+        plugin, gcode = self.make()
+        info = setup(plugin, gcode, OVERRIDE=1, AUTO="missing", PRINT_SETUP=0, FIELDS=0)
+        self.assertEqual((self.variables["lanetag_pa_override"], self.variables["lanetag_pa_auto"],
+                          self.variables["lanetag_print_setup"]), (1, "missing", 0))
+        self.assertNotIn("lanetag_pa_record", self.variables)
+        self.assertFalse(os.path.exists(self.path))
+        pa = plugin.pressure_advance
+        self.assertEqual((pa.override, pa.auto_calibrate, pa.print_setup), (True, "missing", False))
+        self.assertIn("NFC: pressure advance override on, record off, auto calibrate missing,"
+                      " print setup off (saved in save_variables)", info)
+        status = pa.get_status()
+        self.assertEqual((status["saved_in"], status["print_setup"], status["print_setup_enabled"]),
+                         ("variables", False, False))
+
+        again, _ = self.make(options={"pa_override": False})
+        self.assertTrue(again.pressure_advance.override)
+        self.assertFalse(again.pressure_advance.print_setup)
+
+    def test_save_variable_from_anywhere(self):
+        plugin, gcode = self.make()
+        pa = plugin.pressure_advance
+        self.variables["lanetag_pa_override"] = 1
+        self.variables["lanetag_pa_auto"] = "Missing"
+        pa._watch_variables(100.)
+        self.assertEqual((pa.override, pa.auto_calibrate), (True, "missing"))
+        self.assertEqual(gcode.commands["SET_PRESSURE_ADVANCE"], pa.cmd_SET_PRESSURE_ADVANCE)
+        self.variables["lanetag_pa_override"] = None        # back to the config file
+        pa._watch_variables(100.)
+        self.assertFalse(pa.override)
+        self.variables["lanetag_pa_override"] = "yes"       # not a choice: ignored
+        pa._watch_variables(100.)
+        self.assertFalse(pa.override)
+
+    def test_reset_unsets_variables(self):
+        plugin, gcode = self.make(options={"pa_record": True})
+        setup(plugin, gcode, RECORD=0, FIELDS=0)
+        self.assertEqual(self.variables["lanetag_pa_record"], 0)
+        self.assertFalse(plugin.pressure_advance.record_enabled)
+        setup(plugin, gcode, RESET=1, FIELDS=0)
+        self.assertIsNone(self.variables["lanetag_pa_record"])
+        self.assertTrue(plugin.pressure_advance.record_enabled)
+        self.assertEqual(plugin.pressure_advance.saved, {})
+
+    def test_old_file_moves_into_variables(self):
+        with open(self.path, "w") as handle:
+            json.dump({"pa_override": True, "pa_auto_calibrate": "always"}, handle)
+        self.variables["lanetag_pa_auto"] = "missing"       # already there: wins
+        plugin, _ = self.make()
+        pa = plugin.pressure_advance
+        self.assertEqual((pa.override, pa.auto_calibrate), (True, "missing"))
+        self.assertEqual(self.variables["lanetag_pa_override"], 1)
+        self.assertEqual(self.variables["lanetag_pa_auto"], "missing")
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_print_setup_refused_without_hooks(self):
+        plugin, gcode = make("flsun", self.folder)
+        with self.assertRaises(ValueError):
+            setup(plugin, gcode, PRINT_SETUP=0)
 
 
 class KilnTest(unittest.TestCase):

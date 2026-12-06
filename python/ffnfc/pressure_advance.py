@@ -48,11 +48,19 @@ spool changes while the print is paused (a filament swap) gets the new
 spool's value straight away, as no SET_PRESSURE_ADVANCE may follow before
 it prints again.
 
-NFC_PA_SETUP turns pa_override, pa_record and pa_auto_calibrate on or off
-while Klipper runs (LaneTag OrcaSync's "Set up this printer" sends it) and
-keeps the choice in lanetag_pa_settings.json next to printer.cfg, which
-wins over the config file until NFC_PA_SETUP RESET=1. It also creates the
-printer's Spoolman fields."""
+print_setup (default True): the printer applies the "; lanetag_*" print
+options a file carries (LaneTag OrcaSync's export window: tool map, bed
+leveling, timelapse, auto PA). False ignores them: prints start as the
+printer's own software chose.
+
+NFC_PA_SETUP turns pa_override, pa_record, pa_auto_calibrate and
+print_setup on or off while Klipper runs (LaneTag OrcaSync's "Set up this
+printer" sends it). The choice wins over the config file until
+NFC_PA_SETUP RESET=1. A printer with [save_variables] (Zmod, the T1) keeps
+it there as lanetag_pa_override, lanetag_pa_record, lanetag_pa_auto and
+lanetag_print_setup, so SAVE_VARIABLE changes it too (a value of None:
+back to the config file); others keep it in lanetag_pa_settings.json next
+to printer.cfg (the U1). It also creates the printer's Spoolman fields."""
 
 import json
 import logging
@@ -73,14 +81,19 @@ FIELD_ORDER = 200
 # Values outside this are not pressure advance (the C5 sends 99 for a head it did not measure).
 MIN_VALUE, MAX_VALUE = 0., 2.
 OPTIONS = ("pa_record", "pa_apply_on_load", "pa_override", "pa_auto_calibrate", "pa_key", "pa_name",
-           "pa_nozzle")
+           "pa_nozzle", "print_setup")
 AUTO_CALIBRATE = ("off", "missing", "always")
 WATCH_INTERVAL = 2.
 DEFAULT_NOZZLE = 0.4
 HIGH_FLOW_WORDS = ("hf", "high_flow", "highflow", "high-flow")
-# NFC_PA_SETUP's choices, next to printer.cfg; they win over the config file.
+# NFC_PA_SETUP's choices win over the config file: in save_variables where the printer
+# has it, else in this file next to printer.cfg.
 SETTINGS_FILE = "lanetag_pa_settings.json"
-SETUP_OPTIONS = ("pa_override", "pa_record", "pa_auto_calibrate")
+SETUP_OPTIONS = ("pa_override", "pa_record", "pa_auto_calibrate", "print_setup")
+BOOL_OPTIONS = ("pa_override", "pa_record", "print_setup")
+VARIABLES = {"pa_override": "lanetag_pa_override", "pa_record": "lanetag_pa_record",
+             "pa_auto_calibrate": "lanetag_pa_auto", "print_setup": "lanetag_print_setup"}
+VARIABLES_INTERVAL = 5.
 NOZZLE_RE = re.compile(r"^\s*([0-9]*\.?[0-9]+)\s*(?:mm)?\s*([a-z_-]*)\s*$")
 
 
@@ -134,16 +147,27 @@ def settings_path(printer):
 
 
 def valid_settings(raw):
-    """The usable NFC_PA_SETUP choices in raw (a dict read from the settings file)."""
+    """The usable NFC_PA_SETUP choices in raw (a dict read from the settings file, or
+    save_variables' values by option name: 0/1 count as False/True there)."""
     if not isinstance(raw, dict):
         return {}
     found = {}
-    for name in ("pa_override", "pa_record"):
-        if isinstance(raw.get(name), bool):
-            found[name] = raw[name]
-    if raw.get("pa_auto_calibrate") in AUTO_CALIBRATE:
-        found["pa_auto_calibrate"] = raw["pa_auto_calibrate"]
+    for name in BOOL_OPTIONS:
+        value = raw.get(name)
+        if isinstance(value, bool):
+            found[name] = value
+        elif isinstance(value, int) and value in (0, 1):
+            found[name] = bool(value)
+    auto = raw.get("pa_auto_calibrate")
+    if isinstance(auto, str) and auto.strip().lower() in AUTO_CALIBRATE:
+        found["pa_auto_calibrate"] = auto.strip().lower()
     return found
+
+
+def variables_settings(variables):
+    """The NFC_PA_SETUP choices kept in save_variables (lanetag_pa_*)."""
+    variables = variables or {}
+    return valid_settings(dict((option, variables.get(name)) for option, name in VARIABLES.items()))
 
 
 def load_settings(path):
@@ -194,11 +218,16 @@ class PressureAdvance(object):
         if self._key and not valid_key(self._key):
             raise config.error("pa_key may only hold a-z, 0-9 and _ (at most 40)")
         self._name = config.get("pa_name", "").strip()
+        self.print_setup = config.getboolean("print_setup", True)
         # NFC_PA_SETUP: the config file's values, and the saved choices that win over them
         self._config_values = {"pa_override": self.override, "pa_record": self.record_enabled,
-                               "pa_auto_calibrate": self.auto_calibrate}
+                               "pa_auto_calibrate": self.auto_calibrate,
+                               "print_setup": self.print_setup}
         self.settings_path = settings_path(core.printer)
         self.saved = load_settings(self.settings_path)
+        self.saved_in = "file" if self.saved else None   # "variables" once load_saved() found them
+        self._variables = None      # save_variables, when the printer has it (load_saved)
+        self._variables_timer = None
         self._apply_values(dict(self._config_values, **self.saved))
         self._hooked = False        # the platform's pa_hooks ran
         try:
@@ -225,6 +254,77 @@ class PressureAdvance(object):
         self.override = bool(values["pa_override"])
         self.record_enabled = bool(values["pa_record"])
         self.auto_calibrate = values["pa_auto_calibrate"]
+        self.print_setup = bool(values["print_setup"])
+
+    # Where NFC_PA_SETUP's choices live ---------------------------------------
+
+    def load_saved(self):
+        """klippy:ready, before the platform's hooks: a printer with [save_variables] keeps the
+        choices there (lanetag_pa_*). A lanetag_pa_settings.json from before moves into them."""
+        variables = self.core.printer.lookup_object("save_variables", None)
+        if variables is None or not isinstance(getattr(variables, "allVariables", None), dict):
+            return
+        self._variables = variables
+        saved = variables_settings(variables.allVariables)
+        moved = dict((k, v) for k, v in self.saved.items() if k not in saved)
+        if moved:
+            try:
+                self._write_variables(moved)
+                saved.update(moved)
+                if self.settings_path and os.path.exists(self.settings_path):
+                    os.remove(self.settings_path)
+                LOGGER.info("ff_nfc: %s moved into save_variables", SETTINGS_FILE)
+            except Exception as exc:
+                LOGGER.warning("ff_nfc: %s not moved into save_variables: %s", SETTINGS_FILE, exc)
+                saved = dict(self.saved, **saved)
+        self.saved = saved
+        self.saved_in = "variables" if saved else None
+        self._apply_values(dict(self._config_values, **self.saved))
+        reactor = self.core.reactor
+        if self._variables_timer is None:
+            self._variables_timer = reactor.register_timer(
+                self._watch_variables, reactor.monotonic() + VARIABLES_INTERVAL)
+
+    def _write_variables(self, values):
+        """values by option name -> SAVE_VARIABLE lanetag_pa_* (None: unset)."""
+        gcode = self.core.gcode
+        for option in SETUP_OPTIONS:
+            if option not in values:
+                continue
+            value = values[option]
+            if isinstance(value, bool):
+                value = int(value)
+            params = {"VARIABLE": VARIABLES[option], "VALUE": repr(value)}
+            line = "SAVE_VARIABLE VARIABLE=%s VALUE=%s" % (params["VARIABLE"], params["VALUE"])
+            self._variables.cmd_SAVE_VARIABLE(gcode.create_gcode_command("SAVE_VARIABLE", line, params))
+
+    def _watch_variables(self, eventtime):
+        """A SAVE_VARIABLE lanetag_pa_* from anywhere (a macro, Fluidd's console) takes effect."""
+        try:
+            saved = variables_settings(self._variables.allVariables)
+            if saved != self.saved:
+                self.saved = saved
+                self.saved_in = "variables" if saved else None
+                self._apply_values(dict(self._config_values, **saved))
+                self.activate()
+                LOGGER.info("ff_nfc: pressure advance from save_variables: %s", self.setup_summary())
+        except Exception:
+            LOGGER.exception("ff_nfc: lanetag_pa_* variables not read")
+        return eventtime + VARIABLES_INTERVAL
+
+    def _store(self, changes, reset):
+        """Keep NFC_PA_SETUP's choices; returns where they went (text). Raises OSError."""
+        if self._variables is not None:
+            if reset:
+                self._write_variables(dict((option, None) for option in SETUP_OPTIONS
+                                           if VARIABLES[option] in self._variables.allVariables))
+            else:
+                self._write_variables(changes)
+            self.saved_in = "variables" if self.saved else None
+            return "saved in save_variables"
+        saved = self._write_settings()
+        self.saved_in = "file" if self.saved and saved else None
+        return ("saved in %s" % self.settings_path) if saved else "until Klipper restarts"
 
     @property
     def enabled(self):
@@ -598,22 +698,30 @@ class PressureAdvance(object):
             created.append(field)
         return created
 
+    def has_print_setup(self):
+        """The platform applies a file's "; lanetag_*" print options (Zmod, Snapmaker U1)."""
+        return getattr(self.core.platform, "print_hooks", None) is not None
+
     def setup_summary(self):
         text = "override %s" % ("on" if self.override else "off")
         if self.measures():
             text += ", record %s, auto calibrate %s" % ("on" if self.record_enabled else "off",
                                                         self.auto_calibrate)
+        if self.has_print_setup():
+            text += ", print setup %s" % ("on" if self.print_setup else "off")
         return text
 
     def cmd_NFC_PA_SETUP(self, gcmd):
-        """NFC_PA_SETUP [OVERRIDE=0|1] [RECORD=0|1] [AUTO=off|missing|always] [FIELDS=1|0] [RESET=1]"""
+        """NFC_PA_SETUP [OVERRIDE=0|1] [RECORD=0|1] [AUTO=off|missing|always] [PRINT_SETUP=0|1]
+        [FIELDS=1|0] [RESET=1]"""
         changes = {}
-        if gcmd.get_int("RESET", 0, minval=0, maxval=1):
-            self.saved = {}
+        reset = gcmd.get_int("RESET", 0, minval=0, maxval=1) == 1
+        if reset:
             values = dict(self._config_values)
         else:
             override = gcmd.get_int("OVERRIDE", None, minval=0, maxval=1)
             record = gcmd.get_int("RECORD", None, minval=0, maxval=1)
+            print_setup = gcmd.get_int("PRINT_SETUP", None, minval=0, maxval=1)
             auto = gcmd.get("AUTO", None)
             if auto is not None:
                 auto = auto.strip().lower()
@@ -622,23 +730,30 @@ class PressureAdvance(object):
             if (record or auto not in (None, "off")) and not self.measures():
                 raise gcmd.error("NFC: this printer measures no pressure advance itself, so RECORD"
                                  " and AUTO do nothing here (Creator 5 and Snapmaker U1 only)")
+            if print_setup is not None and not self.has_print_setup():
+                raise gcmd.error("NFC: this printer applies no print options from files, so"
+                                 " PRINT_SETUP does nothing here (Zmod and Snapmaker U1 only)")
             if override is not None:
                 changes["pa_override"] = bool(override)
             if record is not None:
                 changes["pa_record"] = bool(record)
             if auto is not None:
                 changes["pa_auto_calibrate"] = auto
-            self.saved = dict(self.saved, **changes)
-            values = dict(self._config_values, **self.saved)
-        reset = not changes and gcmd.get_int("RESET", 0) == 1
+            if print_setup is not None:
+                changes["print_setup"] = bool(print_setup)
+            values = dict(self._config_values, **dict(self.saved, **changes))
         if changes or reset:
+            before = self.saved
+            self.saved = {} if reset else dict(self.saved, **changes)
             try:
-                saved = self._write_settings()
-            except OSError as exc:
-                raise gcmd.error("NFC: could not save %s: %s" % (self.settings_path, exc))
+                where = self._store(changes, reset)
+            except Exception as exc:
+                self.saved = before
+                raise gcmd.error("NFC: could not save the choice (%s): %s"
+                                 % (self.settings_path if self._variables is None
+                                    else "save_variables", exc))
             self._apply_values(values)
             self.activate()
-            where = ("saved in %s" % self.settings_path) if saved else "until Klipper restarts"
             if reset:
                 where = "back to the config file's values"
             gcmd.respond_info("NFC: pressure advance %s (%s)" % (self.setup_summary(), where))
@@ -657,6 +772,9 @@ class PressureAdvance(object):
         if self._timer is not None:
             self.core.reactor.unregister_timer(self._timer)
             self._timer = None
+        if self._variables_timer is not None:
+            self.core.reactor.unregister_timer(self._variables_timer)
+            self._variables_timer = None
 
     def _spoolman_on(self):
         return self.core.spoolman is not None and self.core.use_spoolman
@@ -804,9 +922,12 @@ class PressureAdvance(object):
         parts.append("apply on load " + ("on" if self.apply_on_load else "off"))
         parts.append("override " + ("on" if self.override else "off"))
         parts.append("auto calibrate " + self.auto_calibrate)
+        if self.has_print_setup():
+            parts.append("print setup " + ("on" if self.print_setup else "off"))
         line = ", ".join(parts)
         if self.saved:
-            line += " (NFC_PA_SETUP: %s)" % (self.settings_path or "not saved")
+            line += " (NFC_PA_SETUP: %s)" % (
+                "save_variables" if self.saved_in == "variables" else self.settings_path or "not saved")
         for head in sorted(self.used):
             used = self.used[head]
             line += "\n  T%d: %s from %s" % (head, used["value"], used["source"])
@@ -836,8 +957,11 @@ class PressureAdvance(object):
             "setup": self.setup_available(),
             "measures": self.measures(),
             "saved": dict(self.saved),
-            # the printer applies "; lanetag_*" print options (LaneTag OrcaSync's export window)
-            "print_setup": bool(getattr(self.core.platform, "print_setup", False)),
+            "saved_in": self.saved_in,      # "variables" (save_variables), "file" or None
+            # the printer applies "; lanetag_*" print options (LaneTag OrcaSync's export window):
+            # print_setup = it can and it is on; print_setup_enabled = the switch alone
+            "print_setup": bool(getattr(self.core.platform, "print_setup", False)) and self.print_setup,
+            "print_setup_enabled": self.print_setup,
             # head -> {"value", "source", "slicer"} of its last SET_PRESSURE_ADVANCE
             "used": {str(h): dict(u) for h, u in self.used.items()},
             "last": dict(last) if last is not None else None,

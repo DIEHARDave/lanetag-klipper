@@ -34,6 +34,7 @@ OpenRFID) uses the same readers, so LaneTag for Klipper stays idle then:
 the setting is a real switch. Firmware Config restarts Klipper on a
 change, and the setting is read when Klipper is ready."""
 
+import ast
 import logging
 import os
 import re
@@ -527,6 +528,11 @@ class SnapmakerU1Platform(object):
         gcode.register_command("SDCARD_PRINT_FILE", self.cmd_SDCARD_PRINT_FILE,
                                desc="Start a print; LaneTag for Klipper first applies the file's"
                                     " tool map and print options and marks the used heads")
+        if "SDCARD_PRINT_FILE_WITH_PARAMETERS" in gcode.ready_gcode_handlers:
+            self._sdcard_print_file_params = gcode.register_command("SDCARD_PRINT_FILE_WITH_PARAMETERS", None)
+            gcode.register_command("SDCARD_PRINT_FILE_WITH_PARAMETERS", self.cmd_SDCARD_PRINT_FILE_WITH_PARAMETERS,
+                                   desc="Start a print with Snapmaker's parameters; LaneTag for Klipper"
+                                        " leaves heads with a stored PA out of flow calibration")
         self.print_setup = True
 
     def pa_heads(self):
@@ -620,6 +626,72 @@ class SnapmakerU1Platform(object):
             LOGGER.exception("ff_nfc: print setup skipped")
         self._sdcard_print_file(gcmd)
 
+    def cmd_SDCARD_PRINT_FILE_WITH_PARAMETERS(self, gcmd):
+        """A print started with Snapmaker's parameters (Snapmaker Orca, the Snapmaker app,
+        Moonraker's start_print_advanced): the sender chose the tool map, bed leveling and flow
+        calibration. With pa_auto_calibrate "missing" (or the file's "; lanetag_auto_pa =
+        missing") and flow calibration asked for, heads whose spool has a stored value are left
+        out of FLOW_CALIBRATE_EXTRUDERS. Nothing here may stop the print."""
+        plan = None
+        try:
+            plan = self._params_setup(gcmd)
+        except Exception:
+            LOGGER.exception("ff_nfc: print setup skipped")
+        if plan is None:
+            self._sdcard_print_file_params(gcmd)
+            return
+        new_gcmd, measure, skip = plan
+        self._sdcard_print_file_params(new_gcmd)
+        try:
+            config = self.printer.lookup_object("print_task_config", None)
+            used = list(config.get_status().get("extruders_used") or []) if config is not None else []
+        except Exception:
+            used = []
+        for head in sorted(set(measure) | set(skip)):
+            if used and (head >= len(used) or not used[head]):
+                continue
+            if head in measure:
+                gcmd.respond_info("PA T%d: auto PA runs (%s)" % (head, measure[head]))
+            else:
+                gcmd.respond_info("PA T%d: no auto PA, %s" % (head, skip[head]))
+
+    def _params_setup(self, gcmd):
+        """(the print start to run, measure, skip), or None to run gcmd unchanged."""
+        stats = self.printer.lookup_object("print_stats", None)
+        if stats is not None and stats.get_status(self.core.reactor.monotonic()).get("state") in (
+                "printing", "paused"):
+            return None
+        params = dict(gcmd.get_command_parameters())
+        if str(params.get("FLOW_CALIBRATE", "")).strip().strip('"') != "1":
+            return None         # the sender asked for no flow calibration
+        mode = self._pa.auto_calibrate
+        sdcard = self.printer.lookup_object("virtual_sdcard", None)
+        name = str(params.get("FILENAME", "")).strip().strip('"').lstrip("/")
+        if self._pa.print_setup and sdcard is not None and name:
+            if file_print_options(os.path.join(sdcard.sdcard_dirname, name)).get("auto_pa") == "missing":
+                mode = "missing"
+        if mode != "missing":
+            return None         # off: as the printer does it; always: the sender's heads
+        heads = list(range(CHANNELS))
+        chosen = params.get("FLOW_CALIBRATE_EXTRUDERS")
+        if chosen:
+            try:
+                heads = sorted(set(int(h) for h in ast.literal_eval(str(chosen))) & set(heads))
+            except (ValueError, SyntaxError, TypeError):
+                return None     # the U1 refuses it itself
+        self._pa.refresh([self.pa_head_spool(head) for head in heads])
+        measure, skip = self._pa.calibration_plan(heads, "missing")
+        if not skip:
+            return None
+        if measure:
+            params["FLOW_CALIBRATE_EXTRUDERS"] = "[%s]" % ", ".join(map(str, sorted(measure)))
+        else:
+            params["FLOW_CALIBRATE"] = "0"
+        line = "SDCARD_PRINT_FILE_WITH_PARAMETERS " + " ".join(
+            '%s="%s"' % (key, str(value).replace('"', '\\"')) for key, value in params.items())
+        return (self.core.gcode.create_gcode_command("SDCARD_PRINT_FILE_WITH_PARAMETERS", line, params),
+                measure, skip)
+
     def _print_setup(self, filename):
         stats = self.printer.lookup_object("print_stats", None)
         config = self.printer.lookup_object("print_task_config", None)
@@ -633,7 +705,8 @@ class SnapmakerU1Platform(object):
         if not name:
             return
         path = os.path.join(sdcard.sdcard_dirname, name)
-        options = file_print_options(path)
+        # print_setup off: the file's "; lanetag_*" lines are ignored (pa_auto_calibrate still counts)
+        options = file_print_options(path) if self._pa.print_setup else {}
         gcode = self.core.gcode
         # 1. The tool map and print options LaneTag OrcaSync's export window wrote.
         for tool, head in sorted(parse_tool_map(options.get("map")).items()):

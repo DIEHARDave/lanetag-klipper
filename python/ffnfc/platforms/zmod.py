@@ -437,7 +437,9 @@ class ZmodPlatform(object):
             plate = int(params.get("PLATE", 1) or 1)
         except ValueError:
             plate = 1
-        options = file_print_options(os.path.join(sdcard.sdcard_dirname, name), plate)
+        # print_setup off: the file's "; lanetag_*" lines are ignored (pa_auto_calibrate still counts)
+        options = file_print_options(os.path.join(sdcard.sdcard_dirname, name), plate) \
+            if self._pa is None or self._pa.print_setup else {}
         gcode = self.core.gcode
         # A sender that passes its own slots (OrcaSlicer's Flashforge send dialog through Zmod's
         # orca_ff, or any print start with T<n>=) made its choices in its own window: its slots,

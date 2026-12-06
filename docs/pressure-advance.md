@@ -45,10 +45,37 @@ NFC_PA_SETUP OVERRIDE=1 RECORD=1 AUTO=missing    ; Creator 5, Snapmaker U1
 ```
 
 It takes effect at once, with no restart. It also creates the Spoolman
-field, so you can skip step 3. The choice is saved in
-`lanetag_pa_settings.json` next to `printer.cfg` and beats the config
-file. `NFC_PA_SETUP` with no options shows what's on. `NFC_PA_SETUP RESET=1`
-deletes the file and goes back to the config file's values.
+field, so you can skip step 3. The choice beats the config file.
+`NFC_PA_SETUP` with no options shows what's on. `NFC_PA_SETUP RESET=1`
+goes back to the config file's values.
+
+Where the choice is kept:
+
+- **Printers with `[save_variables]`** (Zmod, the FLSUN T1): in the
+  variables file, as `lanetag_pa_override`, `lanetag_pa_record` (0 or 1),
+  `lanetag_pa_auto` (`"off"`, `"missing"`, `"always"`) and
+  `lanetag_print_setup` (0 or 1). `SAVE_VARIABLE` changes them too, from a
+  macro or the console, within 5 seconds:
+  `SAVE_VARIABLE VARIABLE=lanetag_pa_override VALUE=0`. A value of `None`
+  goes back to the config file. An older `lanetag_pa_settings.json` moves
+  into the variables file by itself.
+- **Others** (the Snapmaker U1, which has no variables file): in
+  `lanetag_pa_settings.json` next to `printer.cfg`.
+
+### Only the NFC part, no pressure advance
+
+All the options are off by default. A printer you never set up prints
+exactly as its own software says. To turn everything off again:
+
+```
+NFC_PA_SETUP OVERRIDE=0 RECORD=0 AUTO=off PRINT_SETUP=0
+```
+
+`PRINT_SETUP=0` (Zmod, Snapmaker U1) also ignores the `; lanetag_*` lines
+LaneTag OrcaSync's export window writes into a file: tool map, bed
+leveling, timelapse and auto PA. Prints then start with the slicer's or
+the printer's own choices. In the config file the option is
+`print_setup: False`.
 
 **By hand:** add the options to your own LaneTag for Klipper section, then restart
 Klipper (`RESTART`). Updates never overwrite these files.
@@ -129,7 +156,10 @@ Use any of these. They all write the same field.
 - **Let the printer measure (Creator 5, U1).** With `pa_record: True`, every
   Auto PA / flow calibration result goes onto the loaded spool's filament.
   `pa_auto_calibrate: missing` then measures only spools that still have no
-  value. `NFC_PA_CALIBRATE MISSING=1` measures them while idle.
+  value, also when the print comes from Snapmaker Orca or the Snapmaker app
+  with flow calibration ticked, or from Flash Studio or OrcaSlicer's
+  Flashforge send with Auto PA ticked. `NFC_PA_CALIBRATE MISSING=1`
+  measures them while idle.
 - **Print a test (any printer).** In OrcaSlicer, run Calibration, then
   Pressure Advance, and read the best line. Or run Klipper's `TUNING_TOWER`.
   Then enter the value with one of the two ways below.

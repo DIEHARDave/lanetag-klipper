@@ -311,6 +311,7 @@ class FfNfc(object):
     def _handle_ready(self):
         self._ready_since = time.monotonic()
         self.platform.ready()
+        self.pressure_advance.load_saved()
         print_hooks = getattr(self.platform, "print_hooks", None)
         if print_hooks is not None:
             print_hooks(self.pressure_advance)
@@ -320,7 +321,7 @@ class FfNfc(object):
             self.gcode.register_command(
                 "NFC_PA_SETUP", self.pressure_advance.cmd_NFC_PA_SETUP,
                 desc="Pressure advance per spool: NFC_PA_SETUP OVERRIDE=0|1 RECORD=0|1"
-                     " AUTO=off|missing|always (kept over Klipper restarts), RESET=1")
+                     " AUTO=off|missing|always PRINT_SETUP=0|1 (kept over Klipper restarts), RESET=1")
         self._stop.clear()
         run = self._run_slots if getattr(self.platform, "slot_reader", False) else self._run
         self._thread = threading.Thread(target=run, name="ff_nfc reader")

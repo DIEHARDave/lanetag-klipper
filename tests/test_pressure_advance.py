@@ -24,6 +24,11 @@ class WrappingGcode(FakeGcode):
             return self.commands.pop(name, None)
         self.commands[name] = fn
 
+    def create_gcode_command(self, command, commandline, params):
+        gcmd = Gcmd(self, **params)
+        gcmd.commandline = commandline
+        return gcmd
+
 
 class Gcmd(object):
     def __init__(self, gcode, **params):
@@ -62,6 +67,10 @@ class FakeSpoolman(object):
 class FakeSaveVariables(object):
     def __init__(self, variables):
         self.allVariables = variables
+
+    def cmd_SAVE_VARIABLE(self, gcmd):
+        import ast
+        self.allVariables[gcmd.get("VARIABLE")] = ast.literal_eval(gcmd.get("VALUE"))
 
 
 def spool(spool_id, filament_id, extra=None):
@@ -421,6 +430,119 @@ class AutoCalibrateTest(unittest.TestCase):
     def test_bad_mode_refused(self):
         with self.assertRaises(Exception):
             make_u1(options={"pa_auto_calibrate": "sometimes"})
+
+    def test_print_setup_off_ignores_the_header(self):
+        plugin, gcode, started = make_u1_print(self.tmp, [5, 3, 0, 0], spools=(29, 102, 91, 0),
+                                               mode=None, header=HEADER % "always")
+        plugin.pressure_advance.print_setup = False
+        self.assertFalse(plugin.pressure_advance.get_status()["print_setup"])
+        gcode.commands["SDCARD_PRINT_FILE"](Gcmd(gcode, FILENAME="plate.gcode"))
+        self.assertEqual((gcode.scripts, started), ([], ["plate.gcode"]))
+
+
+class FakeParamsTaskConfig(FakeMapConfig):
+    def __init__(self, spools, used):
+        FakeMapConfig.__init__(self, spools)
+        self.used = list(used)
+
+    def get_status(self, eventtime=None):
+        status = FakeMapConfig.get_status(self)
+        status["extruders_used"] = list(self.used)
+        return status
+
+
+def make_u1_params(tmp, spools, used=(True, True, True, True), mode="missing", header=""):
+    """Snapmaker Orca / the Snapmaker app: SDCARD_PRINT_FILE_WITH_PARAMETERS."""
+    options = {"pa_auto_calibrate": mode} if mode is not None else {}
+    plugin, gcode, _, _ = make_u1(options=options, spools=spools)
+    started = []
+    gcode.commands["SDCARD_PRINT_FILE"] = lambda gcmd: None
+    gcode.commands["SDCARD_PRINT_FILE_WITH_PARAMETERS"] = lambda gcmd: started.append(dict(gcmd.params))
+    stats = FakePrintStats()
+    stats.state = "standby"
+    plugin.printer.objects.update({"print_task_config": FakeParamsTaskConfig(spools, used),
+                                   "virtual_sdcard": FakeU1Sdcard(tmp), "print_stats": stats})
+    plugin.platform.print_hooks(plugin.pressure_advance)
+    plugin.pressure_advance.refresh = lambda spool_ids, timeout=8.: None   # the test fills the cache
+    write_gcode(tmp, [1, 1, 1, 1], header)
+    return plugin, gcode, started
+
+
+class SnapmakerParamsTest(unittest.TestCase):
+    """Snapmaker Orca's flow calibration: stored heads are left out of FLOW_CALIBRATE_EXTRUDERS."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def known(self, plugin):
+        plugin.pressure_advance._cache = {29: {"extra": {"pa_u1_04": "0.03"}, "title": "White"},
+                                          91: {"extra": {}, "title": "Cocoa"}}
+
+    def test_stored_heads_left_out(self):
+        plugin, gcode, started = make_u1_params(self.tmp, spools=(29, 0, 91, 0),
+                                                used=(True, False, True, False))
+        self.known(plugin)
+        gcode.commands["SDCARD_PRINT_FILE_WITH_PARAMETERS"](
+            Gcmd(gcode, FILENAME="plate.gcode", FLOW_CALIBRATE=1, MAP_TABLE="[[0, 0], [1, 2]]"))
+        self.assertEqual(started, [{"FILENAME": "plate.gcode", "FLOW_CALIBRATE": "1",
+                                    "MAP_TABLE": "[[0, 0], [1, 2]]",
+                                    "FLOW_CALIBRATE_EXTRUDERS": "[1, 2, 3]"}])
+        self.assertEqual(gcode.info, ["PA T0: no auto PA, spool 29 White has pa_u1_04 = 0.03",
+                                      "PA T2: auto PA runs (spool 91 Cocoa has no pa_u1_04)"])
+
+    def test_all_stored_turns_calibration_off(self):
+        plugin, gcode, started = make_u1_params(self.tmp, spools=(29, 0, 0, 0))
+        self.known(plugin)
+        gcode.commands["SDCARD_PRINT_FILE_WITH_PARAMETERS"](
+            Gcmd(gcode, FILENAME="plate.gcode", FLOW_CALIBRATE=1, FLOW_CALIBRATE_EXTRUDERS="[0]"))
+        self.assertEqual(started[0]["FLOW_CALIBRATE"], "0")
+
+    def test_sender_list_kept_to_its_heads(self):
+        plugin, gcode, started = make_u1_params(self.tmp, spools=(29, 0, 91, 0))
+        self.known(plugin)
+        gcode.commands["SDCARD_PRINT_FILE_WITH_PARAMETERS"](
+            Gcmd(gcode, FILENAME="plate.gcode", FLOW_CALIBRATE=1, FLOW_CALIBRATE_EXTRUDERS="[0, 2]"))
+        self.assertEqual(started[0]["FLOW_CALIBRATE_EXTRUDERS"], "[2]")
+
+    def test_unchanged_when_not_missing(self):
+        for mode, header in ((None, ""), ("always", ""), (None, "; lanetag_auto_pa = always\n")):
+            plugin, gcode, started = make_u1_params(self.tmp, spools=(29, 0, 0, 0), mode=mode, header=header)
+            self.known(plugin)
+            gcmd = Gcmd(gcode, FILENAME="plate.gcode", FLOW_CALIBRATE=1)
+            gcode.commands["SDCARD_PRINT_FILE_WITH_PARAMETERS"](gcmd)
+            self.assertEqual(started, [dict(gcmd.params)])
+
+    def test_file_missing_line_counts(self):
+        plugin, gcode, started = make_u1_params(self.tmp, spools=(29, 0, 0, 0), mode=None,
+                                                header="; lanetag_auto_pa = missing\n")
+        self.known(plugin)
+        gcode.commands["SDCARD_PRINT_FILE_WITH_PARAMETERS"](
+            Gcmd(gcode, FILENAME="plate.gcode", FLOW_CALIBRATE=1))
+        self.assertEqual(started[0]["FLOW_CALIBRATE_EXTRUDERS"], "[1, 2, 3]")
+        plugin.pressure_advance.print_setup = False     # the file's line no longer counts
+        started[:] = []
+        gcode.commands["SDCARD_PRINT_FILE_WITH_PARAMETERS"](
+            Gcmd(gcode, FILENAME="plate.gcode", FLOW_CALIBRATE=1))
+        self.assertNotIn("FLOW_CALIBRATE_EXTRUDERS", started[0])
+
+    def test_no_flow_calibration_asked(self):
+        plugin, gcode, started = make_u1_params(self.tmp, spools=(29, 0, 0, 0))
+        self.known(plugin)
+        gcmd = Gcmd(gcode, FILENAME="plate.gcode", FLOW_CALIBRATE=0)
+        gcode.commands["SDCARD_PRINT_FILE_WITH_PARAMETERS"](gcmd)
+        self.assertEqual(started, [dict(gcmd.params)])
+
+    def test_failure_starts_unchanged(self):
+        plugin, gcode, started = make_u1_params(self.tmp, spools=(29, 0, 0, 0))
+        plugin.pressure_advance.calibration_plan = None     # breaks the setup
+        gcmd = Gcmd(gcode, FILENAME="plate.gcode", FLOW_CALIBRATE=1)
+        gcode.commands["SDCARD_PRINT_FILE_WITH_PARAMETERS"](gcmd)
+        self.assertEqual(started, [dict(gcmd.params)])
 
 
 class FakeExtruder(object):
