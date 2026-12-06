@@ -652,7 +652,9 @@ def make_override(variables, spools):
     gcode.run_script = lambda script: gcode.scripts.append(script)
     objects = {"gcode": gcode, "webhooks": FakeWebhooks(), "zmod_color": FakeZmodColor(4, None),
                "save_variables": FakeSaveVariables(dict(variables)), "virtual_sdcard": FakeSdcard(),
-               "print_stats": FakePrintStats(), "toolhead": FakeToolheadName("extruder1")}
+               "print_stats": FakePrintStats(), "toolhead": FakeToolheadName("extruder")}
+    # The Creator 5's toolhead keeps [extruder] for every head; Zmod knows the picked one.
+    objects["zmod_color"].status["active_tool_id"] = 1
     printer = FakePrinter(objects)
     plugin = klipper_plugin.FfNfc(FakeConfig(printer, {"lane_data": False, "pa_override": True}))
     plugin.platform.zmod_color = objects["zmod_color"]
@@ -711,6 +713,7 @@ class OverrideTest(unittest.TestCase):
         variables = {"afc_spool_lane1": 7}
         plugin, pa, gcode, sent, objects = make_override(
             variables, {7: c5_spool(7, 70, 0.03), 9: c5_spool(9, 90, 0.045, "PLA+ 2.0 Red")})
+        objects["zmod_color"].status["active_tool_id"] = 0
         objects["print_stats"].state = "printing"
         pa._watch(0.)
         objects["print_stats"].state = "paused"
@@ -727,6 +730,7 @@ class OverrideTest(unittest.TestCase):
     def test_swap_applied_after_resume_when_the_lookup_was_late(self):
         plugin, pa, gcode, sent, objects = make_override(
             {"afc_spool_lane1": 7}, {7: c5_spool(7, 70, 0.03), 9: c5_spool(9, 90, 0.045)})
+        objects["zmod_color"].status["active_tool_id"] = 0
         objects["print_stats"].state = "printing"
         pa._watch(0.)
         objects["print_stats"].state = "paused"
@@ -752,7 +756,7 @@ class OverrideTest(unittest.TestCase):
         objects["print_stats"].state = "paused"
         objects["save_variables"].allVariables["afc_spool_lane2"] = 9
         pa._watch(2.)
-        self.assertEqual(gcode.scripts[-1], "SET_PRESSURE_ADVANCE EXTRUDER=extruder1 ADVANCE=0.04 LANETAG_SWAP=1")
+        self.assertEqual(gcode.scripts[-1], "SET_PRESSURE_ADVANCE EXTRUDER=extruder ADVANCE=0.04 LANETAG_SWAP=1")
         self.assertIn("slicer value (spool 9 SUNLU PLA+ 2.0 Black has no pa_c5_04)", gcode.info[-1])
 
     def test_auto_pa_is_not_used_after_a_swap(self):
@@ -776,6 +780,35 @@ class OverrideTest(unittest.TestCase):
         pa._watch(6.)
         gcode.commands["SET_PRESSURE_ADVANCE"](PaGcmd(gcode, ADVANCE=0.031))
         self.assertEqual(sent[-1]["ADVANCE"], "0.031")
+
+    def test_creator5_head_comes_from_zmod_not_the_toolhead(self):
+        """The C5 reported "PA T0 ... spool 102" while head 4 printed: the toolhead says
+        [extruder] for every head. Zmod's active_tool_id names the head."""
+        plugin, pa, gcode, sent, objects = make_override(
+            {"afc_spool_lane1": 102, "afc_spool_lane4": 29},
+            {102: c5_spool(102, 1020), 29: c5_spool(29, 290, 0.0317, "PLA White")})
+        objects["zmod_color"].status["active_tool_id"] = 3
+        pa._watch(0.)
+        gcode.commands["SET_PRESSURE_ADVANCE"](PaGcmd(gcode, ADVANCE=0.0317))
+        self.assertEqual(gcode.info[-1], "PA T3: 0.0317 from Spoolman pa_c5_04 (spool 29 SUNLU PLA+ PLA White)")
+        # No head picked (between prints): the toolhead's extruder, as before
+        objects["zmod_color"].status["active_tool_id"] = -1
+        gcode.commands["SET_PRESSURE_ADVANCE"](PaGcmd(gcode, ADVANCE=0.02))
+        self.assertTrue(gcode.info[-1].startswith("PA T0: 0.02 from slicer value (spool 102"))
+
+    def test_creator5_swap_on_a_head_not_picked_waits(self):
+        plugin, pa, gcode, sent, objects = make_override(
+            {"afc_spool_lane3": 7}, {7: c5_spool(7, 70, 0.03), 9: c5_spool(9, 90, 0.045)})
+        objects["print_stats"].state = "printing"
+        pa._watch(0.)
+        objects["print_stats"].state = "paused"
+        objects["save_variables"].allVariables["afc_spool_lane3"] = 9   # head 3, head 2 is picked
+        pa._watch(2.)
+        self.assertEqual([x for x in gcode.scripts if x.startswith("SET_PRESSURE_ADVANCE")], [])
+        objects["print_stats"].state = "printing"
+        objects["zmod_color"].status["active_tool_id"] = 2      # picked: its line gets the new value
+        gcode.commands["SET_PRESSURE_ADVANCE"](PaGcmd(gcode, ADVANCE=0.04))
+        self.assertEqual(sent[-1]["ADVANCE"], "0.045")
 
     def test_no_apply_when_printing_or_value_missing(self):
         plugin, pa, gcode, sent, objects = make_override({"afc_spool_lane1": 7},

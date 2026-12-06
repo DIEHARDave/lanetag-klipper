@@ -874,10 +874,14 @@ class PressureAdvance(object):
             gcode.respond_info("PA T%d: swapped spool has no %s and the slicer sent no value yet;"
                                " keeping the current value" % (head, self.field_for(head)))
             return
+        name = self._extruder_name(head)
+        if name is None:
+            # Creator 5: another head is picked; the line at its next pick gets this spool's value.
+            LOGGER.info("ff_nfc: PA T%d after the swap waits for the head to be picked", head)
+            return
         self.used[head] = {"value": value, "source": source + ", after the swap",
                            "slicer": self._slicer.get(head)}
         self._said[head] = (value, source)
-        name = "extruder" if head == 0 else "extruder%d" % head
         try:
             gcode.respond_info("PA T%d: %s from %s, after the swap" % (head, value, source))
             gcode.run_script("SET_PRESSURE_ADVANCE EXTRUDER=%s ADVANCE=%s %s=1"
@@ -906,6 +910,21 @@ class PressureAdvance(object):
             return slicer, "slicer value (spool %d %s has no %s)" % (spool, entry["title"], field)
         return value, "Spoolman %s (spool %d %s)" % (field, spool, entry["title"])
 
+    def _active_head(self):
+        """The head the platform says is printing now (Creator 5), else None."""
+        active = getattr(self.core.platform, "pa_active_head", None)
+        try:
+            return active() if active is not None else None
+        except Exception:
+            return None
+
+    def _extruder_name(self, head):
+        """The Klipper extruder that sets head's pressure advance now (None: not now)."""
+        name = getattr(self.core.platform, "pa_extruder_name", None)
+        if name is not None:
+            return name(head)
+        return "extruder" if head == 0 else "extruder%d" % head
+
     @staticmethod
     def _extruder_head(name):
         if name == "extruder":
@@ -931,13 +950,18 @@ class PressureAdvance(object):
         except (KeyError, ValueError):
             return self._set_pa(gcmd)       # smooth time only, or a bad value: as sent
         name = params.get("EXTRUDER")
+        head = None
         if not name:
-            toolhead = self.core.printer.lookup_object("toolhead", None)
-            try:
-                name = toolhead.get_extruder().get_name()
-            except Exception:
-                name = "extruder"
-        head = self._extruder_head(name)
+            # The Creator 5's toolhead keeps [extruder] for every head: Zmod knows the picked one.
+            head = self._active_head()
+            if head is None:
+                toolhead = self.core.printer.lookup_object("toolhead", None)
+                try:
+                    name = toolhead.get_extruder().get_name()
+                except Exception:
+                    name = "extruder"
+        if head is None:
+            head = self._extruder_head(name)
         if head is None:
             return self._set_pa(gcmd)
         self._pending.discard(head)

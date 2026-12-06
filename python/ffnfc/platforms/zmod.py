@@ -367,6 +367,27 @@ class ZmodPlatform(object):
                 return spool
         return None
 
+    def pa_active_head(self):
+        """Creator 5: the head picked now (Zmod's zmod_color.active_tool_id). Klipper's toolhead
+        keeps [extruder] for every head, so a SET_PRESSURE_ADVANCE without EXTRUDER (the
+        firmware's Auto PA rewrite, a slicer line) is for this head. None: no head picked, or
+        an AD5X (one head)."""
+        if not self._toolchanger():
+            return None
+        try:
+            status = self.zmod_color.get_status(self.core.reactor.monotonic())
+            head = int(status.get("active_tool_id", -1))
+        except Exception:
+            return None
+        return head if 0 <= head < SLOTS_PER_IFS else None
+
+    def pa_extruder_name(self, head):
+        """The Klipper extruder that sets head's pressure advance now: on the Creator 5
+        [extruder], and only while head is the picked one (None: not now)."""
+        if not self._toolchanger():
+            return "extruder" if head == 0 else "extruder%d" % head
+        return "extruder" if self.pa_active_head() == head else None
+
     def pa_auto_value(self, head):
         """The value Auto PA measured for head in this print (the firmware
         then rewrites every SET_PRESSURE_ADVANCE line to it), else None."""
