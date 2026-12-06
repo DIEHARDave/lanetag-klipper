@@ -614,7 +614,7 @@ value in Spoolman, on the filament of the spool in that head, in the field
 ```ini
 [ff_nfc]
 pa_record: True
-# pa_key: c5          # default: c5, ad5x, u1, else the host name
+# pa_key: c5          # default: c5, ad5x, u1, t1 (FLSUN T1), else the host name
 # pa_name: Creator 5  # shown in Spoolman and LaneTag OrcaSync
 # pa_nozzle: 0.6 hf   # default: each head's extruder, else 0.4
 ```
@@ -667,6 +667,20 @@ PA T3: 0.04 from slicer value (spool 12 Elegoo PLA Red has no pa_c5_04)
 and `NFC_STATUS` lists the last one per head. On an AD5X (one head, IFS)
 the head's spool is the slot loaded now, so each filament change gets its
 own value.
+
+**FLSUN T1 and other Klipper printers** (one head, nothing that measures
+pressure advance): the head's spool is Moonraker's active spool (read every
+5 seconds, so a spool picked in Mainsail, Fluidd or HelixScreen counts too),
+or with AFC the loaded lane's spool. Values come from Spoolman only: print a
+pressure advance test, enter the result in the filament preset and push it
+with LaneTag OrcaSync, or type it into the field in Spoolman. On the T1 the
+field is `pa_t1_<nozzle>` (`pa_t1_04`) and the settings go in a
+`[flsun_nfc]` section in `flsun_nfc_user.cfg`:
+
+```ini
+[flsun_nfc]
+pa_override: True
+```
 
 **Filament swaps.** A head whose spool changes while the print is paused (a
 swap to print more filaments than the printer has slots) gets the new

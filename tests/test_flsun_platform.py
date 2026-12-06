@@ -53,6 +53,76 @@ class FlsunPlatformTest(unittest.TestCase):
         self.assertEqual(webhooks.calls, [("spoolman_set_active_spool", {"spool_id": None})])
         self.assertEqual(plugin.platform.name, "flsun")
 
+    # --- pressure advance ------------------------------------------------------
+
+    def test_pa_key_is_t1(self):
+        plugin, _, _ = make_plugin({"pa_override": True})
+        pa = plugin.pressure_advance
+        self.assertEqual(pa.key, "t1")
+        self.assertEqual(pa.field, "pa_t1_04")
+        self.assertEqual(pa.field_name(0), "PA: T1 0.4")
+
+    def test_head_spool_is_the_active_spool(self):
+        plugin, _, _ = make_plugin({"pa_override": True})
+        p = plugin.platform
+        self.assertEqual(p.pa_heads(), [0])
+        self.assertIsNone(p.pa_auto_value(0))
+        self.assertIsNone(p.pa_head_spool(0))
+        p._active_spool_read(True, 38)
+        self.assertEqual(p.pa_head_spool(0), 38)
+        self.assertIsNone(p.pa_head_spool(1))
+        p._active_spool_read(False, None)       # Moonraker unreachable: keep the last one
+        self.assertEqual(p.pa_head_spool(0), 38)
+
+    def test_scan_sets_the_head_spool_at_once(self):
+        plugin, _, _ = make_plugin({"pa_override": True})
+        plugin._write_lane_data = lambda slot, info: None
+        scan = plugin._process(base.text_tag("PLA:112233"))
+        scan.spool = {"id": 20, "remaining_weight": 500, "extra": {}, "tags": [],
+                      "filament": {"material": "PLA", "color_hex": "112233"}}
+        plugin.bind_card_uid = False
+        plugin._handle_scan(scan)
+        self.assertEqual(plugin.platform.pa_head_spool(0), 20)
+
+    def test_poll_reads_moonraker(self):
+        plugin, _, _ = make_plugin({"pa_override": True})
+        p = plugin.platform
+        self.assertIsNotNone(p._spool_timer)
+        original = base.platform.read_active_spool
+        base.platform.read_active_spool = lambda url: 55
+        self.addCleanup(setattr, base.platform, "read_active_spool", original)
+        threads = []
+        original_thread = base.platform.threading.Thread
+
+        class Inline(object):
+            def __init__(self, target, name=None):
+                self.target, self.daemon = target, False
+
+            def start(self):
+                threads.append(self)
+                self.target()
+        base.platform.threading.Thread = Inline
+        self.addCleanup(setattr, base.platform.threading, "Thread", original_thread)
+        self.assertEqual(p._poll_active_spool(100.), 100. + base.platform.ACTIVE_SPOOL_POLL)
+        self.assertEqual(len(threads), 1)
+        self.assertEqual(p.pa_head_spool(0), 55)
+
+    def test_no_poll_without_pa(self):
+        plugin, _, _ = make_plugin()
+        self.assertIsNone(plugin.platform._spool_timer)
+
+    def test_override_uses_the_active_spools_value(self):
+        plugin, gcode, _ = make_plugin({"pa_override": True})
+        pa = plugin.pressure_advance
+        sent = []
+        gcode.commands["SET_PRESSURE_ADVANCE"] = lambda gcmd: sent.append(gcmd)
+        pa.start_override()
+        plugin.platform._active_spool_read(True, 38)
+        pa._cache[38] = {"extra": {"pa_t1_04": "0.031"}, "title": "PLA Black"}
+        value, source = pa.choose(0, 0.04)
+        self.assertEqual(value, 0.031)
+        self.assertIn("pa_t1_04", source)
+
 
 if __name__ == "__main__":
     unittest.main()

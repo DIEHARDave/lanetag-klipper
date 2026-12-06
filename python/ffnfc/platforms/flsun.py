@@ -42,6 +42,12 @@ class Ch340Excluded(list):
 class FlsunPlatform(KlipperPlatform):
     name = "flsun"
 
+    def pa_default_key(self):
+        return "t1"             # Spoolman field pa_t1_<nozzle>, e.g. pa_t1_04
+
+    def pa_default_name(self):
+        return "T1"
+
     def ready(self):
         KlipperPlatform.ready(self)
         if not self.core.device and not isinstance(self.core.excluded_ports, Ch340Excluded):

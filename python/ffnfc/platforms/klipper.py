@@ -15,11 +15,21 @@ goes to that lane with SET_SPOOL_ID. AFC then keeps the lane's spool, makes
 it the active spool when the lane loads and writes lane_data. A tag without
 a spool sets the lane's material and color (SET_MATERIAL, SET_COLOR).
 
+Pressure advance (pa_override, pa_auto_calibrate off): there is one head,
+T0. Its spool is AFC's loaded lane's spool with AFC, else Moonraker's
+active spool, which is read every ACTIVE_SPOOL_POLL seconds (it may be set
+in Mainsail, Fluidd or a screen, not only by a scan). Nothing measures pressure
+advance here; values come from Spoolman (OrcaSync or by hand).
+
 USB readers: the reader search never probes a Klipper MCU (USB ID
 1d50:614e) or a port named by an [mcu] serial: option, and only probes the
 USB serial chips readers use (readers/detect.py)."""
 
+import json
+import logging
 import re
+import threading
+import urllib.request
 
 from ..lane_data import LaneData
 from ..spoolman import is_bound
@@ -33,6 +43,23 @@ QR_WIDTH = 1024
 AFC_CHECK_DELAY = 5.0
 # The [ff_nfc] options only this platform reads.
 OPTIONS = ("filament_sensor", "clear_active_spool")
+# Seconds between reads of Moonraker's active spool (pressure advance).
+ACTIVE_SPOOL_POLL = 5.0
+ACTIVE_SPOOL_TIMEOUT = 5.0
+
+LOGGER = logging.getLogger(__name__)
+
+
+def read_active_spool(moonraker_url):
+    """Moonraker's active Spoolman spool ID, or None (none set)."""
+    url = moonraker_url.rstrip("/") + "/server/spoolman/spool_id"
+    with urllib.request.urlopen(url, timeout=ACTIVE_SPOOL_TIMEOUT) as response:
+        spool = (json.load(response).get("result") or {}).get("spool_id")
+    try:
+        spool = int(spool or 0)
+    except (TypeError, ValueError):
+        return None
+    return spool if spool > 0 else None
 
 
 def afc_material(material):
@@ -56,6 +83,9 @@ class KlipperPlatform(object):
         self.current = {"material": "", "color": ""}
         self._checks = []            # (lane name, spool ID, label) given to AFC
         self._check_timer = None
+        self._active_spool = None    # Moonraker's active spool, as last read
+        self._spool_timer = None
+        self._spool_reading = False
 
     def connect(self):
         pass
@@ -65,10 +95,67 @@ class KlipperPlatform(object):
             self.core.reactor.unregister_timer(self._check_timer)
             self._check_timer = None
         self._checks = []
+        if self._spool_timer is not None:
+            self.core.reactor.unregister_timer(self._spool_timer)
+            self._spool_timer = None
 
     def ready(self):
         self.sensor = self.printer.lookup_object(
             "filament_switch_sensor %s" % self.sensor_name, None)
+        pa = getattr(self.core, "pressure_advance", None)
+        if pa is not None and (pa.override or pa.auto_calibrate != "off")                 and self._spool_timer is None:
+            reactor = self.core.reactor
+            self._spool_timer = reactor.register_timer(self._poll_active_spool,
+                                                       reactor.monotonic())
+
+    # --- pressure advance --------------------------------------------------
+
+    def pa_heads(self):
+        return [0]
+
+    def pa_auto_value(self, head):
+        return None             # nothing measures pressure advance here
+
+    def pa_head_spool(self, head):
+        """T0's spool: AFC's loaded lane's spool, else Moonraker's active spool."""
+        if head:
+            return None
+        afc = self.afc()
+        if afc is not None:
+            lane = None
+            try:
+                lane = self.afc_lane_named(afc.function.get_current_lane())
+            except Exception:
+                pass
+            try:
+                spool = int(getattr(lane, "spool_id", None) or 0)
+            except (TypeError, ValueError):
+                spool = 0
+            return spool if spool > 0 else None
+        return self._active_spool
+
+    def _poll_active_spool(self, eventtime):
+        if not self._spool_reading:
+            self._spool_reading = True
+            url = self.core.moonraker_url
+
+            def run():
+                try:
+                    spool = read_active_spool(url)
+                except Exception as exc:
+                    LOGGER.debug("ff_nfc: active spool: %s", exc)
+                    self.core._post(self._active_spool_read, False, None)
+                else:
+                    self.core._post(self._active_spool_read, True, spool)
+            thread = threading.Thread(target=run, name="ff_nfc active spool")
+            thread.daemon = True
+            thread.start()
+        return eventtime + ACTIVE_SPOOL_POLL
+
+    def _active_spool_read(self, ok, spool):
+        self._spool_reading = False
+        if ok:
+            self._active_spool = spool
 
     # --- AFC ---------------------------------------------------------------
 
@@ -79,6 +166,12 @@ class KlipperPlatform(object):
         """AFC's lanes in AFC's order, or [] without AFC."""
         lanes = getattr(self.afc(), "lanes", None)
         return list(lanes.values()) if isinstance(lanes, dict) else []
+
+    def afc_lane_named(self, name):
+        for lane in self.afc_lanes():
+            if lane.name == name:
+                return lane
+        return None
 
     def afc_lane(self, slot_number):
         lanes = self.afc_lanes()
@@ -207,6 +300,7 @@ class KlipperPlatform(object):
         core._write_lane_data(1, core._lane_info(scan, material or None, color or None))
         if spool is not None:
             core._set_active_spool(spool["id"])
+            self._active_spool = spool["id"]
             if core.bind_card_uid and scan.uid and core.spoolman is not None \
                     and not is_bound(spool, scan.uid):
                 core._in_background(core.spoolman.bind_uid, spool, scan.uid, scan.tag_format)
@@ -216,6 +310,7 @@ class KlipperPlatform(object):
         text = " ".join(p for p in (material, "#" + color if color else "") if p) or scan.title()
         if self.clear_active_spool:
             core._set_active_spool(None)
+            self._active_spool = None
             respond("NFC: %s now has %s; not in Spoolman, so no spool is active"
                     % (label, text))
         else:
