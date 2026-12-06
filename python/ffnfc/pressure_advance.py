@@ -84,6 +84,7 @@ OPTIONS = ("pa_record", "pa_apply_on_load", "pa_override", "pa_auto_calibrate", 
            "pa_nozzle", "print_setup")
 AUTO_CALIBRATE = ("off", "missing", "always")
 WATCH_INTERVAL = 2.
+SWAP_PARAM = "LANETAG_SWAP"     # marks the SET_PRESSURE_ADVANCE line a swap sends itself
 DEFAULT_NOZZLE = 0.4
 HIGH_FLOW_WORDS = ("hf", "high_flow", "highflow", "high-flow")
 # NFC_PA_SETUP's choices win over the config file: in save_variables where the printer
@@ -242,7 +243,9 @@ class PressureAdvance(object):
         self._cache = {}            # spool id -> {"extra": filament extra, "title": str}
         self._fetching = set()
         self._spools = {}           # head -> spool id seen by the watcher
-        self._pending = set()       # heads whose spool changed while paused
+        self._pending = set()       # heads whose spool changed while paused, value not set yet
+        self._swapped = set()       # heads whose spool changed while paused in this print
+        self._slicer = {}           # head -> the slicer's last value in this print (not Auto PA's)
         self._print_state = None
         self._said = {}             # head -> (value, source) last shown on the console
         self.used = {}              # head -> {"value", "source", "slicer"}: the last line's choice
@@ -827,6 +830,8 @@ class PressureAdvance(object):
             for spool_id in set(self._spools.values()):
                 self.prefetch(spool_id)
             self._said = {}
+            self._swapped.clear()
+            self._slicer = {}
         self._print_state = state
         try:
             heads = platform.pa_heads()
@@ -840,33 +845,50 @@ class PressureAdvance(object):
                 self.prefetch(spool)
                 if known and state == "paused" and self.override:
                     self._pending.add(head)
-        if state == "paused":
+                    self._swapped.add(head)
+        if state in ("paused", "printing"):
+            # Resumed before the lookup finished: still apply it, mid-print.
             for head in list(self._pending):
                 self._apply_now(head)
-        elif state != "printing":
+        else:
             self._pending.clear()
         return eventtime + WATCH_INTERVAL
 
     def _apply_now(self, head):
-        """Paused after a swap: give head its new spool's value now."""
+        """After a swap in a pause: give head its new spool's value, else the slicer's."""
         spool = self.core.platform.pa_head_spool(head)
         entry = self._cache.get(spool) if spool else None
         if spool and entry is None:
             return              # still looking it up: the next watch tries again
         self._pending.discard(head)
         value = self.value_for(entry, head)
-        if value is None:
+        gcode = self.core.gcode
+        if value is not None:
+            source = "Spoolman %s (spool %d %s)" % (self.field_for(head), spool, entry["title"])
+        elif head in self._slicer:
+            value = self._slicer[head]
+            source = "slicer value (%s)" % (
+                "spool %d %s has no %s" % (spool, entry["title"], self.field_for(head)) if spool
+                else "no spool known for T%d" % head)
+        else:
+            gcode.respond_info("PA T%d: swapped spool has no %s and the slicer sent no value yet;"
+                               " keeping the current value" % (head, self.field_for(head)))
             return
+        self.used[head] = {"value": value, "source": source + ", after the swap",
+                           "slicer": self._slicer.get(head)}
+        self._said[head] = (value, source)
         name = "extruder" if head == 0 else "extruder%d" % head
         try:
-            self.core.gcode.run_script("SET_PRESSURE_ADVANCE EXTRUDER=%s ADVANCE=%s"
-                                       % (name, repr(value)))
+            gcode.respond_info("PA T%d: %s from %s, after the swap" % (head, value, source))
+            gcode.run_script("SET_PRESSURE_ADVANCE EXTRUDER=%s ADVANCE=%s %s=1"
+                             % (name, repr(value), SWAP_PARAM))
         except Exception as exc:
             LOGGER.warning("ff_nfc: pressure advance for T%d after the swap: %s", head, exc)
 
     def choose(self, head, slicer):
         """(value, source text) for head when the slicer asks for slicer."""
-        auto = self.core.platform.pa_auto_value(head)
+        # Auto PA measured the spool loaded at the start: not the one swapped in since.
+        auto = None if head in self._swapped else self.core.platform.pa_auto_value(head)
         if auto is not None:
             return auto, "Auto PA (measured this print)"
         spool = self.core.platform.pa_head_spool(head)
@@ -878,6 +900,9 @@ class PressureAdvance(object):
             return slicer, "slicer value (spool %d not looked up yet)" % spool
         value, field = self.value_for(entry, head), self.field_for(head)
         if value is None:
+            if head in self._swapped and self.core.platform.pa_auto_value(head) is not None:
+                return slicer, ("file value, Auto PA's for the spool before the swap"
+                                " (spool %d %s has no %s)" % (spool, entry["title"], field))
             return slicer, "slicer value (spool %d %s has no %s)" % (spool, entry["title"], field)
         return value, "Spoolman %s (spool %d %s)" % (field, spool, entry["title"])
 
@@ -893,9 +918,14 @@ class PressureAdvance(object):
         return None
 
     def cmd_SET_PRESSURE_ADVANCE(self, gcmd):
+        params = gcmd.get_command_parameters()
+        if SWAP_PARAM in params:            # _apply_now's own line: already chosen
+            params = dict(params)
+            del params[SWAP_PARAM]
+            line = "SET_PRESSURE_ADVANCE " + " ".join("%s=%s" % kv for kv in params.items())
+            return self._set_pa(self.core.gcode.create_gcode_command("SET_PRESSURE_ADVANCE", line, params))
         if not self.override:            # turned off with NFC_PA_SETUP: as sent
             return self._set_pa(gcmd)
-        params = gcmd.get_command_parameters()
         try:
             slicer = float(params["ADVANCE"])
         except (KeyError, ValueError):
@@ -911,6 +941,8 @@ class PressureAdvance(object):
         if head is None:
             return self._set_pa(gcmd)
         self._pending.discard(head)
+        if self.core.platform.pa_auto_value(head) is None:
+            self._slicer[head] = slicer     # with Auto PA on, the firmware rewrote the line
         value, source = self.choose(head, slicer)
         self.used[head] = {"value": value, "source": source, "slicer": slicer}
         LOGGER.info("ff_nfc: PA T%d: %s from %s (slicer %s)", head, value, source, slicer)

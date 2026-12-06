@@ -716,7 +716,66 @@ class OverrideTest(unittest.TestCase):
         objects["print_stats"].state = "paused"
         objects["save_variables"].allVariables["afc_spool_lane1"] = 9   # spool swapped in lane 1
         pa._watch(2.)
-        self.assertEqual(gcode.scripts[-1], "SET_PRESSURE_ADVANCE EXTRUDER=extruder ADVANCE=0.045")
+        self.assertEqual(gcode.scripts[-1], "SET_PRESSURE_ADVANCE EXTRUDER=extruder ADVANCE=0.045 LANETAG_SWAP=1")
+        self.assertIn("PA T0: 0.045 from Spoolman pa_c5_04 (spool 9 SUNLU PLA+ 2.0 Red), after the swap",
+                      gcode.info)
+        # The line goes on to Klipper as chosen, without the marker.
+        gcode.commands["SET_PRESSURE_ADVANCE"](PaGcmd(gcode, EXTRUDER="extruder", ADVANCE="0.045",
+                                                      LANETAG_SWAP="1"))
+        self.assertEqual(sent[-1], {"EXTRUDER": "extruder", "ADVANCE": "0.045"})
+
+    def test_swap_applied_after_resume_when_the_lookup_was_late(self):
+        plugin, pa, gcode, sent, objects = make_override(
+            {"afc_spool_lane1": 7}, {7: c5_spool(7, 70, 0.03), 9: c5_spool(9, 90, 0.045)})
+        objects["print_stats"].state = "printing"
+        pa._watch(0.)
+        objects["print_stats"].state = "paused"
+        objects["save_variables"].allVariables["afc_spool_lane1"] = 9
+        fetched = pa._cache.pop(9, None)               # the lookup has not come back yet
+        pa.prefetch = lambda spool_id: None
+        pa._watch(2.)
+        self.assertEqual([s for s in gcode.scripts if s.startswith("SET_PRESSURE_ADVANCE")], [])
+        objects["print_stats"].state = "printing"      # resumed
+        pa._cache[9] = fetched or {"extra": {"pa_c5_04": "0.045"}, "title": "PLA"}
+        pa._watch(4.)
+        self.assertEqual(gcode.scripts[-1], "SET_PRESSURE_ADVANCE EXTRUDER=extruder ADVANCE=0.045 LANETAG_SWAP=1")
+        pa._watch(6.)                                   # applied once
+        self.assertEqual(len([s for s in gcode.scripts if s.startswith("SET_PRESSURE_ADVANCE")]), 1)
+
+    def test_swap_to_a_spool_without_a_value_goes_back_to_the_slicers(self):
+        plugin, pa, gcode, sent, objects = make_override(
+            {"afc_spool_lane2": 7}, {7: c5_spool(7, 70, 0.03), 9: c5_spool(9, 90)})
+        objects["print_stats"].state = "printing"
+        pa._watch(0.)
+        gcode.commands["SET_PRESSURE_ADVANCE"](PaGcmd(gcode, ADVANCE=0.04))
+        self.assertEqual(sent[-1]["ADVANCE"], "0.03")
+        objects["print_stats"].state = "paused"
+        objects["save_variables"].allVariables["afc_spool_lane2"] = 9
+        pa._watch(2.)
+        self.assertEqual(gcode.scripts[-1], "SET_PRESSURE_ADVANCE EXTRUDER=extruder1 ADVANCE=0.04 LANETAG_SWAP=1")
+        self.assertIn("slicer value (spool 9 SUNLU PLA+ 2.0 Black has no pa_c5_04)", gcode.info[-1])
+
+    def test_auto_pa_is_not_used_after_a_swap(self):
+        plugin, pa, gcode, sent, objects = make_override(
+            {"afc_spool_lane2": 7}, {7: c5_spool(7, 70, 0.03), 9: c5_spool(9, 90, 0.045)})
+        objects["virtual_sdcard"].pa_enable = 1
+        objects["virtual_sdcard"].pa_value_t1 = 0.031
+        objects["print_stats"].state = "printing"
+        pa._watch(0.)
+        objects["print_stats"].state = "paused"
+        objects["save_variables"].allVariables["afc_spool_lane2"] = 9
+        pa._watch(2.)
+        objects["print_stats"].state = "printing"
+        # The firmware rewrote the file's line to the old spool's measured value.
+        gcode.commands["SET_PRESSURE_ADVANCE"](PaGcmd(gcode, ADVANCE=0.031))
+        self.assertEqual(sent[-1]["ADVANCE"], "0.045")
+        # A new print measures again: Auto PA counts once more.
+        objects["print_stats"].state = "standby"
+        pa._watch(4.)
+        objects["print_stats"].state = "printing"
+        pa._watch(6.)
+        gcode.commands["SET_PRESSURE_ADVANCE"](PaGcmd(gcode, ADVANCE=0.031))
+        self.assertEqual(sent[-1]["ADVANCE"], "0.031")
 
     def test_no_apply_when_printing_or_value_missing(self):
         plugin, pa, gcode, sent, objects = make_override({"afc_spool_lane1": 7},

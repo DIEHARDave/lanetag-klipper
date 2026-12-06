@@ -190,8 +190,26 @@ PA T0: 0.031 from Spoolman pa_t1_04 (spool 17 SUNLU PLA Gold); slicer 0.025
 
 On the FLSUN T1 and other single-head printers, the active spool is read
 every 5 seconds, so pick the spool a few seconds before you start the
-print. A spool swapped while the print is paused gets its value before the
-print resumes.
+print.
+
+### Swapping a spool mid-print
+
+Pause, swap the spool, and assign the new spool to that lane, slot or
+head before you resume. The printer then sets the new spool's value at
+once:
+
+```
+PA T0: 0.045 from Spoolman pa_c5_04 (spool 9 SUNLU PLA+ 2.0 Red), after the swap
+```
+
+- If the Spoolman lookup is still running when you resume, the value is set
+  mid-print as soon as the lookup finishes.
+- If the new spool has no value for this printer and nozzle, the head goes
+  back to the slicer's last value in this print. If the slicer sent none
+  yet, the current value stays and the console says so.
+- On the Creator 5 and U1, the value Auto PA or flow calibration measured
+  at the start of the print belongs to the old spool. After a swap that
+  head no longer uses it. The next print measures again as usual.
 
 ## Troubleshooting
 
