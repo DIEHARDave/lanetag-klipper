@@ -1,0 +1,159 @@
+# Pressure advance per spool
+
+Each spool's filament in Spoolman keeps one pressure advance value per
+printer and nozzle. When a print starts, the printer uses the value of the
+spool that's really loaded, whatever the slicer preset says.
+
+This guide sets that up on any printer LaneTag for Klipper runs on. You need
+LaneTag for Klipper 0.9.0 or later (Creator 5, AD5X, U1) or the version after
+0.9.1 (FLSUN T1, other Klipper printers), and Spoolman connected to
+Moonraker. LaneTag OrcaSync is optional: it fills in values from OrcaSlicer
+presets. The T1 needs the OrcaSync version after 0.6.1.
+
+## How it works
+
+1. **Where values live.** Spoolman filament field `pa_<key>_<nozzle>`. For
+   example `pa_c5_04` for a Creator 5 with 0.4 mm nozzles, `pa_u1_06_hf` for
+   a U1 with a 0.6 high-flow nozzle, `pa_t1_04` for a FLSUN T1. A 0.4 value
+   is never used for a 0.6 nozzle.
+2. **How the printer finds the spool.** Each head's spool comes from:
+
+   | Printer | Head's spool |
+   |---|---|
+   | Creator 5 (Zmod) | The spool in that head's lane (Zmod AFC panel, else the last tag assigned) |
+   | AD5X (Zmod) | The IFS slot loaded now |
+   | Snapmaker U1 | The spool the U1 has on that head |
+   | FLSUN T1, other Klipper printers | Moonraker's active spool, or AFC's loaded lane |
+
+3. **What gets used.** With `pa_override: True` every
+   `SET_PRESSURE_ADVANCE` the slicer sends is replaced, in this order, by:
+   1. the value Auto PA / flow calibration measured in this print (C5, U1),
+   2. the spool's `pa_<key>_<nozzle>` in Spoolman,
+   3. otherwise the slicer's value, unchanged.
+
+Kiln OS has no pressure advance support in LaneTag for Klipper yet.
+
+## Step 1: turn it on on the printer
+
+Add the options to your own LaneTag for Klipper section, then restart
+Klipper (`RESTART`). Updates never overwrite these files.
+
+| Printer | File | Section |
+|---|---|---|
+| Zmod (Creator 5, AD5X) | `mod_data/user.cfg` | `[ff_nfc]` |
+| Snapmaker U1 | `extended/klipper/lanetag_nfc.cfg` | `[ff_nfc]` |
+| FLSUN T1 / T1 Pro | `flsun_nfc_user.cfg` next to `printer.cfg` (create it) | `[flsun_nfc]` |
+| OpenCreator, other Klipper printers | `printer.cfg` | `[ff_nfc]` |
+
+Printers that measure pressure advance themselves (Creator 5, U1):
+
+```ini
+[ff_nfc]
+pa_record: True          # keep every measured value in Spoolman
+pa_override: True        # print with the spool's stored value
+pa_auto_calibrate: missing   # measure only spools with no value yet
+```
+
+Printers that measure nothing (AD5X, FLSUN T1, other Klipper printers):
+
+```ini
+[flsun_nfc]              # [ff_nfc] everywhere but the T1
+pa_override: True
+```
+
+Optional, on any printer:
+
+```ini
+# pa_key: t1             # default: c5, ad5x, u1, t1, else the host name
+# pa_name: T1            # label in Spoolman and OrcaSync
+# pa_nozzle: 0.6 hf      # default: [extruder] nozzle_diameter, else 0.4
+```
+
+Two printers of the same model share values when they share a `pa_key`.
+Give each its own key to keep them apart. Set `pa_nozzle` when you fit a
+nozzle that `[extruder] nozzle_diameter` doesn't report (a 0.6, or any
+high-flow nozzle).
+
+## Step 2: check the printer
+
+Run `NFC_STATUS` in the console:
+
+```
+Pressure advance: pa_t1_04 (T1), record off, apply on load off, override on, auto calibrate off
+T0: 0.025 from slicer value (spool 17 SUNLU PLA Gold has no pa_t1_04)
+```
+
+Or ask Moonraker (use `flsun_nfc` on a T1):
+
+```sh
+curl -s 'http://PRINTER:7125/printer/objects/query?ff_nfc=pressure_advance'
+```
+
+`key` and `fields` give the Spoolman field this printer reads; `override`
+must be `true`.
+
+## Step 3: create the Spoolman field
+
+You only need this step if you enter values by hand. LaneTag for Klipper
+creates the field the first time it records a measured value, and LaneTag
+OrcaSync creates it the first time it pushes a value.
+
+To create it yourself, open Spoolman's Settings, Extra Fields, Filament,
+and add the field: key `pa_t1_04`, type Float. Or with curl:
+
+```sh
+curl -X POST 'http://SPOOLMAN:7912/api/v1/field/filament/pa_t1_04' \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "PA: T1 0.4", "field_type": "float", "order": 200}'
+```
+
+## Step 4: get values into Spoolman
+
+Use any of these. They all write the same field.
+
+- **Let the printer measure (Creator 5, U1).** With `pa_record: True`, every
+  Auto PA / flow calibration result goes onto the loaded spool's filament.
+  `pa_auto_calibrate: missing` then measures only spools that still have no
+  value. `NFC_PA_CALIBRATE MISSING=1` measures them while idle.
+- **Print a test (any printer).** In OrcaSlicer, run Calibration, then
+  Pressure Advance, and read the best line. Or run Klipper's `TUNING_TOWER`.
+  Then enter the value with one of the two ways below.
+- **From an OrcaSlicer preset (LaneTag OrcaSync).** Select the printer, then
+  on the **LaneTag** tab, under **Pressure advance per printer**, leave the
+  field on **Auto (from the printer)**. Enter the value in the filament
+  preset's pressure advance and push the preset to Spoolman. A value that
+  differs from the preset's `orca_pressure_advance` goes into this printer's
+  field.
+- **By hand.** Type the value into the filament's field in Spoolman, or
+  use curl (Spoolman merges `extra`, so other fields stay):
+
+  ```sh
+  curl -X PATCH 'http://SPOOLMAN:7912/api/v1/filament/55' \
+    -H 'Content-Type: application/json' \
+    -d '{"extra": {"pa_t1_04": "0.031"}}'
+  ```
+
+## Step 5: print
+
+Load the spool: scan its tag, or pick it in Mainsail, Fluidd, HelixScreen
+or the AFC panel. Start the print. The console shows each head's choice
+once:
+
+```
+PA T0: 0.031 from Spoolman pa_t1_04 (spool 17 SUNLU PLA Gold); slicer 0.025
+```
+
+On the FLSUN T1 and other single-head printers, the active spool is read
+every 5 seconds, so pick the spool a few seconds before you start the
+print. A spool swapped while the print is paused gets its value before the
+print resumes.
+
+## Troubleshooting
+
+| Console says | Fix |
+|---|---|
+| `has no pa_<key>_<nozzle>` | The filament has no value for this printer and nozzle: add one (step 4). |
+| `no spool known for T0` | No active spool: scan the tag or pick the spool. |
+| `not looked up yet` | The spool was just set; the next `SET_PRESSURE_ADVANCE` uses it. |
+| Wrong field (`pa_ad5x_04` on a C5, a host name key) | Set `pa_key`. |
+| Wrong nozzle in the field name | Set `pa_nozzle` or `[extruder] nozzle_diameter`. |

@@ -604,6 +604,8 @@ the AD5X's `lane1`..`lane4` and the Creator 5's `T0`..`T3` keys alike.
 
 ### Auto pressure advance per filament
 
+Setup guide for every printer, step by step: [docs/pressure-advance.md](docs/pressure-advance.md).
+
 The Creator 5 (Auto PA) and the Snapmaker U1 (flow calibration) measure
 each head's pressure advance before a print and keep the value to
 themselves. With `pa_record: True` LaneTag for Klipper keeps every measured
