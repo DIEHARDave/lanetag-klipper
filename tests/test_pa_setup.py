@@ -221,8 +221,23 @@ class VariablesTest(unittest.TestCase):
         plugin, _ = self.make()
         pa = plugin.pressure_advance
         self.assertEqual((pa.override, pa.auto_calibrate), (True, "missing"))
+        # Not in klippy:ready (upstream Klipper's SAVE_VARIABLE pauses the reactor): first tick.
+        self.assertNotIn("lanetag_pa_override", self.variables)
+        self.assertTrue(os.path.exists(self.path))
+        pa._watch_variables(100.)
+        self.assertTrue(pa.override)
         self.assertEqual(self.variables["lanetag_pa_override"], 1)
         self.assertEqual(self.variables["lanetag_pa_auto"], "missing")
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_setup_before_the_move_wins(self):
+        with open(self.path, "w") as handle:
+            json.dump({"pa_override": True}, handle)
+        plugin, gcode = self.make()
+        setup(plugin, gcode, OVERRIDE=0, FIELDS=0)
+        plugin.pressure_advance._watch_variables(100.)
+        self.assertEqual(self.variables["lanetag_pa_override"], 0)
+        self.assertFalse(plugin.pressure_advance.override)
         self.assertFalse(os.path.exists(self.path))
 
     def test_print_setup_refused_without_hooks(self):

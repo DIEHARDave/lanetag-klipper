@@ -228,6 +228,7 @@ class PressureAdvance(object):
         self.saved_in = "file" if self.saved else None   # "variables" once load_saved() found them
         self._variables = None      # save_variables, when the printer has it (load_saved)
         self._variables_timer = None
+        self._migrate = {}          # lanetag_pa_settings.json choices still to move into it
         self._apply_values(dict(self._config_values, **self.saved))
         self._hooked = False        # the platform's pa_hooks ran
         try:
@@ -266,24 +267,27 @@ class PressureAdvance(object):
             return
         self._variables = variables
         saved = variables_settings(variables.allVariables)
-        moved = dict((k, v) for k, v in self.saved.items() if k not in saved)
-        if moved:
-            try:
-                self._write_variables(moved)
-                saved.update(moved)
-                if self.settings_path and os.path.exists(self.settings_path):
-                    os.remove(self.settings_path)
-                LOGGER.info("ff_nfc: %s moved into save_variables", SETTINGS_FILE)
-            except Exception as exc:
-                LOGGER.warning("ff_nfc: %s not moved into save_variables: %s", SETTINGS_FILE, exc)
-                saved = dict(self.saved, **saved)
-        self.saved = saved
-        self.saved_in = "variables" if saved else None
+        # Moved by the first watch tick: SAVE_VARIABLE may not run in klippy:ready (upstream
+        # Klipper writes the file through an executor that pauses the reactor).
+        self._migrate = dict((k, v) for k, v in self.saved.items() if k not in saved)
+        self.saved = dict(self._migrate, **saved)
+        self.saved_in = "variables" if self.saved else None
         self._apply_values(dict(self._config_values, **self.saved))
         reactor = self.core.reactor
         if self._variables_timer is None:
             self._variables_timer = reactor.register_timer(
                 self._watch_variables, reactor.monotonic() + VARIABLES_INTERVAL)
+
+    def _migrate_file(self):
+        """lanetag_pa_settings.json's choices into save_variables (once, from a timer)."""
+        moved, self._migrate = self._migrate, {}
+        try:
+            self._write_variables(moved)
+            if self.settings_path and os.path.exists(self.settings_path):
+                os.remove(self.settings_path)
+            LOGGER.info("ff_nfc: %s moved into save_variables", SETTINGS_FILE)
+        except Exception as exc:
+            LOGGER.warning("ff_nfc: %s not moved into save_variables: %s", SETTINGS_FILE, exc)
 
     def _write_variables(self, values):
         """values by option name -> SAVE_VARIABLE lanetag_pa_* (None: unset)."""
@@ -301,6 +305,8 @@ class PressureAdvance(object):
     def _watch_variables(self, eventtime):
         """A SAVE_VARIABLE lanetag_pa_* from anywhere (a macro, Fluidd's console) takes effect."""
         try:
+            if self._migrate:
+                self._migrate_file()
             saved = variables_settings(self._variables.allVariables)
             if saved != self.saved:
                 self.saved = saved
@@ -315,6 +321,11 @@ class PressureAdvance(object):
     def _store(self, changes, reset):
         """Keep NFC_PA_SETUP's choices; returns where they went (text). Raises OSError."""
         if self._variables is not None:
+            # an old file's choice not moved yet must not come back over this one
+            for option in (SETUP_OPTIONS if reset else changes):
+                self._migrate.pop(option, None)
+            if not self._migrate and self.settings_path and os.path.exists(self.settings_path):
+                os.remove(self.settings_path)
             if reset:
                 self._write_variables(dict((option, None) for option in SETUP_OPTIONS
                                            if VARIABLES[option] in self._variables.allVariables))
