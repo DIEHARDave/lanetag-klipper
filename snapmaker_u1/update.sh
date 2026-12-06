@@ -36,6 +36,10 @@ main() {
     local channel="${1:-${CHANNEL:-release}}"
     [ "$(id -u)" -eq 0 ] || die "run as root"
     command -v curl > /dev/null || die "curl missing"
+    # Leave the folder this ran from: the swap deletes it, and a service
+    # restarted from a deleted folder fails os.getcwd() (pushraker's Apprise
+    # did, 2026-12-06).
+    cd / || die "cannot cd /"
 
     local state
     state=$(curl -s -m 5 "http://127.0.0.1:7125/printer/objects/query?print_stats=state" 2> /dev/null \
