@@ -79,20 +79,20 @@ class QidiInstallTest(unittest.TestCase):
     def test_install(self):
         done = self.box.run("install.sh")
         self.assertEqual(done.returncode, 0, done.stderr)
-        extras = self.box.dir + "/vo-klipper/klippy/extras/ff_nfc.py"
+        extras = self.box.dir + "/vo-klipper/klippy/extras/lanetag_klipper.py"
         self.assertTrue(os.path.islink(extras))
-        self.assertEqual(os.path.realpath(extras), REPO + "/qidi/ff_nfc.py")
+        self.assertEqual(os.path.realpath(extras), REPO + "/qidi/lanetag_klipper.py")
         self.assertTrue(os.path.islink(self.box.dir + "/printer_data/config/qidi_user.cfg"))
         cfg = self.box.read("printer_data/config/printer.cfg")
-        self.assertIn("[include ff_nfc.cfg]", cfg)
+        self.assertIn("[include lanetag_klipper.cfg]", cfg)
         self.assertIn("[include qidi_user.cfg]", cfg)
-        self.assertLess(cfg.index("[include ff_nfc.cfg]"), cfg.index("SAVE_CONFIG"))
+        self.assertLess(cfg.index("[include lanetag_klipper.cfg]"), cfg.index("SAVE_CONFIG"))
         self.assertLess(cfg.index("[include qidi_user.cfg]"), cfg.index("SAVE_CONFIG"))
         unit = self.box.read("systemd/lanetag-qidi-reconcile.service")
         self.assertIn("Environment=KLIPPER_DIR=" + self.box.dir + "/vo-klipper", unit)
         self.assertIn("ExecStart=" + REPO + "/qidi/reconcile.sh", unit)
         actions = self.box.read("actions.log")
-        self.assertIn("install -m 644 " + REPO + "/klipper/99-lanetag-nfc.rules", actions)
+        self.assertIn("install -m 644 " + REPO + "/klipper/99-lanetag-klipper.rules", actions)
         self.assertIn("usermod -aG plugdev", actions)
         self.assertIn("systemctl enable lanetag-qidi-reconcile.service", actions)
 
@@ -118,9 +118,9 @@ class QidiInstallTest(unittest.TestCase):
         self.box.run("install.sh")
         with open(self.box.dir + "/printer_data/config/moonraker.conf", "w") as handle:
             handle.write(FACTORY_MOONRAKER)
-        for link in ("printer_data/config/ff_nfc.cfg", "printer_data/config/qidi_user.cfg",
+        for link in ("printer_data/config/lanetag_klipper.cfg", "printer_data/config/qidi_user.cfg",
                      "printer_data/config/lanetag-klipper.conf",
-                     "vo-klipper/klippy/extras/ff_nfc.py",
+                     "vo-klipper/klippy/extras/lanetag_klipper.py",
                      "systemd/lanetag-qidi-reconcile.service"):
             os.remove(self.box.dir + "/" + link)
         done = self.box.run("reconcile.sh")
@@ -140,7 +140,7 @@ class QidiInstallTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.box.dir + "/printer_data/config/lanetag-klipper.conf"))
         actions = self.box.read("actions.log")
         self.assertIn("systemctl disable --now lanetag-qidi-reconcile.service", actions)
-        self.assertIn("rm -f /etc/udev/rules.d/99-lanetag-nfc.rules", actions)
+        self.assertIn("rm -f /etc/udev/rules.d/99-lanetag-klipper.rules", actions)
 
     def test_rerun_is_idempotent(self):
         self.assertEqual(self.box.run("install.sh").returncode, 0)
@@ -153,15 +153,15 @@ class QidiInstallTest(unittest.TestCase):
         self.box.run("install.sh")
         with open(self.box.dir + "/printer_data/config/printer.cfg", "w") as handle:
             handle.write(FACTORY_CFG)           # a firmware update restores its own printer.cfg
-        for link in ("printer_data/config/ff_nfc.cfg", "printer_data/config/qidi_user.cfg",
-                     "vo-klipper/klippy/extras/ff_nfc.py",
+        for link in ("printer_data/config/lanetag_klipper.cfg", "printer_data/config/qidi_user.cfg",
+                     "vo-klipper/klippy/extras/lanetag_klipper.py",
                      "systemd/lanetag-qidi-reconcile.service"):
             os.remove(self.box.dir + "/" + link)
         done = self.box.run("reconcile.sh")
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertTrue(os.path.islink(self.box.dir + "/vo-klipper/klippy/extras/ff_nfc.py"))
+        self.assertTrue(os.path.islink(self.box.dir + "/vo-klipper/klippy/extras/lanetag_klipper.py"))
         cfg = self.box.read("printer_data/config/printer.cfg")
-        self.assertIn("[include ff_nfc.cfg]", cfg)
+        self.assertIn("[include lanetag_klipper.cfg]", cfg)
         self.assertIn("[include qidi_user.cfg]", cfg)
         self.assertTrue(os.path.isfile(self.box.dir + "/systemd/lanetag-qidi-reconcile.service"))
 
@@ -169,26 +169,26 @@ class QidiInstallTest(unittest.TestCase):
         self.box.run("install.sh")
         done = self.box.run("uninstall.sh")
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertFalse(os.path.exists(self.box.dir + "/vo-klipper/klippy/extras/ff_nfc.py"))
-        self.assertFalse(os.path.islink(self.box.dir + "/printer_data/config/ff_nfc.cfg"))
+        self.assertFalse(os.path.exists(self.box.dir + "/vo-klipper/klippy/extras/lanetag_klipper.py"))
+        self.assertFalse(os.path.islink(self.box.dir + "/printer_data/config/lanetag_klipper.cfg"))
         self.assertFalse(os.path.islink(self.box.dir + "/printer_data/config/qidi_user.cfg"))
         cfg = self.box.read("printer_data/config/printer.cfg")
-        self.assertNotIn("[include ff_nfc.cfg]", cfg)
+        self.assertNotIn("[include lanetag_klipper.cfg]", cfg)
         self.assertNotIn("[include qidi_user.cfg]", cfg)
         self.assertFalse(os.path.exists(self.box.dir + "/systemd/lanetag-qidi-reconcile.service"))
         actions = self.box.read("actions.log")
         self.assertIn("systemctl disable --now lanetag-qidi-reconcile.service", actions)
-        self.assertIn("rm -f /etc/udev/rules.d/99-lanetag-nfc.rules", actions)
+        self.assertIn("rm -f /etc/udev/rules.d/99-lanetag-klipper.rules", actions)
 
     def test_tree_without_the_launcher_falls_back(self):
         done = self.box.run("install.sh", VO_LAUNCHER="/nonexistent/launcher.py")
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertTrue(os.path.islink(self.box.dir + "/klipper/klippy/extras/ff_nfc.py"))
+        self.assertTrue(os.path.islink(self.box.dir + "/klipper/klippy/extras/lanetag_klipper.py"))
 
     def test_klipper_dir_override_wins(self):
         done = self.box.run("install.sh", KLIPPER_DIR=self.box.dir + "/klipper")
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertTrue(os.path.islink(self.box.dir + "/klipper/klippy/extras/ff_nfc.py"))
+        self.assertTrue(os.path.islink(self.box.dir + "/klipper/klippy/extras/lanetag_klipper.py"))
         unit = self.box.read("systemd/lanetag-qidi-reconcile.service")
         self.assertIn("Environment=KLIPPER_DIR=" + self.box.dir + "/klipper", unit)
 

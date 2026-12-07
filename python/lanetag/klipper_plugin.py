@@ -259,8 +259,8 @@ class LaneTagKlipper(object):
                 ("NFC_ASSIGN", "Assign the scanned spool to a slot: NFC_ASSIGN SLOT=<n>"
                                " or LANE=<lane>"),
                 ("NFC_CANCEL", "Dismiss the NFC slot prompt"),
-            ("NFC_CLEAR", "De-register the loaded spool: clears the slot binding"
-                          " and the active spool (the preset stays)"),
+                ("NFC_CLEAR", "De-register the loaded spool: clears the slot binding"
+                              " and the active spool (the preset stays)"),
                 ("NFC_PROMPT", "Show the slot prompt for the last scanned tag again"),
                 ("NFC_SCREEN", "A printer screen shows the slot picker instead of the web"
                                " prompt: NFC_SCREEN CLIENT=<name> LEASE=<s> (0 ends it)"),

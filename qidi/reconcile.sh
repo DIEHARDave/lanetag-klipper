@@ -14,16 +14,18 @@ KLIPPER_DIR="$(klipper_tree)"
 [ -f "$PRINTER_CFG" ] || die "$PRINTER_CFG not found (set PRINTER_DATA)"
 
 msg "Linking the Klipper module (${KLIPPER_DIR})"
-ln -sfn "${REPO_DIR}/qidi/ff_nfc.py" "${KLIPPER_DIR}/klippy/extras/ff_nfc.py"
+ln -sfn "${REPO_DIR}/qidi/lanetag_klipper.py" "${KLIPPER_DIR}/klippy/extras/lanetag_klipper.py"
 exclude="${KLIPPER_DIR}/.git/info/exclude"
-if [ -d "$(dirname "$exclude")" ] && ! grep -qx "klippy/extras/ff_nfc.py" "$exclude" 2> /dev/null; then
+if [ -d "$(dirname "$exclude")" ] && ! grep -qx "klippy/extras/lanetag_klipper.py" "$exclude" 2> /dev/null; then
     # Keeps Moonraker from calling Klipper's checkout dirty.
-    echo "klippy/extras/ff_nfc.py" >> "$exclude"
+    echo "klippy/extras/lanetag_klipper.py" >> "$exclude"
 fi
 
 msg "Linking the config files and including them in printer.cfg"
-ln -sfn "${REPO_DIR}/ff_nfc.cfg" "${CONFIG_DIR}/ff_nfc.cfg"
+ln -sfn "${REPO_DIR}/lanetag_klipper.cfg" "${CONFIG_DIR}/lanetag_klipper.cfg"
 ln -sfn "${REPO_DIR}/qidi/qidi_user.cfg" "${CONFIG_DIR}/qidi_user.cfg"
+# A pre-v0.12 install's old-named links go away with the new ones in place.
+rm -f "${CONFIG_DIR}/ff_nfc.cfg" "${KLIPPER_DIR}/klippy/extras/ff_nfc.py"
 add_includes
 
 msg "Re-asserting the Moonraker update-manager entry"
@@ -36,7 +38,7 @@ run_root systemctl daemon-reload
 run_root systemctl enable "${UNIT}" > /dev/null 2>&1 || true
 
 msg "Giving Klipper access to USB readers"
-run_root install -m 644 "${REPO_DIR}/klipper/99-lanetag-nfc.rules" /etc/udev/rules.d/99-lanetag-nfc.rules
+run_root install -m 644 "${REPO_DIR}/klipper/99-lanetag-klipper.rules" /etc/udev/rules.d/99-lanetag-klipper.rules
 run_root udevadm control --reload-rules
 run_root udevadm trigger --subsystem-match=usb --action=add
 run_root udevadm settle

@@ -381,6 +381,24 @@ class KlipperPlatform(object):
         does, and LaneTag for Klipper writes slot 1."""
         return "AFC" if self.afc() is not None else None
 
+    # The move from [ff_nfc] (klipper/install.sh before v0.12).
+    migrate_entry = "klipper"
+    migrate_old = "ff_nfc"
+    migrate_cfg = ("ff_nfc.cfg", NAME + ".cfg", NAME + ".cfg")
+    migrate_user = (None, None)
+
+    def migrate_extras(self):
+        return [rename.running_extras_dir()]
+
+    def migrate_name(self):
+        from ..klipper_plugin import PLUGIN_DIR
+        config_file = self.printer.get_start_args().get("config_file")
+        if not config_file:
+            return None
+        cfg_old, cfg_new, cfg_source = self.migrate_cfg
+        return migrate_files(PLUGIN_DIR, self.migrate_entry, self.migrate_extras(),
+                             os.path.dirname(os.path.abspath(config_file)), self.migrate_old,
+                             cfg_old, cfg_new, cfg_source, *self.migrate_user)
 
     def state_event(self, assigned):
         """A lifecycle event for an assigned printer while idle, or None:
@@ -399,7 +417,6 @@ class KlipperPlatform(object):
         self.core._set_active_spool(None)
         self._active_spool = None
         respond("NFC: %s de-registered; no spool is active" % label)
->>>>>>> 1f904c9 (ff_nfc: NFC_CLEAR + idle lifecycle de-registration):python/ffnfc/platforms/klipper.py
 
     def status_lines(self):
         lanes = self.afc_lanes()

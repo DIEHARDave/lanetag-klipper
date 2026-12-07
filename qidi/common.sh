@@ -49,15 +49,22 @@ print(json.load(sys.stdin).get("would_run", ""))' 2> /dev/null) || choice=""
 }
 
 add_includes() {
-    # The [include] lines above SAVE_CONFIG's block, which must stay last.
+    # A pre-v0.12 install's [include ff_nfc.cfg] line becomes the renamed
+    # include; missing [include] lines are appended above SAVE_CONFIG's
+    # block, which must stay last.
+    if grep -qxF "[include ff_nfc.cfg]" "$PRINTER_CFG"; then
+        cp "$PRINTER_CFG" "${PRINTER_CFG}.lanetag_klipper.bak"
+        sed "s#^\[include ff_nfc\.cfg\]#[include lanetag_klipper.cfg]#" \
+            "${PRINTER_CFG}.lanetag_klipper.bak" > "$PRINTER_CFG"
+    fi
     local include
-    for include in "[include ff_nfc.cfg]" "[include qidi_user.cfg]"; do
+    for include in "[include lanetag_klipper.cfg]" "[include qidi_user.cfg]"; do
         grep -qxF "$include" "$PRINTER_CFG" && continue
-        cp "$PRINTER_CFG" "${PRINTER_CFG}.ff_nfc.bak"
+        cp "$PRINTER_CFG" "${PRINTER_CFG}.lanetag_klipper.bak"
         awk -v inc="$include" -v mark="$SAVE_MARK" '
             !done && index($0, mark) == 1 { print inc; print ""; done = 1 }
             { print }
-            END { if (!done) { print ""; print inc } }' "${PRINTER_CFG}.ff_nfc.bak" > "$PRINTER_CFG"
+            END { if (!done) { print ""; print inc } }' "${PRINTER_CFG}.lanetag_klipper.bak" > "$PRINTER_CFG"
     done
 }
 
@@ -77,15 +84,15 @@ add_moonraker_include() {
     local include="[include lanetag-klipper.conf]"
     [ -f "$MOONRAKER_CONF" ] || return
     grep -qxF "$include" "$MOONRAKER_CONF" && return
-    cp "$MOONRAKER_CONF" "${MOONRAKER_CONF}.ff_nfc.bak"
+    cp "$MOONRAKER_CONF" "${MOONRAKER_CONF}.lanetag_klipper.bak"
     printf '\n%s\n' "$include" >> "$MOONRAKER_CONF"
 }
 
 remove_moonraker_include() {
     [ -f "$MOONRAKER_CONF" ] || return
     grep -qxF "[include lanetag-klipper.conf]" "$MOONRAKER_CONF" || return
-    cp "$MOONRAKER_CONF" "${MOONRAKER_CONF}.ff_nfc-uninstall.bak"
-    grep -vxF "[include lanetag-klipper.conf]" "${MOONRAKER_CONF}.ff_nfc-uninstall.bak" > "$MOONRAKER_CONF"
+    cp "$MOONRAKER_CONF" "${MOONRAKER_CONF}.lanetag_klipper-uninstall.bak"
+    grep -vxF "[include lanetag-klipper.conf]" "${MOONRAKER_CONF}.lanetag_klipper-uninstall.bak" > "$MOONRAKER_CONF"
 }
 
 render_unit() {

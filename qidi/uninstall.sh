@@ -20,21 +20,21 @@ fi
 run_root systemctl daemon-reload
 
 msg "Removing the module link and the config includes"
-rm -f "${KLIPPER_DIR}/klippy/extras/ff_nfc.py"
-if [ -f "$PRINTER_CFG" ] && grep -q -e '\[include ff_nfc\.cfg\]' -e '\[include qidi_user\.cfg\]' "$PRINTER_CFG"; then
-    cp "$PRINTER_CFG" "${PRINTER_CFG}.ff_nfc-uninstall.bak"
-    grep -vx -e '\[include ff_nfc\.cfg\]' -e '\[include qidi_user\.cfg\]' \
-        "${PRINTER_CFG}.ff_nfc-uninstall.bak" > "$PRINTER_CFG"
+rm -f "${KLIPPER_DIR}/klippy/extras/lanetag_klipper.py"
+if [ -f "$PRINTER_CFG" ] && grep -q -e '\[include ff_nfc\.cfg\]' -e '\[include lanetag_klipper\.cfg\]' -e '\[include qidi_user\.cfg\]' "$PRINTER_CFG"; then
+    cp "$PRINTER_CFG" "${PRINTER_CFG}.lanetag_klipper-uninstall.bak"
+    grep -vx -e '\[include ff_nfc\.cfg\]' -e '\[include lanetag_klipper\.cfg\]' -e '\[include qidi_user\.cfg\]' \
+        "${PRINTER_CFG}.lanetag_klipper-uninstall.bak" > "$PRINTER_CFG"
 fi
 # Symlinks into the clone; your own settings elsewhere stay.
-rm -f "${CONFIG_DIR}/ff_nfc.cfg" "${CONFIG_DIR}/qidi_user.cfg"
+rm -f "${CONFIG_DIR}/lanetag_klipper.cfg" "${CONFIG_DIR}/qidi_user.cfg"
 
 msg "Removing the Moonraker update manager entry"
 remove_moonraker_include
 rm -f "${CONFIG_DIR}/${UPDATE_CONF_NAME}"
 
 msg "Removing the udev rule"
-run_root rm -f /etc/udev/rules.d/99-lanetag-nfc.rules
+run_root rm -f /etc/udev/rules.d/99-lanetag-klipper.rules
 run_root udevadm control --reload-rules
 
 restart_services
