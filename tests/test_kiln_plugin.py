@@ -649,6 +649,19 @@ class HookTest(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("ROOT=1", problems[0])
 
+    def test_own_kernel_needs_no_root_part(self):
+        cmdline = os.path.join(self.dir, "cmdline")
+        self.write(cmdline, "console=ttyS0,115200n8 rootwait ad5x.kernel=own panic=10\n")
+        self.assertEqual(kiln.hook_problems("/plugin", self.hook, self.proc, self.old, cmdline), [])
+        # The hand-installed hook of FF_NFC 0.2 still gets reported
+        self.write(self.old, "FF_NFC_HOOK_VERSION=1\n")
+        self.assertIn("old USB hook",
+                      kiln.hook_problems("/plugin", self.hook, self.proc, self.old, cmdline)[0])
+        # The stock kernel needs it
+        self.write(cmdline, "console=ttyS0,115200n8 rootwait\n")
+        os.remove(self.old)
+        self.assertIn("ROOT=1", kiln.hook_problems("/plugin", self.hook, self.proc, self.old, cmdline)[0])
+
     def test_old_hook_left(self):
         self.write(self.old, "FF_NFC_HOOK_VERSION=1\n")
         problems = kiln.hook_problems("/plugin", self.hook, self.proc, self.old)

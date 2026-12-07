@@ -18,9 +18,13 @@ sets the active spool and writes lane_data, and its AFC_IFS unit passes
 the spool's material and color on to Kiln. A tag without a spool still
 uses IFS_SET_MATERIAL, which AFC_IFS copies into the lane.
 
-USB readers and the speaker need the root part (root/, Kiln OS plugin API
-1.6, enabled with ENABLE_PLUGIN NAME=lanetag_klipper ROOT=1); NFC_STATUS says
-when it is missing or old.
+Kiln OS's own kernel (ad5x.kernel=own) has the USB serial drivers, gives
+group dialout the /dev/ttyUSB* and ttyACM* nodes and group klipper CCID
+readers: readers need nothing more there. The root part (root/, Kiln OS
+plugin API 1.6, enabled with ENABLE_PLUGIN NAME=lanetag_klipper ROOT=1) is
+for a printer that fell back to the stock kernel (no drivers, root-only
+/dev/bus/usb, the speaker on /dev/jz_pwm); NFC_STATUS says when it is
+missing or old there.
 
 Up to v0.11 the plugin folder was /data/ad5x/plugins/ff_nfc (names.py):
 migrate_kiln moves it once, and root's part follows at the next
@@ -165,6 +169,15 @@ def kiln_material(material):
     return text if text not in UNSET_MATERIALS and KILN_MATERIAL_RE.match(text) else None
 
 
+def own_kernel(cmdline="/proc/cmdline"):
+    """True on Kiln OS's own kernel, which needs no root part for readers."""
+    try:
+        with open(cmdline) as handle:
+            return "ad5x.kernel=own" in handle.read().split()
+    except (IOError, OSError):
+        return False
+
+
 def uptime(proc="/proc"):
     try:
         with open(os.path.join(proc, "uptime")) as handle:
@@ -173,16 +186,20 @@ def uptime(proc="/proc"):
         return BOOT_GRACE + 1
 
 
-def hook_problems(plugin_dir, hook=None, proc="/proc", old_hook=OLD_HOOK_PATH):
+def hook_problems(plugin_dir, hook=None, proc="/proc", old_hook=OLD_HOOK_PATH,
+                  cmdline="/proc/cmdline"):
     """What is wrong with the USB root part, as messages; [] when it is
-    installed, current and its watcher runs. Root's copy is named after
-    the plugin's folder (ff_nfc before migrate_kiln moved it)."""
+    installed, current and its watcher runs, or not needed (Kiln's own
+    kernel). Root's copy is named after the plugin's folder (ff_nfc before
+    migrate_kiln moved it)."""
     folder = os.path.basename(plugin_dir.rstrip("/")) if plugin_dir else NAME
     enable = enable_command(folder)
     if hook is None:
         hook = os.path.join(ROOTS_DIR, folder, HOOK_NAME)
     if os.path.exists(old_hook):
         return ["the old USB hook %s is still there: run %s" % (old_hook, enable)]
+    if own_kernel(cmdline):
+        return []
     try:
         with open(hook) as handle:
             text = handle.read()

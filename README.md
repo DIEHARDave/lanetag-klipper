@@ -196,10 +196,14 @@ found, and says what is missing if it isn't. Fluidd > Settings > Software
 Updates then lists `lanetag-klipper`. After an update, `RESTART` Klipper: when
 `root/` changed, Kiln runs `root/update.sh` by itself.
 
-**The root part** (`root/`) is needed for USB readers and for the scan
-beep on the stock kernel (see [Beeps](#beeps)); network readers work
-without it. Kiln's `/dev/bus/usb` nodes belong to root, and a plugin runs
-as user `klipper`. Kiln copies `root/` to
+**The root part** (`root/`) is only needed on a printer that fell back to
+the stock AD5X kernel: there it gives Klipper USB readers and the scan beep
+(see [Beeps](#beeps)). Kiln OS's own kernel has the USB serial drivers, its
+`/dev/ttyUSB*` and `/dev/ttyACM*` belong to group `dialout` and CCID
+readers to group `klipper`, so readers work without it, and `NFC_STATUS`
+doesn't ask for it there. Kiln still asks for `ROOT=1` because the plugin
+ships `root/`. On the stock kernel, `/dev/bus/usb` nodes belong to root,
+and a plugin runs as user `klipper`. Kiln copies `root/` to
 `/data/ad5x/plugins-root/lanetag_klipper` (root-owned, so root never runs
 code from the clone) and `install.sh` puts the boot script
 `S50lanetag_klipper` in
