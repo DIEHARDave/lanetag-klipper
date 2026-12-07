@@ -8,8 +8,10 @@ REPO_DIR="${REPO_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 PRINTER_DATA="${PRINTER_DATA:-${HOME}/printer_data}"
 CONFIG_DIR="${PRINTER_DATA}/config"
 PRINTER_CFG="${CONFIG_DIR}/printer.cfg"
+MOONRAKER_CONF="${CONFIG_DIR}/moonraker.conf"
 UNIT_DIR="${UNIT_DIR:-/etc/systemd/system}"
 UNIT="lanetag-qidi-reconcile.service"
+UPDATE_CONF_NAME="lanetag-klipper.conf"
 LAUNCHER="${VO_LAUNCHER:-/usr/local/lib/vo_klipper_launch.py}"
 SAVE_MARK="#*# <---------------------- SAVE_CONFIG ---------------------->"
 
@@ -57,6 +59,33 @@ add_includes() {
             { print }
             END { if (!done) { print ""; print inc } }' "${PRINTER_CFG}.ff_nfc.bak" > "$PRINTER_CFG"
     done
+}
+
+render_update_conf() {
+    # The Moonraker update-manager entry, rendered once with the clone's
+    # path baked in and never overwritten afterwards (an owner-enabled
+    # entry survives updates). is_enabled stays false until upstream
+    # carries the qidi platform: an enabled git_repo pointing at upstream
+    # would pull a qidi-less tree and halt klippy on the unknown platform.
+    local target="${CONFIG_DIR}/${UPDATE_CONF_NAME}"
+    [ -f "$target" ] && return
+    { sed "s#@REPO_DIR@#${REPO_DIR}#g" "${REPO_DIR}/klipper/${UPDATE_CONF_NAME}"
+      printf "is_enabled: false\n"; } > "$target"
+}
+
+add_moonraker_include() {
+    local include="[include lanetag-klipper.conf]"
+    [ -f "$MOONRAKER_CONF" ] || return
+    grep -qxF "$include" "$MOONRAKER_CONF" && return
+    cp "$MOONRAKER_CONF" "${MOONRAKER_CONF}.ff_nfc.bak"
+    printf '\n%s\n' "$include" >> "$MOONRAKER_CONF"
+}
+
+remove_moonraker_include() {
+    [ -f "$MOONRAKER_CONF" ] || return
+    grep -qxF "[include lanetag-klipper.conf]" "$MOONRAKER_CONF" || return
+    cp "$MOONRAKER_CONF" "${MOONRAKER_CONF}.ff_nfc-uninstall.bak"
+    grep -vxF "[include lanetag-klipper.conf]" "${MOONRAKER_CONF}.ff_nfc-uninstall.bak" > "$MOONRAKER_CONF"
 }
 
 render_unit() {

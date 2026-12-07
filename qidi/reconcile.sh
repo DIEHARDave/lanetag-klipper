@@ -26,6 +26,10 @@ ln -sfn "${REPO_DIR}/ff_nfc.cfg" "${CONFIG_DIR}/ff_nfc.cfg"
 ln -sfn "${REPO_DIR}/qidi/qidi_user.cfg" "${CONFIG_DIR}/qidi_user.cfg"
 add_includes
 
+msg "Re-asserting the Moonraker update-manager entry"
+render_update_conf
+add_moonraker_include
+
 msg "Rendering the reconcile unit (${UNIT})"
 render_unit
 run_root systemctl daemon-reload

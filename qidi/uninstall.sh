@@ -29,6 +29,10 @@ fi
 # Symlinks into the clone; your own settings elsewhere stay.
 rm -f "${CONFIG_DIR}/ff_nfc.cfg" "${CONFIG_DIR}/qidi_user.cfg"
 
+msg "Removing the Moonraker update manager entry"
+remove_moonraker_include
+rm -f "${CONFIG_DIR}/${UPDATE_CONF_NAME}"
+
 msg "Removing the udev rule"
 run_root rm -f /etc/udev/rules.d/99-lanetag-nfc.rules
 run_root udevadm control --reload-rules

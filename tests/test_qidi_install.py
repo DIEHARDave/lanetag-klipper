@@ -26,6 +26,12 @@ filename: ~/printer_data/config/saved_variables.cfg
 #*# [bed_mesh] gone
 """
 
+FACTORY_MOONRAKER = """[server]
+host: 0.0.0.0
+
+[machine]
+"""
+
 
 class Sandbox(object):
     """A $HOME with a Qidi-shaped tree: both Klipper trees, printer_data,
@@ -38,6 +44,8 @@ class Sandbox(object):
             os.makedirs(self.dir + "/" + path)
         with open(self.dir + "/printer_data/config/printer.cfg", "w") as handle:
             handle.write(FACTORY_CFG)
+        with open(self.dir + "/printer_data/config/moonraker.conf", "w") as handle:
+            handle.write(FACTORY_MOONRAKER)
         with open(self.dir + "/printer_data/.vo_klipper.json", "w") as handle:
             handle.write('{"use": "valve_oil"}')
         with open(self.dir + "/bin/vo_klipper_launch.py", "w") as handle:
@@ -87,6 +95,52 @@ class QidiInstallTest(unittest.TestCase):
         self.assertIn("install -m 644 " + REPO + "/klipper/99-lanetag-nfc.rules", actions)
         self.assertIn("usermod -aG plugdev", actions)
         self.assertIn("systemctl enable lanetag-qidi-reconcile.service", actions)
+
+    def test_update_manager_entry_is_registered_but_disabled(self):
+        done = self.box.run("install.sh")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        conf = self.box.read("printer_data/config/lanetag-klipper.conf")
+        self.assertIn("path: " + REPO, conf)
+        self.assertIn("origin: https://github.com/DIEHARDave/lanetag-klipper.git", conf)
+        self.assertIn("managed_services: klipper", conf)
+        self.assertIn("is_enabled: false", conf)
+        mconf = self.box.read("printer_data/config/moonraker.conf")
+        self.assertIn("[include lanetag-klipper.conf]", mconf)
+
+    def test_rerun_keeps_moonraker_include_single(self):
+        self.assertEqual(self.box.run("install.sh").returncode, 0)
+        first = self.box.read("printer_data/config/moonraker.conf")
+        again = self.box.run("install.sh")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(self.box.read("printer_data/config/moonraker.conf"), first)
+
+    def test_wipe_reconcile_restores_the_update_entry(self):
+        self.box.run("install.sh")
+        with open(self.box.dir + "/printer_data/config/moonraker.conf", "w") as handle:
+            handle.write(FACTORY_MOONRAKER)
+        for link in ("printer_data/config/ff_nfc.cfg", "printer_data/config/qidi_user.cfg",
+                     "printer_data/config/lanetag-klipper.conf",
+                     "vo-klipper/klippy/extras/ff_nfc.py",
+                     "systemd/lanetag-qidi-reconcile.service"):
+            os.remove(self.box.dir + "/" + link)
+        done = self.box.run("reconcile.sh")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        mconf = self.box.read("printer_data/config/moonraker.conf")
+        self.assertIn("[include lanetag-klipper.conf]", mconf)
+        conf = self.box.read("printer_data/config/lanetag-klipper.conf")
+        self.assertIn("is_enabled: false", conf)
+        self.assertTrue(os.path.islink(self.box.dir + "/printer_data/config/qidi_user.cfg"))
+
+    def test_uninstall_removes_the_update_entry(self):
+        self.box.run("install.sh")
+        done = self.box.run("uninstall.sh")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        mconf = self.box.read("printer_data/config/moonraker.conf")
+        self.assertNotIn("[include lanetag-klipper.conf]", mconf)
+        self.assertFalse(os.path.exists(self.box.dir + "/printer_data/config/lanetag-klipper.conf"))
+        actions = self.box.read("actions.log")
+        self.assertIn("systemctl disable --now lanetag-qidi-reconcile.service", actions)
+        self.assertIn("rm -f /etc/udev/rules.d/99-lanetag-nfc.rules", actions)
 
     def test_rerun_is_idempotent(self):
         self.assertEqual(self.box.run("install.sh").returncode, 0)
