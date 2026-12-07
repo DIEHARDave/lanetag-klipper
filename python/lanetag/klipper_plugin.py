@@ -347,7 +347,8 @@ class LaneTagKlipper(object):
         """Moves an install from the old names (names.py) once: the platform
         renames folders, links and config sections (migrate_name), then
         Klipper restarts under the new name, and Moonraker too when its
-        config changed. Not while printing: tried again later."""
+        config changed, or the printer reboots where the platform asks for
+        that (migration_reboot). Not while printing: tried again later."""
         migrate = getattr(self.platform, "migrate_name", None)
         if migrate is None:
             return self.reactor.NEVER
@@ -366,6 +367,17 @@ class LaneTagKlipper(object):
         self.migration = list(result.get("notes", []))
         for note in self.migration:
             self.gcode.respond_info("NFC: " + note)
+        # A platform whose Klipper restart can hang names a reboot command
+        # instead; the reboot restarts Moonraker too.
+        reboot = getattr(self.platform, "migration_reboot", None)
+        reboot = reboot() if reboot is not None and result.get("restart") else None
+        if reboot:
+            self.gcode.respond_info(
+                "NFC: LaneTag for Klipper moved to its new name (lanetag_klipper);"
+                " rebooting the printer")
+            self.reactor.register_callback(
+                lambda e: self.gcode.run_script(reboot), self.reactor.monotonic() + 2.)
+            return self.reactor.NEVER
         if result.get("moonraker"):
             self._restart_moonraker()
         if result.get("restart"):

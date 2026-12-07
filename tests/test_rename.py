@@ -346,7 +346,7 @@ class Stub(object):
     pass
 
 
-def migrate_core(result=None, printing=False, error=None):
+def migrate_core(result=None, printing=False, error=None, reboot=None):
     from lanetag.klipper_plugin import LaneTagKlipper
     core = Stub()
     core.calls = []
@@ -367,6 +367,14 @@ def migrate_core(result=None, printing=False, error=None):
     core.reactor.monotonic = lambda: 0.
     core.reactor.register_callback = lambda cb, waketime=0.: core.calls.append("restart")
     core._restart_moonraker = lambda: core.calls.append("moonraker")
+    if reboot is not None:
+        core.platform.migration_reboot = lambda: reboot
+        core.gcode.run_script = lambda script: core.calls.append("run " + script)
+
+        def callback(cb, waketime=0.):
+            core.calls.append("callback")
+            cb(waketime)
+        core.reactor.register_callback = callback
     return core, lambda t=100.: LaneTagKlipper._migrate_name(core, t)
 
 
@@ -390,3 +398,39 @@ def test_migrate_nothing_to_do_or_failed():
     core, run = migrate_core(error=OSError("read-only"))
     assert run() == core.reactor.NEVER and "read-only" in core.migration[0]
     assert "restart" not in core.calls
+
+
+def test_migrate_reboots_where_the_platform_asks():
+    core, run = migrate_core({"restart": True, "moonraker": True}, reboot="REBOOT")
+    assert run() == core.reactor.NEVER
+    # The reboot restarts Moonraker as well: no separate restart.
+    assert core.calls == ["migrate", "callback", "run REBOOT"]
+    assert any("rebooting the printer" in m for m in core.messages)
+
+
+def test_migrate_restarts_when_the_platform_names_no_reboot():
+    core, run = migrate_core({"restart": True}, reboot="")
+    core.reactor.register_callback = lambda cb, waketime=0.: core.calls.append("restart")
+    run()
+    assert core.calls == ["migrate", "restart"]
+
+
+def test_migrate_no_reboot_without_a_restart():
+    core, run = migrate_core({"moonraker": True}, reboot="REBOOT")
+    run()
+    assert core.calls == ["migrate", "moonraker"]
+
+
+def test_zmod_reboots_only_with_wakeup_level(monkeypatch):
+    from lanetag.platforms import zmod
+    platform = zmod.ZmodPlatform.__new__(zmod.ZmodPlatform)
+    platform.core = Stub()
+    platform.core.gcode = Stub()
+    platform.core.gcode.ready_gcode_handlers = {"REBOOT": None}
+    monkeypatch.setattr(zmod.os.path, "exists", lambda path: path == zmod.WAKEUP_LEVEL)
+    assert platform.migration_reboot() == "REBOOT"
+    platform.core.gcode.ready_gcode_handlers = {}
+    assert platform.migration_reboot() is None
+    platform.core.gcode.ready_gcode_handlers = {"REBOOT": None}
+    monkeypatch.setattr(zmod.os.path, "exists", lambda path: False)
+    assert platform.migration_reboot() is None

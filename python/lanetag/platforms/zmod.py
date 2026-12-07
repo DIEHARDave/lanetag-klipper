@@ -73,6 +73,10 @@ def nearest_palette_color(color, palette):
 
 
 ZMOD_EXTRAS = ("/usr/prog/klipper/klippy/extras", "/usr/data/zmod/klipper/klippy/extras")
+# The Creator 5's stock klippy.py runs this after every Klipper restart, and
+# there it blocks on /dev/ttyS7, leaving Klipper disconnected until it is
+# killed. The AD5X's klippy.py doesn't run it (and has no such file).
+WAKEUP_LEVEL = "/usr/prog/bin/wakeup_level"
 OLD_FOLDER = "ff_nfc"
 # Update entry names before: ff_nfc up to v0.9.0 and in v0.11, lanetag-klipper
 # in v0.9.1 to v0.10.x.
@@ -158,6 +162,14 @@ class ZmodPlatform(object):
     def migrate_name(self):
         from ..klipper_plugin import PLUGIN_DIR
         return migrate_zmod(PLUGIN_DIR, ZMOD_EXTRAS + (rename.running_extras_dir(),))
+
+    def migration_reboot(self):
+        """After the move: on a Creator 5 a Klipper restart hangs on
+        wakeup_level, so Zmod's REBOOT macro reboots the printer instead.
+        None (a Klipper restart) elsewhere."""
+        if os.path.exists(WAKEUP_LEVEL) and "REBOOT" in self.core.gcode.ready_gcode_handlers:
+            return "REBOOT"
+        return None
 
     def connect(self):
         gcode = self.core.gcode
