@@ -554,6 +554,12 @@ class PressureAdvance(object):
         return chosen
 
     def cmd_NFC_PA_CALIBRATE(self, gcmd):
+        if not self.can_calibrate():
+            raise gcmd.error("NFC: PA calibration needs a printer that measures pressure"
+                             " advance itself (Snapmaker U1, Creator 5)")
+        if not self.enabled:
+            raise gcmd.error("NFC: pressure advance options are off: turn one on with"
+                             " NFC_PA_SETUP or a pa_ option in [lanetag_klipper]")
         platform = self.core.platform
         state = self._print_state_now(self.core.reactor.monotonic())
         if state in ("printing", "paused"):
@@ -662,7 +668,9 @@ class PressureAdvance(object):
             self._hooked = True
             pa_hooks(self)
         gcode = core.gcode
-        if self.enabled and self.can_calibrate() and "NFC_PA_CALIBRATE" not in gcode.ready_gcode_handlers:
+        # Registered on every printer, so the PA_CALIBRATE macro always resolves; it says
+        # why where it can't run.
+        if "NFC_PA_CALIBRATE" not in gcode.ready_gcode_handlers:
             gcode.register_command(
                 "NFC_PA_CALIBRATE", self.cmd_NFC_PA_CALIBRATE,
                 desc="Measure pressure advance now and save it in Spoolman: NFC_PA_CALIBRATE"

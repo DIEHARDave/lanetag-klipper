@@ -261,6 +261,16 @@ class KilnTest(unittest.TestCase):
         plugin, _ = make("kiln", folder)
         self.assertFalse(plugin.pressure_advance.setup_available())
 
+    def test_pa_calibrate_registered_and_refused(self):
+        # The shared PA_CALIBRATE macro calls NFC_PA_CALIBRATE: it exists here too.
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        plugin, gcode = make("kiln", folder)
+        self.assertIn("NFC_PA_CALIBRATE", gcode.commands)
+        with self.assertRaises(ValueError) as err:
+            gcode.commands["NFC_PA_CALIBRATE"](SetupGcmd(gcode))
+        self.assertIn("Creator 5", str(err.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

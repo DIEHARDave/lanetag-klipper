@@ -137,15 +137,16 @@ override is checked against the key's known SHA-256 at startup.
 
 ## Install
 
-Every installer below except OpenCreator's `oc-plugin` (which runs no
-install script) also installs the screen plugin,
+Every installer below except Kiln OS's and OpenCreator's `oc-plugin`
+(which download nothing) also installs the screen plugin,
 [LaneTag for HelixScreen](https://github.com/DIEHARDave/lanetag-helixscreen),
 when the printer has HelixScreen and the plugin isn't there yet. It does
 that once: an update doesn't bring it back if you remove it. It gets no
 update entry: [Printer Plugins](https://github.com/DIEHARDave/helix-plugin-manager)
 updates it, or run its `manual-install.sh` again. To skip it on a manual
-install, set `LANETAG_SCREEN=no` (Zmod and Kiln OS: delete the screen
-plugin afterwards). Then turn it on in HelixScreen: Settings > Plugins >
+install, set `LANETAG_SCREEN=no` (Zmod: delete the screen plugin
+afterwards). On Kiln OS and OpenCreator, install it from HelixScreen's
+Printer Plugins. Then turn it on in HelixScreen: Settings > Plugins >
 LaneTag.
 
 ### Zmod

@@ -8,11 +8,14 @@
 # the plugin has not moved yet.
 #  1. removes the hooks installed by hand before: FF_NFC 0.2's line in
 #     /data/ad5x/screen.conf and /data/ad5x/ff-nfc-hook.sh, and KILN_NFC's
-#     /data/ad5x/nfc-hook.sh, with their watchers; and v0.11's boot script
-#     S50ff_nfc and watcher (and its root copy, once this runs from the
-#     new one)
-#  2. puts the boot script S50lanetag_klipper in place and runs it: the USB
+#     /data/ad5x/nfc-hook.sh, with their watchers
+#  2. puts the boot script S50<plugin> in place and runs it: the USB
 #     watcher that lets Klipper open USB readers and the speaker
+# It leaves the other folder name's root copy and boot script to Kiln: the
+# ff_nfc copy goes with DISABLE_PLUGIN of that name. Both boot scripts
+# share one pid file, so only one watcher runs. It downloads nothing: the
+# screen plugin (LaneTag for HelixScreen) comes from its own entry or from
+# HelixScreen's Printer Plugins.
 set -e
 ROOTDIR=/data/ad5x/plugins-root
 SCREEN=/data/ad5x/screen.conf
@@ -34,27 +37,14 @@ for OLD in "/data/ad5x/ff-nfc-hook.sh /run/ff-nfc-usb.pid FF_NFC" \
 	rm -f $1
 done
 
-# v0.11 (ff_nfc): its boot script goes (its watcher was stopped above,
-# same pid file); its root copy too, when this isn't it.
-rm -f $ROOTDIR/init.d/S50ff_nfc
-if [ "$HERE" != "$ROOTDIR/ff_nfc" ] && [ -d $ROOTDIR/ff_nfc ]; then
-	rm -rf $ROOTDIR/ff_nfc
-	echo "removed root's copy of the old ff_nfc plugin"
-fi
-
+# The boot script carries the name of this copy's plugin (Kiln boots the
+# scripts of the plugins enabled with ROOT=1, by name).
+BOOT=$ROOTDIR/init.d/S50$(basename "$HERE")
 mkdir -p $ROOTDIR/init.d
-sed "s#@ROOT_COPY@#$HERE#" S50lanetag_klipper > $ROOTDIR/init.d/S50lanetag_klipper.new
-chmod 755 $ROOTDIR/init.d/S50lanetag_klipper.new
-mv $ROOTDIR/init.d/S50lanetag_klipper.new $ROOTDIR/init.d/S50lanetag_klipper
-# A watcher started from another copy (the old folder) stops first.
-$ROOTDIR/init.d/S50lanetag_klipper stop
-$ROOTDIR/init.d/S50lanetag_klipper start
-# The screen plugin, once, if HelixScreen is here (see install-screen.sh in
-# the plugin's own folder).
-for SCREEN_SH in /data/ad5x/plugins/lanetag_klipper/install-screen.sh \
-	/data/ad5x/plugins/ff_nfc/install-screen.sh; do
-	[ -f $SCREEN_SH ] || continue
-	sh $SCREEN_SH /home/klipper/printer_data/config || true
-	break
-done
+sed "s#@ROOT_COPY@#$HERE#" S50lanetag_klipper > $BOOT.new
+chmod 755 $BOOT.new
+mv $BOOT.new $BOOT
+# A watcher started from another copy (the other folder name) stops first.
+$BOOT stop
+$BOOT start
 echo "LaneTag for Klipper: USB watcher started; plug the reader in (or replug it) and run NFC_STATUS"
