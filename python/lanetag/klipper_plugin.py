@@ -60,6 +60,8 @@ SPOOLMAN_REMOTE_METHOD = "spoolman_set_active_spool"
 # Seconds after klippy:ready before an install with the old names moves.
 MIGRATE_DELAY = 10.
 REMOTE_ENDPOINTS = ("scan", "assign", "cancel", "info", "screen")
+# The Klipper object's second name, for consumers from before the rename.
+OLD_OBJECT_NAME = "ff_nfc"
 INSERT_POLL = 1.0
 # Larger "spool IDs" on tags are not Spoolman's (Spoolman counts from 1).
 MAX_SPOOLMAN_ID = 10 ** 7
@@ -316,7 +318,19 @@ class LaneTagKlipper(object):
     # Lifecycle ------------------------------------------------------------
 
     def _handle_connect(self):
+        self._add_old_object_name()
         self.platform.connect()
+
+    def _add_old_object_name(self):
+        """The object is also printer.ff_nfc, its name up to v0.11: releases
+        of LaneTag Station Wi-Fi, LaneTag-Helix and LaneTag OrcaSync from
+        before the rename look the plugin up by it. Added at klippy:connect,
+        once every config section is loaded, and only while no other object
+        has the name (an [ff_nfc] section left beside [lanetag_klipper]
+        holds settings under it)."""
+        old = OLD_OBJECT_NAME
+        if self.name != old and self.printer.lookup_object(old, None) is None:
+            self.printer.add_object(old, self)
 
     def _handle_ready(self):
         self._ready_since = time.monotonic()

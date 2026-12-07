@@ -434,3 +434,39 @@ def test_zmod_reboots_only_with_wakeup_level(monkeypatch):
     platform.core.gcode.ready_gcode_handlers = {"REBOOT": None}
     monkeypatch.setattr(zmod.os.path, "exists", lambda path: False)
     assert platform.migration_reboot() is None
+
+
+# --- the object's old name -------------------------------------------------------
+
+def alias_core(name="lanetag_klipper", taken=None):
+    from lanetag.klipper_plugin import LaneTagKlipper
+    core = Stub()
+    core.name = name
+    core.objects = {} if taken is None else {"ff_nfc": taken}
+    core.printer = Stub()
+    core.printer.lookup_object = lambda n, default=None: core.objects.get(n, default)
+
+    def add_object(n, obj):
+        assert n not in core.objects, "Printer object '%s' already created" % n
+        core.objects[n] = obj
+    core.printer.add_object = add_object
+    return core, lambda: LaneTagKlipper._add_old_object_name(core)
+
+
+def test_object_also_answers_as_ff_nfc():
+    core, run = alias_core()
+    run()
+    assert core.objects["ff_nfc"] is core
+
+
+def test_old_name_left_to_an_ff_nfc_section():
+    settings = object()
+    core, run = alias_core(taken=settings)
+    run()
+    assert core.objects["ff_nfc"] is settings
+
+
+def test_no_alias_while_running_under_the_old_name():
+    core, run = alias_core(name="ff_nfc")
+    run()
+    assert core.objects == {}
