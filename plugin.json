@@ -1,6 +1,6 @@
 {
   "description": "NFC/RFID filament tags: scan a spool, pick the IFS slot, and its material, color and Spoolman spool are set",
-  "version": "0.12.1",
+  "version": "0.12.2",
   "author": "DIEHARDave",
   "url": "https://github.com/DIEHARDave/lanetag-klipper",
   "requires_os": "1.6",
