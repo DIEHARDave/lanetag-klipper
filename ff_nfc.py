@@ -1,9 +1,10 @@
-# Klipper extras entry point for LaneTag for Klipper on Zmod ([ff_nfc]).
-#
-# install.sh links this file into Klipper's klippy/extras directory. The
-# code lives in the plugin's own repository (the ffnfc package under
-# python/), so it is found through this file's real path. Kiln OS loads
-# extras/ff_nfc.py instead.
+# LaneTag for Klipper under its old name, [ff_nfc] (up to v0.11; see
+# python/lanetag/names.py), for installs made before v0.12: their config
+# still includes plugins/ff_nfc/ff_nfc.cfg (Zmod's plugins.cfg) and links
+# this file into klippy/extras. The plugin then runs under the old name
+# once and moves the install to [lanetag_klipper] (lanetag_klipper.py), and
+# Klipper restarts. A [ff_nfc] section left beside
+# [lanetag_klipper] only holds settings, which [lanetag_klipper] uses.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import os
@@ -14,13 +15,22 @@ if _PACKAGE_DIR not in sys.path:
     sys.path.insert(0, _PACKAGE_DIR)
 
 
+class _Settings(object):
+    """[ff_nfc] beside [lanetag_klipper]: [lanetag_klipper] takes its settings
+    (klipper_plugin.merge_legacy_sections); this only marks them used."""
+
+    def __init__(self, config):
+        for option in config.get_prefix_options(""):
+            config.get(option)
+
+
 def load_config(config):
-    # Klipper keeps imported modules across RESTART and FIRMWARE_RESTART, and
-    # on the AD5X without the stock screen only a reboot restarts the Klipper
-    # process. Drop the package each time so a plugin update takes effect on
-    # the next RESTART. (Changes to this file itself still need a reboot.)
+    if config.has_section("lanetag_klipper"):
+        return _Settings(config)
+    # Klipper keeps imported modules across RESTART. Drop the package each
+    # time so a plugin update takes effect on the next RESTART.
     for name in list(sys.modules):
-        if name == "ffnfc" or name.startswith("ffnfc."):
+        if name == "lanetag" or name.startswith("lanetag."):
             del sys.modules[name]
-    from ffnfc import klipper_plugin
+    from lanetag import klipper_plugin
     return klipper_plugin.load_config(config, "zmod")

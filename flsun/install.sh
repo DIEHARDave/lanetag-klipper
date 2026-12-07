@@ -5,10 +5,12 @@
 #   cd ~ && git clone https://github.com/DIEHARDave/lanetag-klipper.git
 #   ~/lanetag-klipper/flsun/install.sh
 #
-# It replaces an FLSUN_NFC install in place: same Klipper module
-# (flsun_nfc.py), section ([flsun_nfc]), config (flsun_nfc.cfg,
-# flsun_nfc_user*.cfg) and udev rules, so your settings keep working. Only
-# the update entry moves from flsun_nfc.conf to lanetag-klipper.conf.
+# It replaces an FLSUN_NFC install, or one from before v0.12, in place: the
+# Klipper module flsun_nfc.py, section [flsun_nfc], config flsun_nfc.cfg and
+# flsun_nfc_user*.cfg, and udev rules become lanetag_klipper.py,
+# [lanetag_klipper], lanetag_klipper.cfg and lanetag_klipper_user*.cfg, with
+# your settings. (An install that is only updated gets the same from the
+# Klipper module at its next start.)
 
 set -e
 
@@ -16,8 +18,9 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG_DIR="${HOME}/printer_data/config"
 PRINTER_CFG="${CONFIG_DIR}/printer.cfg"
 MOONRAKER_CONF="${CONFIG_DIR}/moonraker.conf"
-UDEV_RULES="99-flsun-nfc.rules 61-flsun-nfc-mcu.rules"
-INCLUDE="[include flsun_nfc.cfg]"
+UDEV_RULES="99-lanetag-klipper.rules 61-lanetag-klipper-mcu.rules"
+OLD_UDEV_RULES="99-flsun-nfc.rules 61-flsun-nfc-mcu.rules"
+INCLUDE="[include lanetag_klipper.cfg]"
 SAVE_MARK="#*# <---------------------- SAVE_CONFIG ---------------------->"
 
 msg() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
@@ -32,26 +35,46 @@ linked=0
 for klipper in "${HOME}/klipper-upstream" "${HOME}/klipper"; do
     extras="${klipper}/klippy/extras"
     [ -d "$extras" ] || continue
-    ln -sfn "${REPO_DIR}/flsun/flsun_nfc.py" "${extras}/flsun_nfc.py"
+    ln -sfn "${REPO_DIR}/flsun/lanetag_klipper.py" "${extras}/lanetag_klipper.py"
+    rm -f "${extras}/flsun_nfc.py"
     linked=1
     exclude="${klipper}/.git/info/exclude"
-    if [ -d "$(dirname "$exclude")" ] && ! grep -qx "klippy/extras/flsun_nfc.py" "$exclude" 2> /dev/null; then
-        echo "klippy/extras/flsun_nfc.py" >> "$exclude"
+    if [ -d "$(dirname "$exclude")" ] && ! grep -qx "klippy/extras/lanetag_klipper.py" "$exclude" 2> /dev/null; then
+        echo "klippy/extras/lanetag_klipper.py" >> "$exclude"
     fi
 done
 [ "$linked" = 1 ] || die "no Klipper found in ${HOME}/klipper-upstream or ${HOME}/klipper"
 
-msg "Including flsun_nfc.cfg in printer.cfg"
-ln -sfn "${REPO_DIR}/flsun/flsun_nfc.cfg" "${CONFIG_DIR}/flsun_nfc.cfg"
+# Before v0.12: [include flsun_nfc.cfg] and your [flsun_nfc] settings in
+# flsun_nfc_user*.cfg.
+if grep -q '^\[include flsun_nfc\.cfg\]' "$PRINTER_CFG"; then
+    msg "Moving [flsun_nfc] to its new name, [lanetag_klipper]"
+    [ -f "${PRINTER_CFG}.before-lanetag_klipper" ] || cp "$PRINTER_CFG" "${PRINTER_CFG}.before-lanetag_klipper"
+    sed -i 's/^\[include flsun_nfc\.cfg\]/[include lanetag_klipper.cfg]/' "$PRINTER_CFG"
+fi
+for old in "${CONFIG_DIR}"/flsun_nfc_user*.cfg; do
+    [ -f "$old" ] && [ ! -L "$old" ] || continue
+    new="${CONFIG_DIR}/lanetag_klipper_user${old##*/flsun_nfc_user}"
+    [ -e "$new" ] && continue
+    sed 's/^\[flsun_nfc\]/[lanetag_klipper]/' "$old" > "$new"
+    mv "$old" "${old}.before-lanetag_klipper"
+done
+[ -L "${CONFIG_DIR}/flsun_nfc.cfg" ] && rm -f "${CONFIG_DIR}/flsun_nfc.cfg"
+
+msg "Including lanetag_klipper.cfg in printer.cfg"
+ln -sfn "${REPO_DIR}/flsun/lanetag_klipper.cfg" "${CONFIG_DIR}/lanetag_klipper.cfg"
 if ! grep -qF "$INCLUDE" "$PRINTER_CFG"; then
-    cp "$PRINTER_CFG" "${PRINTER_CFG}.flsun_nfc.bak"
+    cp "$PRINTER_CFG" "${PRINTER_CFG}.lanetag_klipper.bak"
     awk -v inc="$INCLUDE" -v mark="$SAVE_MARK" '
         !done && index($0, mark) == 1 { print inc; print ""; done = 1 }
         { print }
-        END { if (!done) { print ""; print inc } }' "${PRINTER_CFG}.flsun_nfc.bak" > "$PRINTER_CFG"
+        END { if (!done) { print ""; print inc } }' "${PRINTER_CFG}.lanetag_klipper.bak" > "$PRINTER_CFG"
 fi
 
 msg "Giving Klipper (user pi) access to USB readers"
+for rule in $OLD_UDEV_RULES; do
+    sudo rm -f "/etc/udev/rules.d/${rule}"
+done
 for rule in $UDEV_RULES; do
     sudo install -m 644 "${REPO_DIR}/flsun/${rule}" "/etc/udev/rules.d/${rule}"
 done

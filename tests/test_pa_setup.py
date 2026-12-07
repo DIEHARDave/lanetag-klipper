@@ -11,7 +11,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "python"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from ffnfc import klipper_plugin, pressure_advance  # noqa: E402
+from lanetag import klipper_plugin, pressure_advance  # noqa: E402
 from test_klipper_platform import FakeConfig, FakePrinter, FakeSensor, FakeWebhooks  # noqa: E402
 from test_plugin import FakeZmodColor  # noqa: E402
 from test_pressure_advance import FakeSaveVariables, FakeSpoolman, Gcmd, WrappingGcode  # noqa: E402

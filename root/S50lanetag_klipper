@@ -1,0 +1,7 @@
+#!/bin/sh
+# LaneTag for Klipper boot script (Kiln OS plugin API 1.6): S69ad5x-plugin-boot runs it
+# with start at boot and stop at shutdown. install.sh writes it to
+# /data/ad5x/plugins-root/init.d with the path of root's copy filled in
+# (plugins-root/lanetag_klipper, or plugins-root/ff_nfc before the plugin's
+# folder moved to the new name).
+exec /bin/sh @ROOT_COPY@/lanetag-hook.sh "$1"

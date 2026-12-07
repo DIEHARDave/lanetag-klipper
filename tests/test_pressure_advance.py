@@ -10,7 +10,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "python"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from ffnfc import klipper_plugin, pressure_advance  # noqa: E402
+from lanetag import klipper_plugin, pressure_advance  # noqa: E402
 from test_klipper_platform import (FakeConfig, FakeGcode, FakePrinter,  # noqa: E402
                                    FakeWebhooks)
 from test_plugin import FakeZmodColor  # noqa: E402
@@ -93,7 +93,7 @@ def make_c5(options=None, variables=None):
                "save_variables": FakeSaveVariables(dict(variables or {}))}
     printer = FakePrinter(objects)
     options = dict({"lane_data": False, "pa_record": True}, **(options or {}))
-    plugin = klipper_plugin.FfNfc(FakeConfig(printer, options))
+    plugin = klipper_plugin.LaneTagKlipper(FakeConfig(printer, options))
     plugin.platform.zmod_color = objects["zmod_color"]
     plugin.platform.pa_hooks(plugin.pressure_advance)
     return plugin, gcode, stock
@@ -154,7 +154,7 @@ class CreatorFiveTest(unittest.TestCase):
     def test_ad5x_default_key(self):
         gcode = WrappingGcode()
         objects = {"gcode": gcode, "webhooks": FakeWebhooks(), "zmod_color": FakeZmodColor(1, None)}
-        plugin = klipper_plugin.FfNfc(FakeConfig(FakePrinter(objects), {"lane_data": False}))
+        plugin = klipper_plugin.LaneTagKlipper(FakeConfig(FakePrinter(objects), {"lane_data": False}))
         plugin.platform.zmod_color = objects["zmod_color"]
         self.assertEqual(plugin.pressure_advance.key, "ad5x")
 
@@ -327,7 +327,7 @@ class PrintOptionsTest(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_parse(self):
-        from ffnfc.platforms.snapmaker_u1 import file_print_options, parse_tool_map
+        from lanetag.platforms.snapmaker_u1 import file_print_options, parse_tool_map
         path = write_gcode(self.tmp, [1, 1], HEADER % "Always")
         self.assertEqual(file_print_options(path), {"map": "0:2,1:0,7:9,x", "bed_level": "0",
                                                     "timelapse": "1", "auto_pa": "always"})
@@ -373,7 +373,7 @@ class AutoCalibrateTest(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_file_filament_used(self):
-        from ffnfc.platforms.snapmaker_u1 import file_filament_used
+        from lanetag.platforms.snapmaker_u1 import file_filament_used
         path = write_gcode(self.tmp, [0.67, 0, 7.48, 22.31, 0, 0, 0, 0])
         self.assertEqual(file_filament_used(path), [0.67, 0.0, 7.48, 22.31, 0.0, 0.0, 0.0, 0.0])
         self.assertIsNone(file_filament_used(os.path.join(self.tmp, "missing.gcode")))
@@ -656,7 +656,7 @@ def make_override(variables, spools):
     # The Creator 5's toolhead keeps [extruder] for every head; Zmod knows the picked one.
     objects["zmod_color"].status["active_tool_id"] = 1
     printer = FakePrinter(objects)
-    plugin = klipper_plugin.FfNfc(FakeConfig(printer, {"lane_data": False, "pa_override": True}))
+    plugin = klipper_plugin.LaneTagKlipper(FakeConfig(printer, {"lane_data": False, "pa_override": True}))
     plugin.platform.zmod_color = objects["zmod_color"]
     attach_spoolman(plugin, FakeSpoolman(spools))
     pa = plugin.pressure_advance
@@ -834,7 +834,7 @@ class OverrideTest(unittest.TestCase):
         objects = {"gcode": gcode, "webhooks": FakeWebhooks(), "zmod_color": color,
                    "save_variables": FakeSaveVariables({"ff_nfc_slot3_spool": 12}),
                    "toolhead": FakeToolheadName("extruder")}
-        plugin = klipper_plugin.FfNfc(FakeConfig(FakePrinter(objects),
+        plugin = klipper_plugin.LaneTagKlipper(FakeConfig(FakePrinter(objects),
                                                  {"lane_data": False, "pa_override": True}))
         plugin.platform.zmod_color = color
         attach_spoolman(plugin, FakeSpoolman({12: c5_spool(12, 120, 0.06, field="pa_ad5x_04")}))
@@ -961,7 +961,7 @@ class PaCalibrateTest(unittest.TestCase):
                    "toolhead": FakeHomedToolhead(0, homed="xy")}
         printer = FakePrinter(objects)
         printer.is_shutdown = lambda: False
-        plugin = klipper_plugin.FfNfc(FakeConfig(printer, {"lane_data": False, "pa_override": True}))
+        plugin = klipper_plugin.LaneTagKlipper(FakeConfig(printer, {"lane_data": False, "pa_override": True}))
         plugin.platform.zmod_color = zmod_color
         spoolman = FakeSpoolman({7: spool(7, 70)}, fields=["pa_c5_04"])
         attach_spoolman(plugin, spoolman)
@@ -1012,7 +1012,7 @@ def make_c5_print(tmp, header, variables=None, spools=None, options=None, plate_
                "save_variables": FakeSaveVariables(variables), "virtual_sdcard": FakeU1Sdcard(tmp)}
     printer = FakePrinter(objects)
     printer.is_shutdown = lambda: False
-    plugin = klipper_plugin.FfNfc(FakeConfig(printer, dict({"lane_data": False}, **(options or {}))))
+    plugin = klipper_plugin.LaneTagKlipper(FakeConfig(printer, dict({"lane_data": False}, **(options or {}))))
     plugin.platform.zmod_color = zmod_color
     attach_spoolman(plugin, FakeSpoolman(spools or {}, fields=["pa_c5_04"]))
     plugin.platform.print_hooks(plugin.pressure_advance)

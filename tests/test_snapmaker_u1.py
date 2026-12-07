@@ -10,10 +10,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "python"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from ffnfc import klipper_plugin  # noqa: E402
-from ffnfc.platforms import snapmaker_u1 as u1  # noqa: E402
-from ffnfc.readers import fm175xx  # noqa: E402
-from ffnfc.tag import Filament, Tag  # noqa: E402
+from lanetag import klipper_plugin  # noqa: E402
+from lanetag.platforms import snapmaker_u1 as u1  # noqa: E402
+from lanetag.readers import fm175xx  # noqa: E402
+from lanetag.tag import Filament, Tag  # noqa: E402
 from test_klipper_platform import (CommandError, FakeConfig, FakeGcode, FakePrinter,  # noqa: E402
                                    FakeWebhooks, text_tag)
 
@@ -204,7 +204,7 @@ class PlatformTest(unittest.TestCase):
         self.assertEqual(detect.info[1]["MAIN_TYPE"], "PETG")
 
     def _qr_scan(self, plugin, spool_id=107):
-        from ffnfc.tag import KIND_QR, TECH_CAMERA
+        from lanetag.tag import KIND_QR, TECH_CAMERA
         tag = Tag(b"", TECH_CAMERA, KIND_QR, b"web+spoolman:s-%d" % spool_id, reader="camera")
         scan = klipper_plugin.Scan(tag, None, [])
         scan.spool = {"id": spool_id, "extra": {}}
@@ -321,7 +321,7 @@ class PlatformTest(unittest.TestCase):
         return make_plugin()
 
     def test_idle_under_another_detection_system(self):
-        from ffnfc.readers.base import ReaderError
+        from lanetag.readers.base import ReaderError
         plugin, gcode, detect = self._with_setting("openrfid")
         platform = plugin.platform
         self.assertFalse(platform.active())
@@ -444,7 +444,7 @@ class SlotWorkerTest(unittest.TestCase):
 
     def test_reader_that_will_not_open_answers_requests(self):
         plugin, gcode, detect = make_plugin({"retry_interval": 1.})
-        from ffnfc.readers.base import ReaderError
+        from lanetag.readers.base import ReaderError
 
         def fail(keysets):
             raise ReaderError("no FM175xx answers on the left side")

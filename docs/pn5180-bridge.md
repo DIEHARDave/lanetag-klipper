@@ -5,8 +5,8 @@ SPI. To use either on a printer, a small microcontroller bridges it to USB
 and appears as a USB serial port (CDC-ACM, or a USB-UART chip). The same
 bridge and the same firmware serve both chips. LaneTag for Klipper runs the whole chip
 command layer on the printer
-([`python/ffnfc/readers/pn5180.py`](../python/ffnfc/readers/pn5180.py),
-[`python/ffnfc/readers/rc522.py`](../python/ffnfc/readers/rc522.py)), so the bridge
+([`python/lanetag/readers/pn5180.py`](../python/lanetag/readers/pn5180.py),
+[`python/lanetag/readers/rc522.py`](../python/lanetag/readers/rc522.py)), so the bridge
 firmware only moves SPI frames.
 
 **Status:** the host side is written. No bridge firmware has been written

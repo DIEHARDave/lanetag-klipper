@@ -82,15 +82,20 @@ Klipper (`RESTART`). Updates never overwrite these files.
 
 | Printer | File | Section |
 |---|---|---|
-| Zmod (Creator 5, AD5X) | `mod_data/user.cfg` | `[ff_nfc]` |
-| Snapmaker U1 | `extended/klipper/lanetag_nfc.cfg` | `[ff_nfc]` |
-| FLSUN T1 / T1 Pro | `flsun_nfc_user.cfg` next to `printer.cfg` (create it) | `[flsun_nfc]` |
-| OpenCreator, other Klipper printers | `printer.cfg` | `[ff_nfc]` |
+| Zmod (Creator 5, AD5X) | `mod_data/user.cfg` | `[lanetag_klipper]` |
+| Kiln OS (AD5X) | `local.cfg` | `[lanetag_klipper]` |
+| Snapmaker U1 | `extended/klipper/lanetag_klipper.cfg` | `[lanetag_klipper]` |
+| FLSUN T1 / T1 Pro | `lanetag_klipper_user.cfg` next to `printer.cfg` (create it) | `[lanetag_klipper]` |
+| OpenCreator, other Klipper printers | `printer.cfg` | `[lanetag_klipper]` |
+
+Up to v0.11 the section was `[ff_nfc]` (`[flsun_nfc]` on the T1, in
+`flsun_nfc_user.cfg`; `lanetag_nfc.cfg` on the U1). The plugin renames
+them at its first start after the update.
 
 Printers that measure pressure advance themselves (Creator 5, U1):
 
 ```ini
-[ff_nfc]
+[lanetag_klipper]
 pa_record: True          # keep every measured value in Spoolman
 pa_override: True        # print with the spool's stored value
 pa_auto_calibrate: missing   # measure only spools with no value yet
@@ -99,7 +104,7 @@ pa_auto_calibrate: missing   # measure only spools with no value yet
 Printers that measure nothing (AD5X, FLSUN T1, other Klipper printers):
 
 ```ini
-[flsun_nfc]              # [ff_nfc] everywhere but the T1
+[lanetag_klipper]
 pa_override: True
 ```
 
@@ -125,10 +130,10 @@ Pressure advance: pa_t1_04 (T1), record off, apply on load off, override on, aut
 T0: 0.025 from slicer value (spool 17 SUNLU PLA Gold has no pa_t1_04)
 ```
 
-Or ask Moonraker (use `flsun_nfc` on a T1):
+Or ask Moonraker:
 
 ```sh
-curl -s 'http://PRINTER:7125/printer/objects/query?ff_nfc=pressure_advance'
+curl -s 'http://PRINTER:7125/printer/objects/query?lanetag_klipper=pressure_advance'
 ```
 
 `key` and `fields` give the Spoolman field this printer reads; `override`

@@ -20,8 +20,8 @@ KLIPPER_DIR="${KLIPPER_DIR:-${HOME}/klipper}"
 CONFIG_DIR="${PRINTER_DATA}/config"
 PRINTER_CFG="${CONFIG_DIR}/printer.cfg"
 MOONRAKER_CONF="${CONFIG_DIR}/moonraker.conf"
-RULE="99-lanetag-nfc.rules"
-INCLUDE="[include ff_nfc.cfg]"
+RULE="99-lanetag-klipper.rules"
+INCLUDE="[include lanetag_klipper.cfg]"
 SAVE_MARK="#*# <---------------------- SAVE_CONFIG ---------------------->"
 
 msg() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
@@ -35,22 +35,34 @@ die() { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 command -v python3 > /dev/null || die "python3 not found"
 
 msg "Linking the Klipper module"
-ln -sfn "${REPO_DIR}/klipper/ff_nfc.py" "${KLIPPER_DIR}/klippy/extras/ff_nfc.py"
+ln -sfn "${REPO_DIR}/klipper/lanetag_klipper.py" "${KLIPPER_DIR}/klippy/extras/lanetag_klipper.py"
 exclude="${KLIPPER_DIR}/.git/info/exclude"
-if [ -d "$(dirname "$exclude")" ] && ! grep -qx "klippy/extras/ff_nfc.py" "$exclude" 2> /dev/null; then
+if [ -d "$(dirname "$exclude")" ] && ! grep -qx "klippy/extras/lanetag_klipper.py" "$exclude" 2> /dev/null; then
     # Keeps Moonraker from calling Klipper's checkout dirty.
-    echo "klippy/extras/ff_nfc.py" >> "$exclude"
+    echo "klippy/extras/lanetag_klipper.py" >> "$exclude"
 fi
 
-msg "Including ff_nfc.cfg in printer.cfg"
-ln -sfn "${REPO_DIR}/ff_nfc.cfg" "${CONFIG_DIR}/ff_nfc.cfg"
+# Up to v0.11 the module, config and section were ff_nfc: move them over
+# (the Klipper module does the same at its start for an install that is
+# only updated).
+if [ -f "$PRINTER_CFG" ] && grep -q '^\[include ff_nfc\.cfg\]\|^\[ff_nfc\]' "$PRINTER_CFG"; then
+    msg "Moving [ff_nfc] to its new name, [lanetag_klipper]"
+    [ -f "${PRINTER_CFG}.before-lanetag_klipper" ] || cp "$PRINTER_CFG" "${PRINTER_CFG}.before-lanetag_klipper"
+    sed -i -e 's/^\[include ff_nfc\.cfg\]/[include lanetag_klipper.cfg]/' -e 's/^\[ff_nfc\]/[lanetag_klipper]/' "$PRINTER_CFG"
+fi
+[ -L "${CONFIG_DIR}/ff_nfc.cfg" ] && rm -f "${CONFIG_DIR}/ff_nfc.cfg"
+[ -L "${KLIPPER_DIR}/klippy/extras/ff_nfc.py" ] && rm -f "${KLIPPER_DIR}/klippy/extras/ff_nfc.py"
+[ -f /etc/udev/rules.d/99-lanetag-nfc.rules ] && sudo rm -f /etc/udev/rules.d/99-lanetag-nfc.rules
+
+msg "Including lanetag_klipper.cfg in printer.cfg"
+ln -sfn "${REPO_DIR}/lanetag_klipper.cfg" "${CONFIG_DIR}/lanetag_klipper.cfg"
 if ! grep -qF "$INCLUDE" "$PRINTER_CFG"; then
-    cp "$PRINTER_CFG" "${PRINTER_CFG}.ff_nfc.bak"
+    cp "$PRINTER_CFG" "${PRINTER_CFG}.lanetag_klipper.bak"
     # Above SAVE_CONFIG's block, which must stay last.
     awk -v inc="$INCLUDE" -v mark="$SAVE_MARK" '
         !done && index($0, mark) == 1 { print inc; print ""; done = 1 }
         { print }
-        END { if (!done) { print ""; print inc } }' "${PRINTER_CFG}.ff_nfc.bak" > "$PRINTER_CFG"
+        END { if (!done) { print ""; print inc } }' "${PRINTER_CFG}.lanetag_klipper.bak" > "$PRINTER_CFG"
 fi
 
 msg "Giving Klipper access to USB readers"
@@ -78,14 +90,14 @@ if [ -f "${CONFIG_DIR}/lanetag-nfc.conf" ]; then
     rm -f "${CONFIG_DIR}/lanetag-nfc.conf"
 fi
 if grep -q '^\[include lanetag-nfc\.conf\]' "$MOONRAKER_CONF"; then
-    cp "$MOONRAKER_CONF" "${MOONRAKER_CONF}.ff_nfc.bak"
+    cp "$MOONRAKER_CONF" "${MOONRAKER_CONF}.lanetag_klipper.bak"
     sed -i 's/^\[include lanetag-nfc\.conf\]/[include lanetag-klipper.conf]/' "$MOONRAKER_CONF"
 fi
 if [ ! -f "${CONFIG_DIR}/lanetag-klipper.conf" ]; then
     sed "s#@REPO_DIR@#${REPO_DIR}#" "${REPO_DIR}/klipper/lanetag-klipper.conf" > "${CONFIG_DIR}/lanetag-klipper.conf"
 fi
 if ! grep -q '^\[include lanetag-klipper\.conf\]' "$MOONRAKER_CONF"; then
-    cp "$MOONRAKER_CONF" "${MOONRAKER_CONF}.ff_nfc.bak"
+    cp "$MOONRAKER_CONF" "${MOONRAKER_CONF}.lanetag_klipper.bak"
     printf '\n[include lanetag-klipper.conf]\n' >> "$MOONRAKER_CONF"
 fi
 

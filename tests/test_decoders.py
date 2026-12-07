@@ -7,9 +7,9 @@ import unittest
 from helpers import (long_mime_record, mime_record, text_record, tlv, type2_tag,
                      uri_record)
 
-from ffnfc import decoders
-from ffnfc.decoders import cbor, crypto, ndef, vendors
-from ffnfc.tag import Tag
+from lanetag import decoders
+from lanetag.decoders import cbor, crypto, ndef, vendors
+from lanetag.tag import Tag
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 

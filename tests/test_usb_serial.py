@@ -8,9 +8,9 @@ import unittest
 
 import helpers  # noqa: F401  (sets sys.path)
 
-from ffnfc.readers import detect
-from ffnfc.transport import usb_serial, usbfs
-from ffnfc.transport.serial_port import SerialError
+from lanetag.readers import detect
+from lanetag.transport import usb_serial, usbfs
+from lanetag.transport.serial_port import SerialError
 
 
 def iface(number, cls, eps=(0x82, 0x02), max_packet=64):

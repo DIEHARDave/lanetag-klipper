@@ -1,0 +1,1040 @@
+"""Auto pressure advance results, kept per filament in Spoolman.
+
+Printers with their own pressure advance calibration (the Creator 5's Auto
+PA, the Snapmaker U1's flow calibration) measure each head before a print
+and keep the value to themselves. The platform wraps the command that
+carries the result (platforms/zmod.py: SET_PA_ADVANCE, platforms/
+snapmaker_u1.py: FLOW_CALIBRATE) and hands each measured head to
+PressureAdvance.record(). That writes the value into the Spoolman field
+pa_<key>_<nozzle> (pa_u1_04, pa_c5_06_hf) of the head's spool's filament,
+the field LaneTag OrcaSync reads to put the value into the slicer's
+filament preset. Then the printer's own calibration can stay off. Values
+are kept per nozzle (pa_nozzle, else what the head's extruder reports, else
+0.4) and never used for another nozzle.
+
+The key names the printer, not the slicer's printer preset: the printer
+reports it (printer.lanetag_klipper.pressure_advance.key), so OrcaSync links each
+printer to its own field. The default is the printer model (c5, ad5x, u1);
+two printers of one model set pa_key to tell their values apart, or share
+one key to share them.
+
+Every result is also saved as pa_t<head> and pa_t<head>_spool in
+save_variables where the printer has [save_variables] (what OrcaSync
+before v0.6 read with "Read printer PA").
+
+pa_apply_on_load: a head that gets a spool whose filament has a value starts
+the next print with it (only where the platform can set it: the U1).
+
+pa_auto_calibrate (Snapmaker U1): which heads the printer's own calibration
+measures when a print starts. "missing" measures only the heads whose spool's
+filament has no value for its nozzle yet (or whose spool is unknown), "always" every
+used head, "off" (default) leaves it to the printer. The decision comes from
+the same cache as pa_override, so a spool looked up for the first time is
+measured once.
+
+pa_override: every SET_PRESSURE_ADVANCE the slicer sends is checked against
+the spool really feeding that head, whatever preset the slicer's slot had:
+
+  1. the printer's own calibration measured the head in this print: that
+     value (Auto PA, flow calibration);
+  2. the spool's filament has pa_<key>_<nozzle> in Spoolman (measured earlier, or a
+     preset value LaneTag OrcaSync pushed): that value;
+  3. else the slicer's value runs unchanged.
+
+The console says which one each head got, once per change. Values come
+from a cache filled in the background when a head's spool changes and when
+a print starts: a G-code command cannot wait for Spoolman. A head whose
+spool changes while the print is paused (a filament swap) gets the new
+spool's value straight away, as no SET_PRESSURE_ADVANCE may follow before
+it prints again.
+
+print_setup (default True): the printer applies the "; lanetag_*" print
+options a file carries (LaneTag OrcaSync's export window: tool map, bed
+leveling, timelapse, auto PA). False ignores them: prints start as the
+printer's own software chose.
+
+NFC_PA_SETUP turns pa_override, pa_record, pa_auto_calibrate and
+print_setup on or off while Klipper runs (LaneTag OrcaSync's "Set up this
+printer" sends it). The choice wins over the config file until
+NFC_PA_SETUP RESET=1. A printer with [save_variables] (Zmod, the T1) keeps
+it there as lanetag_pa_override, lanetag_pa_record, lanetag_pa_auto and
+lanetag_print_setup, so SAVE_VARIABLE changes it too (a value of None:
+back to the config file); others keep it in lanetag_pa_settings.json next
+to printer.cfg (the U1). It also creates the printer's Spoolman fields."""
+
+import json
+import logging
+import os
+import re
+import socket
+import threading
+import time
+
+from .spoolman import SpoolmanError, spool_title
+
+LOGGER = logging.getLogger("lanetag_klipper")
+
+FIELD_PREFIX = "pa_"
+# Spoolman extra field keys: ^[a-z0-9_]+$, at most 64 characters with the prefix.
+KEY_RE = re.compile(r"^[a-z0-9_]{1,40}$")
+FIELD_ORDER = 200
+# Values outside this are not pressure advance (the C5 sends 99 for a head it did not measure).
+MIN_VALUE, MAX_VALUE = 0., 2.
+OPTIONS = ("pa_record", "pa_apply_on_load", "pa_override", "pa_auto_calibrate", "pa_key", "pa_name",
+           "pa_nozzle", "print_setup")
+AUTO_CALIBRATE = ("off", "missing", "always")
+WATCH_INTERVAL = 2.
+SWAP_PARAM = "LANETAG_SWAP"     # marks the SET_PRESSURE_ADVANCE line a swap sends itself
+DEFAULT_NOZZLE = 0.4
+HIGH_FLOW_WORDS = ("hf", "high_flow", "highflow", "high-flow")
+# NFC_PA_SETUP's choices win over the config file: in save_variables where the printer
+# has it, else in this file next to printer.cfg.
+SETTINGS_FILE = "lanetag_pa_settings.json"
+SETUP_OPTIONS = ("pa_override", "pa_record", "pa_auto_calibrate", "print_setup")
+BOOL_OPTIONS = ("pa_override", "pa_record", "print_setup")
+VARIABLES = {"pa_override": "lanetag_pa_override", "pa_record": "lanetag_pa_record",
+             "pa_auto_calibrate": "lanetag_pa_auto", "print_setup": "lanetag_print_setup"}
+VARIABLES_INTERVAL = 5.
+NOZZLE_RE = re.compile(r"^\s*([0-9]*\.?[0-9]+)\s*(?:mm)?\s*([a-z_-]*)\s*$")
+
+
+def parse_nozzle(text):
+    """'0.6', '0.6 hf', '0.4 standard' -> (0.6, True/False); None for ''. Raises ValueError."""
+    text = (text or "").strip().lower()
+    if not text:
+        return None
+    match = NOZZLE_RE.match(text)
+    if not match or not 0.05 < float(match.group(1)) < 3:
+        raise ValueError(text)
+    kind = match.group(2)
+    if kind and kind not in HIGH_FLOW_WORDS and kind != "standard":
+        raise ValueError(text)
+    return float(match.group(1)), kind in HIGH_FLOW_WORDS
+
+
+def nozzle_suffix(diameter, high_flow=False):
+    """(0.4, False) -> '04', (0.25, False) -> '025', (0.6, True) -> '06_hf': the field's nozzle part."""
+    text = ("%g" % round(float(diameter), 2)).replace(".", "")
+    return text + ("_hf" if high_flow else "")
+
+
+def nozzle_label(diameter, high_flow=False):
+    return "%g" % round(float(diameter), 2) + (" HF" if high_flow else "")
+
+
+def valid_key(key):
+    return bool(KEY_RE.match(key or ""))
+
+
+def valid_value(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) \
+        and MIN_VALUE < value < MAX_VALUE
+
+
+def hostname_key():
+    key = re.sub(r"[^a-z0-9]+", "_", socket.gethostname().lower()).strip("_")[:40].rstrip("_")
+    return key or "printer"
+
+
+def settings_path(printer):
+    """lanetag_pa_settings.json in printer.cfg's folder, or None (no config file known)."""
+    start_args = getattr(printer, "get_start_args", None)
+    try:
+        config_file = (start_args() if start_args else {}).get("config_file")
+    except Exception:
+        config_file = None
+    return os.path.join(os.path.dirname(os.path.abspath(config_file)), SETTINGS_FILE) \
+        if config_file else None
+
+
+def valid_settings(raw):
+    """The usable NFC_PA_SETUP choices in raw (a dict read from the settings file, or
+    save_variables' values by option name: 0/1 count as False/True there)."""
+    if not isinstance(raw, dict):
+        return {}
+    found = {}
+    for name in BOOL_OPTIONS:
+        value = raw.get(name)
+        if isinstance(value, bool):
+            found[name] = value
+        elif isinstance(value, int) and value in (0, 1):
+            found[name] = bool(value)
+    auto = raw.get("pa_auto_calibrate")
+    if isinstance(auto, str) and auto.strip().lower() in AUTO_CALIBRATE:
+        found["pa_auto_calibrate"] = auto.strip().lower()
+    return found
+
+
+def variables_settings(variables):
+    """The NFC_PA_SETUP choices kept in save_variables (lanetag_pa_*)."""
+    variables = variables or {}
+    return valid_settings(dict((option, variables.get(name)) for option, name in VARIABLES.items()))
+
+
+def load_settings(path):
+    if not path or not os.path.exists(path):
+        return {}
+    try:
+        with open(path) as handle:
+            return valid_settings(json.load(handle))
+    except (OSError, ValueError) as exc:
+        LOGGER.warning("lanetag_klipper: %s ignored: %s", path, exc)
+        return {}
+
+
+def extra_float(entity, field):
+    """A float from a Spoolman extra value (JSON text), or None."""
+    raw = (entity.get("extra") or {}).get(field)
+    if raw is None:
+        return None
+    try:
+        value = json.loads(raw) if isinstance(raw, str) else raw
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    return value if valid_value(value) else None
+
+
+class _Responder(object):
+    """gcmd with respond_info sent elsewhere (NFC_PA_CALIBRATE keeps its last line for screens)."""
+
+    def __init__(self, gcmd, respond_info):
+        self._gcmd = gcmd
+        self.respond_info = respond_info
+
+    def __getattr__(self, name):
+        return getattr(self._gcmd, name)
+
+
+class PressureAdvance(object):
+    def __init__(self, core, config):
+        self.core = core
+        self.record_enabled = config.getboolean("pa_record", False)
+        self.apply_on_load = config.getboolean("pa_apply_on_load", False)
+        self.override = config.getboolean("pa_override", False)
+        self.auto_calibrate = config.get("pa_auto_calibrate", "off").strip().lower()
+        if self.auto_calibrate not in AUTO_CALIBRATE:
+            raise config.error("pa_auto_calibrate must be one of: %s" % ", ".join(AUTO_CALIBRATE))
+        self._key = config.get("pa_key", "").strip().lower()
+        if self._key and not valid_key(self._key):
+            raise config.error("pa_key may only hold a-z, 0-9 and _ (at most 40)")
+        self._name = config.get("pa_name", "").strip()
+        self.print_setup = config.getboolean("print_setup", True)
+        # NFC_PA_SETUP: the config file's values, and the saved choices that win over them
+        self._config_values = {"pa_override": self.override, "pa_record": self.record_enabled,
+                               "pa_auto_calibrate": self.auto_calibrate,
+                               "print_setup": self.print_setup}
+        self.settings_path = settings_path(core.printer)
+        self.saved = load_settings(self.settings_path)
+        self.saved_in = "file" if self.saved else None   # "variables" once load_saved() found them
+        self._variables = None      # save_variables, when the printer has it (load_saved)
+        self._variables_timer = None
+        self._migrate = {}          # lanetag_pa_settings.json choices still to move into it
+        self._apply_values(dict(self._config_values, **self.saved))
+        self._hooked = False        # the platform's pa_hooks ran
+        try:
+            self._nozzle = parse_nozzle(config.get("pa_nozzle", ""))
+        except ValueError:
+            raise config.error("pa_nozzle is a diameter, optionally followed by hf (high flow),"
+                               " e.g. 0.4 or 0.6 hf")
+        self.last = None            # {"head", "value", "spool", "filament", "state", "message", "time"}
+        self._lock = threading.Lock()
+        # pa_override
+        self._cache = {}            # spool id -> {"extra": filament extra, "title": str}
+        self._fetching = set()
+        self._spools = {}           # head -> spool id seen by the watcher
+        self._pending = set()       # heads whose spool changed while paused, value not set yet
+        self._swapped = set()       # heads whose spool changed while paused in this print
+        self._slicer = {}           # head -> the slicer's last value in this print (not Auto PA's)
+        self._print_state = None
+        self._said = {}             # head -> (value, source) last shown on the console
+        self.used = {}              # head -> {"value", "source", "slicer"}: the last line's choice
+        self._set_pa = None         # the wrapped SET_PRESSURE_ADVANCE
+        # NFC_PA_CALIBRATE: {"running", "message"} for screens (status "calibration")
+        self.calibration = {"running": False, "message": ""}
+        self._timer = None
+
+    def _apply_values(self, values):
+        self.override = bool(values["pa_override"])
+        self.record_enabled = bool(values["pa_record"])
+        self.auto_calibrate = values["pa_auto_calibrate"]
+        self.print_setup = bool(values["print_setup"])
+
+    # Where NFC_PA_SETUP's choices live ---------------------------------------
+
+    def load_saved(self):
+        """klippy:ready, before the platform's hooks: a printer with [save_variables] keeps the
+        choices there (lanetag_pa_*). A lanetag_pa_settings.json from before moves into them."""
+        variables = self.core.printer.lookup_object("save_variables", None)
+        if variables is None or not isinstance(getattr(variables, "allVariables", None), dict):
+            return
+        self._variables = variables
+        saved = variables_settings(variables.allVariables)
+        # Moved by the first watch tick: SAVE_VARIABLE may not run in klippy:ready (upstream
+        # Klipper writes the file through an executor that pauses the reactor).
+        self._migrate = dict((k, v) for k, v in self.saved.items() if k not in saved)
+        if not self._migrate and self.settings_path and os.path.exists(self.settings_path):
+            try:
+                os.remove(self.settings_path)   # all in save_variables already
+            except OSError as exc:
+                LOGGER.warning("lanetag_klipper: %s not removed: %s", self.settings_path, exc)
+        self.saved = dict(self._migrate, **saved)
+        self.saved_in = "variables" if self.saved else None
+        self._apply_values(dict(self._config_values, **self.saved))
+        reactor = self.core.reactor
+        if self._variables_timer is None:
+            self._variables_timer = reactor.register_timer(
+                self._watch_variables, reactor.monotonic() + VARIABLES_INTERVAL)
+
+    def _migrate_file(self):
+        """lanetag_pa_settings.json's choices into save_variables (once, from a timer)."""
+        moved, self._migrate = self._migrate, {}
+        try:
+            self._write_variables(moved)
+            if self.settings_path and os.path.exists(self.settings_path):
+                os.remove(self.settings_path)
+            LOGGER.info("lanetag_klipper: %s moved into save_variables", SETTINGS_FILE)
+        except Exception as exc:
+            LOGGER.warning("lanetag_klipper: %s not moved into save_variables: %s", SETTINGS_FILE, exc)
+
+    def _write_variables(self, values):
+        """values by option name -> SAVE_VARIABLE lanetag_pa_* (None: unset)."""
+        gcode = self.core.gcode
+        for option in SETUP_OPTIONS:
+            if option not in values:
+                continue
+            value = values[option]
+            if isinstance(value, bool):
+                value = int(value)
+            params = {"VARIABLE": VARIABLES[option], "VALUE": repr(value)}
+            line = "SAVE_VARIABLE VARIABLE=%s VALUE=%s" % (params["VARIABLE"], params["VALUE"])
+            self._variables.cmd_SAVE_VARIABLE(gcode.create_gcode_command("SAVE_VARIABLE", line, params))
+
+    def _watch_variables(self, eventtime):
+        """A SAVE_VARIABLE lanetag_pa_* from anywhere (a macro, Fluidd's console) takes effect."""
+        try:
+            if self._migrate:
+                self._migrate_file()
+            saved = variables_settings(self._variables.allVariables)
+            if saved != self.saved:
+                self.saved = saved
+                self.saved_in = "variables" if saved else None
+                self._apply_values(dict(self._config_values, **saved))
+                self.activate()
+                LOGGER.info("lanetag_klipper: pressure advance from save_variables: %s", self.setup_summary())
+        except Exception:
+            LOGGER.exception("lanetag_klipper: lanetag_pa_* variables not read")
+        return eventtime + VARIABLES_INTERVAL
+
+    def _store(self, changes, reset):
+        """Keep NFC_PA_SETUP's choices; returns where they went (text). Raises OSError."""
+        if self._variables is not None:
+            # an old file's choice not moved yet must not come back over this one
+            for option in (SETUP_OPTIONS if reset else changes):
+                self._migrate.pop(option, None)
+            if not self._migrate and self.settings_path and os.path.exists(self.settings_path):
+                os.remove(self.settings_path)
+            if reset:
+                self._write_variables(dict((option, None) for option in SETUP_OPTIONS
+                                           if VARIABLES[option] in self._variables.allVariables))
+            else:
+                self._write_variables(changes)
+            self.saved_in = "variables" if self.saved else None
+            return "saved in save_variables"
+        saved = self._write_settings()
+        self.saved_in = "file" if self.saved and saved else None
+        return ("saved in %s" % self.settings_path) if saved else "until Klipper restarts"
+
+    @property
+    def enabled(self):
+        return self.record_enabled or self.apply_on_load or self.override or self.auto_calibrate != "off"
+
+    @property
+    def key(self):
+        if self._key:
+            return self._key
+        default = getattr(self.core.platform, "pa_default_key", None)
+        return (default() if default else None) or hostname_key()
+
+    @property
+    def name(self):
+        if self._name:
+            return self._name
+        default = getattr(self.core.platform, "pa_default_name", None)
+        return (default() if default else None) or socket.gethostname()
+
+    def nozzle(self, head):
+        """(diameter, high flow) of head's nozzle: pa_nozzle, else what the platform or
+        the extruder reports (the U1: nozzle_diameter, nozzle_volume_type), else 0.4."""
+        if self._nozzle is not None:
+            return self._nozzle
+        reported = getattr(self.core.platform, "pa_nozzle", None)
+        if reported is not None:
+            found = reported(head)
+            if found:
+                return found
+        name = "extruder" if not head else "extruder%d" % head
+        extruder = self.core.printer.lookup_object(name, None)
+        diameter = getattr(extruder, "nozzle_diameter", None)
+        if not isinstance(diameter, (int, float)) or isinstance(diameter, bool) or not diameter > 0:
+            diameter = DEFAULT_NOZZLE
+        kind = str(getattr(extruder, "nozzle_volume_type", "") or "").lower()
+        return float(diameter), kind in HIGH_FLOW_WORDS
+
+    def field_for(self, head):
+        """The Spoolman field of head's values: pa_<key>_<nozzle>, e.g. pa_u1_04, pa_c5_06_hf."""
+        return "%s%s_%s" % (FIELD_PREFIX, self.key, nozzle_suffix(*self.nozzle(head)))
+
+    def field_name(self, head):
+        return "PA: %s %s" % (self.name, nozzle_label(*self.nozzle(head)))
+
+    @property
+    def field(self):
+        """Head 0's field (one-head printers; the status's "field")."""
+        return self.field_for(0)
+
+    def _heads(self):
+        heads = getattr(self.core.platform, "pa_heads", None)
+        try:
+            return list(heads()) if heads else [0]
+        except Exception:
+            return [0]
+
+    def value_for(self, entry, head):
+        """head's stored value in a cache entry (None: none for that nozzle)."""
+        return extra_float(entry, self.field_for(head)) if entry else None
+
+    # Recording ------------------------------------------------------------
+
+    def record(self, head, value, spool_id, force=False):
+        """A head measured value with spool_id loaded (None: unknown). Runs
+        on the reactor; Spoolman is written on a thread. force: also with
+        pa_record off (NFC_PA_CALIBRATE asked for it)."""
+        if not (self.record_enabled or force) or not valid_value(value):
+            return
+        value = round(float(value), 6)
+        self._save_variables(head, value, spool_id)
+        entry = {"head": head, "value": value, "spool": spool_id, "filament": None,
+                 "field": self.field_for(head), "field_name": self.field_name(head),
+                 "state": "pending", "message": "", "time": time.time()}
+        self.last = entry
+        if not spool_id:
+            self._finish(entry, "skipped", "no spool known for this head")
+            return
+        if self.core.spoolman is None or not self.core.use_spoolman:
+            self._finish(entry, "skipped", "Spoolman is off ([lanetag_klipper] spoolman)")
+            return
+        self.core._in_background(self._write, entry)
+
+    def _save_variables(self, head, value, spool_id):
+        if self.core.printer.lookup_object("save_variables", None) is None:
+            return
+        try:
+            self.core.gcode.run_script_from_command(
+                "SAVE_VARIABLE VARIABLE=pa_t%d VALUE=%s\nSAVE_VARIABLE VARIABLE=pa_t%d_spool VALUE=%d"
+                % (head, repr(value), head, int(spool_id or 0)))
+        except Exception as exc:
+            LOGGER.info("lanetag_klipper: pa_t%d not saved: %s", head, exc)
+
+    def _write(self, entry):
+        """Thread: the head's pa_<key>_<nozzle> on the spool's filament."""
+        try:
+            spool = self.core.spoolman.get_spool(entry["spool"])
+            filament = spool.get("filament") or {}
+            if "id" not in filament:
+                raise SpoolmanError("spool %s has no filament" % entry["spool"])
+            entry["filament"] = filament["id"]
+            self.ensure_field(entry["field"], entry["field_name"])
+            self.core.spoolman.request("PATCH", "/v1/filament/%d" % filament["id"], body={
+                "extra": {entry["field"]: json.dumps(entry["value"])}})
+        except SpoolmanError as exc:
+            self._finish(entry, "failed", str(exc))
+            return
+        cached = self._cache.get(entry["spool"])
+        if cached is not None:
+            cached["extra"] = dict(cached.get("extra") or {}, **{entry["field"]: json.dumps(entry["value"])})
+        self._finish(entry, "saved", "%s = %s on filament %s (spool %s)"
+                     % (entry["field"], entry["value"], entry["filament"], entry["spool"]))
+
+    def ensure_field(self, field, name):
+        spoolman = self.core.spoolman
+        fields = spoolman.request("GET", "/v1/field/filament") or []
+        if not any(f.get("key") == field for f in fields):
+            spoolman.request("POST", "/v1/field/filament/" + field, body={
+                "name": name, "field_type": "float", "order": FIELD_ORDER})
+
+    def _finish(self, entry, state, message):
+        with self._lock:
+            entry["state"], entry["message"] = state, message
+        log = LOGGER.warning if state == "failed" else LOGGER.info
+        log("lanetag_klipper: pressure advance T%d %s: %s", entry["head"], state, message)
+
+    # Applying -------------------------------------------------------------
+
+    def lookup(self, spool_id, done, head=0):
+        """Thread: done(value or None) on the reactor with spool_id's filament's
+        stored value for head's nozzle."""
+        if not self.apply_on_load or not spool_id or self.core.spoolman is None \
+                or not self.core.use_spoolman:
+            return
+
+        def run():
+            spool = self.core.spoolman.get_spool(spool_id)
+            self.core._post(done, extra_float(spool.get("filament") or {}, self.field_for(head)))
+
+        self.core._in_background(run)
+
+    # Auto calibration ---------------------------------------------------------
+
+    def calibration_plan(self, heads, mode=None):
+        """({head: why it is measured}, {head: why it is not}) for the used heads, by mode
+        ("missing" or "always"; default pa_auto_calibrate). A spool not in the cache yet is
+        measured (and looked up)."""
+        measure, skip = {}, {}
+        platform = self.core.platform
+        mode = mode or self.auto_calibrate
+        for head in heads:
+            spool = platform.pa_head_spool(head)
+            entry = self._cache.get(spool) if spool else None
+            if mode == "always":
+                measure[head] = "auto PA: always"
+            elif not spool:
+                measure[head] = "no spool known for this head"
+            elif entry is None:
+                self.prefetch(spool)
+                measure[head] = "spool %d not looked up yet" % spool
+            elif self.value_for(entry, head) is None:
+                measure[head] = "spool %d %s has no %s" % (spool, entry["title"], self.field_for(head))
+            else:
+                skip[head] = "spool %d %s has %s = %s" % (spool, entry["title"], self.field_for(head),
+                                                          self.value_for(entry, head))
+        return measure, skip
+
+    # On-demand calibration (NFC_PA_CALIBRATE) ---------------------------------
+
+    def can_calibrate(self):
+        """The platform measures a head while idle (U1: FLOW_CALIBRATE, Creator 5: _T_TEST_PA)."""
+        return getattr(self.core.platform, "pa_calibrate_head", None) is not None
+
+    def refresh(self, spool_ids, timeout=8.):
+        """Read spool_ids' filament values from Spoolman now, into the cache (an older entry may
+        miss a value written or moved since). Waits on the reactor, at most timeout seconds."""
+        left = set(s for s in spool_ids if s)
+        if not left or not self._spoolman_on():
+            return
+
+        def run(spool_id):
+            try:
+                spool = self.core.spoolman.get_spool(spool_id)
+                self._cache[spool_id] = {
+                    "extra": dict((spool.get("filament") or {}).get("extra") or {}),
+                    "title": spool_title(spool)}
+            finally:
+                left.discard(spool_id)
+
+        for spool_id in list(left):
+            self.core._in_background(run, spool_id)
+        reactor = self.core.reactor
+        end = reactor.monotonic() + timeout
+        while left and reactor.monotonic() < end:
+            reactor.pause(reactor.monotonic() + .1)
+
+    def calibrate_heads(self, text):
+        """HEAD=ALL, 2 or 0,2 -> the heads; ValueError for any other."""
+        heads = self._heads()
+        text = str(text or "ALL").strip().upper()
+        if text == "ALL":
+            return heads
+        try:
+            chosen = sorted(set(int(part) for part in text.split(",") if part.strip()))
+        except ValueError:
+            raise ValueError("HEAD is ALL or head numbers from 0, e.g. HEAD=1 or HEAD=0,2")
+        if not chosen or any(head not in heads for head in chosen):
+            raise ValueError("HEAD must be ALL or among %s" % ", ".join(map(str, heads)))
+        return chosen
+
+    def cmd_NFC_PA_CALIBRATE(self, gcmd):
+        platform = self.core.platform
+        state = self._print_state_now(self.core.reactor.monotonic())
+        if state in ("printing", "paused"):
+            raise gcmd.error("NFC: PA calibration runs between prints (the printer is %s)" % state)
+        try:
+            heads = self.calibrate_heads(gcmd.get("HEAD", "ALL"))
+        except ValueError as exc:
+            raise gcmd.error("NFC: %s" % exc)
+        missing = gcmd.get_int("MISSING", 1, minval=0, maxval=1)
+        if not self._spoolman_on():
+            raise gcmd.error("NFC: PA calibration saves to Spoolman, which is off ([lanetag_klipper] spoolman)")
+        if self.calibration["running"]:
+            raise gcmd.error("NFC: a PA calibration is already running")
+        script = "NFC_PA_CALIBRATE HEAD=%s MISSING=%d" % (",".join(map(str, heads)), missing)
+        if gcmd.get_int("BACKGROUND", 0, minval=0, maxval=1):
+            # For screens: the G-code call returns now; the run follows as its own command
+            # (status "calibration" shows how far it is).
+            self.calibration = {"running": True, "message": "PA calibration starts"}
+
+            def start(eventtime):
+                self.calibration["running"] = False
+                try:
+                    self.core.gcode.run_script(script)
+                except Exception as exc:
+                    self.calibration["message"] = "PA calibration failed: %s" % exc
+            self.core.reactor.register_callback(start)
+            gcmd.respond_info("PA calibration starts: %s" % script)
+            return
+        respond = gcmd.respond_info
+
+        def say(msg):
+            self.calibration["message"] = msg
+            respond(msg)
+        gcmd = _Responder(gcmd, say)
+        self.calibration = {"running": True, "message": "PA calibration: reading Spoolman"}
+        spools = dict((head, platform.pa_head_spool(head)) for head in heads)
+        self.refresh(spools.values())
+        tried, saved = [], []
+        try:
+            for head in heads:
+                spool = spools[head]
+                if not spool:
+                    gcmd.respond_info("PA T%d: skipped, no Spoolman spool on this head" % head)
+                    continue
+                entry = self._cache.get(spool)
+                title = (entry or {}).get("title") or ""
+                label = "spool %d" % spool
+                if title and title.lower() != label:
+                    label += " " + title
+                stored = self.value_for(entry, head)
+                if missing and stored is not None:
+                    gcmd.respond_info("PA T%d: skipped, %s has %s = %s" % (head, label, self.field_for(head), stored))
+                    continue
+                gcmd.respond_info("PA T%d: measuring %s" % (head, label))
+                tried.append(head)
+                try:
+                    value = platform.pa_calibrate_head(gcmd, head)
+                except Exception as exc:  # the head failed (runout, no filament info): next head
+                    if self.core.printer.is_shutdown():
+                        raise
+                    gcmd.respond_info("PA T%d: failed: %s" % (head, exc))
+                    continue
+                if not valid_value(value):
+                    gcmd.respond_info("PA T%d: no value measured" % head)
+                    continue
+                self.record(head, value, spool, force=True)
+                saved.append(head)
+                gcmd.respond_info("PA T%d: %s, saving %s on %s" % (head, round(float(value), 6),
+                                                                   self.field_for(head), label))
+        finally:
+            self.calibration["running"] = False
+            done = getattr(platform, "pa_calibrate_done", None)
+            if tried and done is not None and not self.core.printer.is_shutdown():
+                done(tried)
+        gcmd.respond_info("PA calibration: %d of %d head(s) measured" % (len(saved), len(heads)))
+
+    # Override -------------------------------------------------------------
+
+    def start_override(self):
+        """klippy:ready: wrap SET_PRESSURE_ADVANCE (pa_override) and watch the heads'
+        spools (pa_override, pa_auto_calibrate: both read the cache it fills)."""
+        platform = self.core.platform
+        if getattr(platform, "pa_head_spool", None) is None:
+            return
+        gcode = self.core.gcode
+        if self.override and self._set_pa is None:
+            if "SET_PRESSURE_ADVANCE" not in gcode.ready_gcode_handlers:
+                LOGGER.warning("lanetag_klipper: no SET_PRESSURE_ADVANCE command; pa_override is off")
+                self.override = False
+            else:
+                self._set_pa = gcode.register_command("SET_PRESSURE_ADVANCE", None)
+                gcode.register_command("SET_PRESSURE_ADVANCE", self.cmd_SET_PRESSURE_ADVANCE,
+                                       desc="Set pressure advance; LaneTag for Klipper uses the loaded"
+                                            " spool's value (pa_override)")
+        if self._timer is None and (self.override or self.auto_calibrate != "off"):
+            reactor = self.core.reactor
+            self._timer = reactor.register_timer(self._watch, reactor.monotonic() + WATCH_INTERVAL)
+
+    def activate(self):
+        """klippy:ready, and after NFC_PA_SETUP: install what the options now on need. Wrappers
+        stay installed once there and pass commands on unchanged when their option is off."""
+        core = self.core
+        platform = core.platform
+        pa_hooks = getattr(platform, "pa_hooks", None)
+        if self.enabled and pa_hooks is not None and not self._hooked:
+            self._hooked = True
+            pa_hooks(self)
+        gcode = core.gcode
+        if self.enabled and self.can_calibrate() and "NFC_PA_CALIBRATE" not in gcode.ready_gcode_handlers:
+            gcode.register_command(
+                "NFC_PA_CALIBRATE", self.cmd_NFC_PA_CALIBRATE,
+                desc="Measure pressure advance now and save it in Spoolman: NFC_PA_CALIBRATE"
+                     " HEAD=ALL|<n>[,<n>] MISSING=1 (only spools with no value) or 0")
+        self.start_override()
+        pa_activate = getattr(platform, "pa_activate", None)
+        if pa_activate is not None:
+            pa_activate(self)
+
+    # Setup (NFC_PA_SETUP) -------------------------------------------------
+
+    def setup_available(self):
+        """The platform knows each head's spool, so the options do something here."""
+        return getattr(self.core.platform, "pa_head_spool", None) is not None
+
+    def measures(self):
+        """The printer measures pressure advance itself (Creator 5, Snapmaker U1)."""
+        measures = getattr(self.core.platform, "pa_measures", None)
+        try:
+            return bool(measures and measures())
+        except Exception:
+            return False
+
+    def _write_settings(self):
+        path = self.settings_path
+        if not path:
+            return False
+        if not self.saved:
+            if os.path.exists(path):
+                os.remove(path)
+            return True
+        tmp = path + ".tmp"
+        with open(tmp, "w") as handle:
+            json.dump(self.saved, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+        return True
+
+    def ensure_fields(self):
+        """Thread: create this printer's Spoolman fields; returns the ones created."""
+        created = []
+        known = set(f.get("key") for f in self.core.spoolman.request("GET", "/v1/field/filament") or [])
+        for head in self._heads():
+            field = self.field_for(head)
+            if field in known:
+                continue
+            self.core.spoolman.request("POST", "/v1/field/filament/" + field, body={
+                "name": self.field_name(head), "field_type": "float", "order": FIELD_ORDER})
+            known.add(field)
+            created.append(field)
+        return created
+
+    def has_print_setup(self):
+        """The platform applies a file's "; lanetag_*" print options (Zmod, Snapmaker U1)."""
+        return getattr(self.core.platform, "print_hooks", None) is not None
+
+    def setup_summary(self):
+        text = "override %s" % ("on" if self.override else "off")
+        if self.measures():
+            text += ", record %s, auto calibrate %s" % ("on" if self.record_enabled else "off",
+                                                        self.auto_calibrate)
+        if self.has_print_setup():
+            text += ", print setup %s" % ("on" if self.print_setup else "off")
+        return text
+
+    def cmd_NFC_PA_SETUP(self, gcmd):
+        """NFC_PA_SETUP [OVERRIDE=0|1] [RECORD=0|1] [AUTO=off|missing|always] [PRINT_SETUP=0|1]
+        [FIELDS=1|0] [RESET=1]"""
+        changes = {}
+        reset = gcmd.get_int("RESET", 0, minval=0, maxval=1) == 1
+        if reset:
+            values = dict(self._config_values)
+        else:
+            override = gcmd.get_int("OVERRIDE", None, minval=0, maxval=1)
+            record = gcmd.get_int("RECORD", None, minval=0, maxval=1)
+            print_setup = gcmd.get_int("PRINT_SETUP", None, minval=0, maxval=1)
+            auto = gcmd.get("AUTO", None)
+            if auto is not None:
+                auto = auto.strip().lower()
+                if auto not in AUTO_CALIBRATE:
+                    raise gcmd.error("NFC: AUTO must be one of: %s" % ", ".join(AUTO_CALIBRATE))
+            if (record or auto not in (None, "off")) and not self.measures():
+                raise gcmd.error("NFC: this printer measures no pressure advance itself, so RECORD"
+                                 " and AUTO do nothing here (Creator 5 and Snapmaker U1 only)")
+            if print_setup is not None and not self.has_print_setup():
+                raise gcmd.error("NFC: this printer applies no print options from files, so"
+                                 " PRINT_SETUP does nothing here (Zmod and Snapmaker U1 only)")
+            if override is not None:
+                changes["pa_override"] = bool(override)
+            if record is not None:
+                changes["pa_record"] = bool(record)
+            if auto is not None:
+                changes["pa_auto_calibrate"] = auto
+            if print_setup is not None:
+                changes["print_setup"] = bool(print_setup)
+            values = dict(self._config_values, **dict(self.saved, **changes))
+        if changes or reset:
+            before = self.saved
+            self.saved = {} if reset else dict(self.saved, **changes)
+            try:
+                where = self._store(changes, reset)
+            except Exception as exc:
+                self.saved = before
+                raise gcmd.error("NFC: could not save the choice (%s): %s"
+                                 % (self.settings_path if self._variables is None
+                                    else "save_variables", exc))
+            self._apply_values(values)
+            self.activate()
+            if reset:
+                where = "back to the config file's values"
+            gcmd.respond_info("NFC: pressure advance %s (%s)" % (self.setup_summary(), where))
+        else:
+            gcmd.respond_info("NFC: pressure advance %s%s" % (
+                self.setup_summary(), " (set by NFC_PA_SETUP)" if self.saved else ""))
+        if gcmd.get_int("FIELDS", 1, minval=0, maxval=1) and (self.override or self.record_enabled) \
+                and self.core.spoolman is not None and self.core.use_spoolman:
+            created = self.core._wait_background(self.ensure_fields)
+            fields = sorted(set(self.field_for(h) for h in self._heads()))
+            gcmd.respond_info("NFC: Spoolman field%s %s %s" % (
+                "s" if len(fields) > 1 else "", ", ".join(fields),
+                "created" if created else "ready"))
+
+    def stop(self):
+        if self._timer is not None:
+            self.core.reactor.unregister_timer(self._timer)
+            self._timer = None
+        if self._variables_timer is not None:
+            self.core.reactor.unregister_timer(self._variables_timer)
+            self._variables_timer = None
+
+    def _spoolman_on(self):
+        return self.core.spoolman is not None and self.core.use_spoolman
+
+    def prefetch(self, spool_id):
+        """Look spool_id's value up in the background (cache)."""
+        if not spool_id or spool_id in self._fetching or not self._spoolman_on():
+            return
+        self._fetching.add(spool_id)
+
+        def run():
+            try:
+                spool = self.core.spoolman.get_spool(spool_id)
+                self._cache[spool_id] = {
+                    "extra": dict((spool.get("filament") or {}).get("extra") or {}),
+                    "title": spool_title(spool)}
+            finally:
+                self._fetching.discard(spool_id)
+
+        self.core._in_background(run)
+
+    def _print_state_now(self, eventtime):
+        stats = self.core.printer.lookup_object("print_stats", None)
+        try:
+            return stats.get_status(eventtime).get("state")
+        except Exception:
+            return None
+
+    def _watch(self, eventtime):
+        platform = self.core.platform
+        state = self._print_state_now(eventtime)
+        if state == "printing" and self._print_state not in ("printing", "paused"):
+            # A new print: values may have changed in Spoolman since they were cached.
+            for spool_id in set(self._spools.values()):
+                self.prefetch(spool_id)
+            self._said = {}
+            self._swapped.clear()
+            self._slicer = {}
+        self._print_state = state
+        try:
+            heads = platform.pa_heads()
+        except Exception:
+            heads = []
+        for head in heads:
+            spool = platform.pa_head_spool(head)
+            if spool != self._spools.get(head):
+                known = head in self._spools
+                self._spools[head] = spool
+                self.prefetch(spool)
+                if known and state == "paused" and self.override:
+                    self._pending.add(head)
+                    self._swapped.add(head)
+        if state in ("paused", "printing"):
+            # Resumed before the lookup finished: still apply it, mid-print.
+            for head in list(self._pending):
+                self._apply_now(head)
+        else:
+            self._pending.clear()
+        return eventtime + WATCH_INTERVAL
+
+    def _apply_now(self, head):
+        """After a swap in a pause: give head its new spool's value, else the slicer's."""
+        spool = self.core.platform.pa_head_spool(head)
+        entry = self._cache.get(spool) if spool else None
+        if spool and entry is None:
+            return              # still looking it up: the next watch tries again
+        self._pending.discard(head)
+        value = self.value_for(entry, head)
+        gcode = self.core.gcode
+        if value is not None:
+            source = "Spoolman %s (spool %d %s)" % (self.field_for(head), spool, entry["title"])
+        elif head in self._slicer:
+            value = self._slicer[head]
+            source = "slicer value (%s)" % (
+                "spool %d %s has no %s" % (spool, entry["title"], self.field_for(head)) if spool
+                else "no spool known for T%d" % head)
+        else:
+            gcode.respond_info("PA T%d: swapped spool has no %s and the slicer sent no value yet;"
+                               " keeping the current value" % (head, self.field_for(head)))
+            return
+        name = self._extruder_name(head)
+        if name is None:
+            # Creator 5: another head is picked; the line at its next pick gets this spool's value.
+            LOGGER.info("lanetag_klipper: PA T%d after the swap waits for the head to be picked", head)
+            return
+        self.used[head] = {"value": value, "source": source + ", after the swap",
+                           "slicer": self._slicer.get(head)}
+        self._said[head] = (value, source)
+        try:
+            gcode.respond_info("PA T%d: %s from %s, after the swap" % (head, value, source))
+            gcode.run_script("SET_PRESSURE_ADVANCE EXTRUDER=%s ADVANCE=%s %s=1"
+                             % (name, repr(value), SWAP_PARAM))
+        except Exception as exc:
+            LOGGER.warning("lanetag_klipper: pressure advance for T%d after the swap: %s", head, exc)
+
+    def choose(self, head, slicer):
+        """(value, source text) for head when the slicer asks for slicer."""
+        # Auto PA measured the spool loaded at the start: not the one swapped in since.
+        auto = None if head in self._swapped else self.core.platform.pa_auto_value(head)
+        if auto is not None:
+            return auto, "Auto PA (measured this print)"
+        spool = self.core.platform.pa_head_spool(head)
+        if not spool:
+            return slicer, "slicer value (no spool known for T%d)" % head
+        entry = self._cache.get(spool)
+        if entry is None:
+            self.prefetch(spool)
+            return slicer, "slicer value (spool %d not looked up yet)" % spool
+        value, field = self.value_for(entry, head), self.field_for(head)
+        if value is None:
+            if head in self._swapped and self.core.platform.pa_auto_value(head) is not None:
+                return slicer, ("file value, Auto PA's for the spool before the swap"
+                                " (spool %d %s has no %s)" % (spool, entry["title"], field))
+            return slicer, "slicer value (spool %d %s has no %s)" % (spool, entry["title"], field)
+        return value, "Spoolman %s (spool %d %s)" % (field, spool, entry["title"])
+
+    def _active_head(self):
+        """The head the platform says is printing now (Creator 5), else None."""
+        active = getattr(self.core.platform, "pa_active_head", None)
+        try:
+            return active() if active is not None else None
+        except Exception:
+            return None
+
+    def _extruder_name(self, head):
+        """The Klipper extruder that sets head's pressure advance now (None: not now)."""
+        name = getattr(self.core.platform, "pa_extruder_name", None)
+        if name is not None:
+            return name(head)
+        return "extruder" if head == 0 else "extruder%d" % head
+
+    @staticmethod
+    def _extruder_head(name):
+        if name == "extruder":
+            return 0
+        if name.startswith("extruder"):
+            try:
+                return int(name[len("extruder"):])
+            except ValueError:
+                return None
+        return None
+
+    def cmd_SET_PRESSURE_ADVANCE(self, gcmd):
+        params = gcmd.get_command_parameters()
+        if SWAP_PARAM in params:            # _apply_now's own line: already chosen
+            params = dict(params)
+            del params[SWAP_PARAM]
+            line = "SET_PRESSURE_ADVANCE " + " ".join("%s=%s" % kv for kv in params.items())
+            return self._set_pa(self.core.gcode.create_gcode_command("SET_PRESSURE_ADVANCE", line, params))
+        if not self.override:            # turned off with NFC_PA_SETUP: as sent
+            return self._set_pa(gcmd)
+        try:
+            slicer = float(params["ADVANCE"])
+        except (KeyError, ValueError):
+            return self._set_pa(gcmd)       # smooth time only, or a bad value: as sent
+        name = params.get("EXTRUDER")
+        head = None
+        if not name:
+            # The Creator 5's toolhead keeps [extruder] for every head: Zmod knows the picked one.
+            head = self._active_head()
+            if head is None:
+                toolhead = self.core.printer.lookup_object("toolhead", None)
+                try:
+                    name = toolhead.get_extruder().get_name()
+                except Exception:
+                    name = "extruder"
+        if head is None:
+            head = self._extruder_head(name)
+        if head is None:
+            return self._set_pa(gcmd)
+        self._pending.discard(head)
+        if self.core.platform.pa_auto_value(head) is None:
+            self._slicer[head] = slicer     # with Auto PA on, the firmware rewrote the line
+        value, source = self.choose(head, slicer)
+        self.used[head] = {"value": value, "source": source, "slicer": slicer}
+        LOGGER.info("lanetag_klipper: PA T%d: %s from %s (slicer %s)", head, value, source, slicer)
+        if self._said.get(head) != (value, source):
+            self._said[head] = (value, source)
+            note = "" if value == slicer else "; slicer %s" % slicer
+            gcmd.respond_info("PA T%d: %s from %s%s" % (head, value, source, note))
+        if value == slicer:
+            return self._set_pa(gcmd)
+        params = dict(params, ADVANCE=repr(value))
+        line = "SET_PRESSURE_ADVANCE " + " ".join("%s=%s" % kv for kv in params.items())
+        return self._set_pa(self.core.gcode.create_gcode_command("SET_PRESSURE_ADVANCE", line, params))
+
+    # Status ---------------------------------------------------------------
+
+    def status_line(self):
+        if not self.enabled:
+            return None
+        fields = []
+        for head in self._heads():
+            if self.field_for(head) not in fields:
+                fields.append(self.field_for(head))
+        parts = ["Pressure advance: %s (%s)" % (", ".join(fields), self.name)]
+        parts.append("record " + ("on" if self.record_enabled else "off"))
+        parts.append("apply on load " + ("on" if self.apply_on_load else "off"))
+        parts.append("override " + ("on" if self.override else "off"))
+        parts.append("auto calibrate " + self.auto_calibrate)
+        if self.has_print_setup():
+            parts.append("print setup " + ("on" if self.print_setup else "off"))
+        line = ", ".join(parts)
+        if self.saved:
+            line += " (NFC_PA_SETUP: %s)" % (
+                "save_variables" if self.saved_in == "variables" else self.settings_path or "not saved")
+        for head in sorted(self.used):
+            used = self.used[head]
+            line += "\n  T%d: %s from %s" % (head, used["value"], used["source"])
+        last = self.last
+        if last is not None:
+            line += "\n  Last: T%d %s, %s%s" % (last["head"], last["value"], last["state"],
+                                                ": " + last["message"] if last["message"] else "")
+        return line
+
+    def get_status(self):
+        last = self.last
+        return {
+            "key": self.key,
+            "name": self.name,
+            "field": self.field,
+            # head -> its field and nozzle ("0.4", "0.6 HF"): values are kept per nozzle
+            "fields": {str(h): self.field_for(h) for h in self._heads()},
+            "nozzles": {str(h): nozzle_label(*self.nozzle(h)) for h in self._heads()},
+            "record": self.record_enabled,
+            "apply_on_load": self.apply_on_load,
+            "override": self.override,
+            "auto_calibrate": self.auto_calibrate,
+            # NFC_PA_CALIBRATE: available here, and how far a run is
+            "calibrate": self.enabled and self.can_calibrate(),
+            "calibration": dict(self.calibration),
+            # NFC_PA_SETUP: available here, the printer measures PA itself, choices it saved
+            "setup": self.setup_available(),
+            "measures": self.measures(),
+            "saved": dict(self.saved),
+            "saved_in": self.saved_in,      # "variables" (save_variables), "file" or None
+            # the printer applies "; lanetag_*" print options (LaneTag OrcaSync's export window):
+            # print_setup = it can and it is on; print_setup_enabled = the switch alone
+            "print_setup": bool(getattr(self.core.platform, "print_setup", False)) and self.print_setup,
+            "print_setup_enabled": self.print_setup,
+            # head -> {"value", "source", "slicer"} of its last SET_PRESSURE_ADVANCE
+            "used": {str(h): dict(u) for h, u in self.used.items()},
+            "last": dict(last) if last is not None else None,
+        }

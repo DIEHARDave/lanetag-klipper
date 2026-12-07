@@ -8,8 +8,8 @@ import unittest
 
 from helpers import text_record, type2_tag
 
-from ffnfc import klipper_plugin
-from ffnfc.platforms import kiln
+from lanetag import klipper_plugin
+from lanetag.platforms import kiln
 
 
 class CommandError(Exception):
@@ -197,7 +197,7 @@ def make_plugin(options=None, spoolman_slots=False, slots=4):
     printer = FakePrinter(objects)
     # No lane_data writes to a Moonraker that is not there.
     options = dict({"lane_data": False}, **(options or {}))
-    plugin = klipper_plugin.FfNfc(FakeConfig(printer, options), "kiln")
+    plugin = klipper_plugin.LaneTagKlipper(FakeConfig(printer, options), "kiln")
     plugin.platform.ifs = objects["ifs"]
     plugin.platform.ifs_materials = objects["ifs_materials"]
     plugin.platform.spoolman_slots = objects.get("spoolman_slots")
@@ -618,7 +618,7 @@ class PluginTest(unittest.TestCase):
                 return spools
 
         fake = FakeSpoolman()
-        from ffnfc.spoolman import Spoolman
+        from lanetag.spoolman import Spoolman
         fake.find_spools_by_filament = lambda f: Spoolman.find_spools_by_filament(fake, f)
         plugin.spoolman = fake
         payload = b'{"protocol":"openspool","brand":"Snapmaker","type":"PLA","color_hex":"6600CC"}'
@@ -630,7 +630,7 @@ class PluginTest(unittest.TestCase):
 class HookTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
-        self.hook = os.path.join(self.dir, "ff-nfc-hook.sh")
+        self.hook = os.path.join(self.dir, "lanetag-hook.sh")
         self.proc = os.path.join(self.dir, "proc")
         self.old = os.path.join(self.dir, "old-hook.sh")
         os.mkdir(self.proc)
@@ -659,21 +659,32 @@ class HookTest(unittest.TestCase):
         self.assertIn("outdated", kiln.hook_problems("/plugin", self.hook, self.proc, self.old)[0])
 
     def test_watcher(self):
-        self.write(self.hook, "x\nFF_NFC_HOOK_VERSION=%d\n" % kiln.HOOK_VERSION)
+        self.write(self.hook, "x\nLANETAG_HOOK_VERSION=%d\n" % kiln.HOOK_VERSION)
         self.assertIn("not running", kiln.hook_problems("/plugin", self.hook, self.proc, self.old)[0])
-        self.watcher("12", [b"/bin/sh", b"/data/ad5x/plugins-root/ff_nfc/ff-nfc-hook.sh", b"watch"])
+        self.watcher("12", [b"/bin/sh", b"/data/ad5x/plugins-root/ff_nfc/lanetag-hook.sh", b"watch"])
         self.assertEqual(kiln.hook_problems("/plugin", self.hook, self.proc, self.old), [])
 
+    def test_watcher_from_v0_11(self):
+        # Root's copy updated, but its v0.11 watcher still runs until a reboot
+        self.write(self.hook, "x\nLANETAG_HOOK_VERSION=%d\n" % kiln.HOOK_VERSION)
+        self.watcher("13", [b"/bin/sh", b"/data/ad5x/plugins-root/ff_nfc/ff-nfc-hook.sh", b"watch"])
+        self.assertEqual(kiln.hook_problems("/plugin", self.hook, self.proc, self.old), [])
+
+    def test_folder_moved_root_part_not_yet(self):
+        problems = kiln.hook_problems("/data/ad5x/plugins/lanetag_klipper",
+                                      os.path.join(self.dir, "missing.sh"), self.proc, self.old)
+        self.assertIn("ENABLE_PLUGIN NAME=lanetag_klipper ROOT=1", problems[0])
+
     def test_watcher_boot_grace(self):
-        self.write(self.hook, "x\nFF_NFC_HOOK_VERSION=%d\n" % kiln.HOOK_VERSION)
+        self.write(self.hook, "x\nLANETAG_HOOK_VERSION=%d\n" % kiln.HOOK_VERSION)
         self.write(os.path.join(self.proc, "uptime"), "60.0 10.0\n")
         self.assertEqual(kiln.hook_problems("/plugin", self.hook, self.proc, self.old), [])
 
     def test_shipped_hook_version_matches(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        with open(os.path.join(root, "root", "ff-nfc-hook.sh")) as handle:
+        with open(os.path.join(root, "root", "lanetag-hook.sh")) as handle:
             text = handle.read()
-        self.assertIn("FF_NFC_HOOK_VERSION=%d\n" % kiln.HOOK_VERSION, text)
+        self.assertIn("LANETAG_HOOK_VERSION=%d\n" % kiln.HOOK_VERSION, text)
 
 
 class FakeProcess(object):
@@ -711,14 +722,14 @@ class QrScanTest(unittest.TestCase):
         finally:
             klipper_plugin.subprocess.Popen = original
         command, kw = started[0]
-        self.assertEqual(command[1:3], ["-m", "ffnfc.camera"])
+        self.assertEqual(command[1:3], ["-m", "lanetag.camera"])
         self.assertIn("/opt/ffmpeg", command)
         self.assertNotIn("--chroot", command)
         self.assertEqual(command[command.index("--url") + 1],
                          "http://127.0.0.1:8090/?action=snapshot")
         self.assertEqual(command[command.index("--time") + 1], "8")
         self.assertEqual(kw["cwd"], klipper_plugin.PACKAGE_DIR)
-        self.assertTrue(os.path.isdir(os.path.join(kw["cwd"], "ffnfc")))
+        self.assertTrue(os.path.isdir(os.path.join(kw["cwd"], "lanetag")))
         self.assertTrue(kw["env"]["PYTHONPATH"].startswith(klipper_plugin.PACKAGE_DIR))
         self.assertIn("NFC_QR_CANCEL", "".join(gcode.raw))
         with self.assertRaises(CommandError):

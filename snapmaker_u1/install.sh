@@ -10,9 +10,10 @@
 # What it does: links the Klipper module into klippy/extras; makes the
 # root overlay survive reboots by creating /oem/.debug (paxx12's flag:
 # without it every reboot drops the link and Klipper stops on the unknown
-# [ff_nfc] section; Extended Firmware's "Reset Extended" removes the flag);
+# [lanetag_klipper] section; Extended Firmware's "Reset Extended" removes the flag);
 # a firmware update still removes the link: run this again afterwards; puts
-# lanetag_nfc.cfg into extended/klipper/; adds "LaneTag for Klipper" to
+# lanetag_klipper.cfg into extended/klipper/ (lanetag_nfc.cfg with
+# [ff_nfc] before v0.12: moved over with your settings); adds "LaneTag for Klipper" to
 # Firmware Config's "Filament Detection" and picks it (stops OpenRFID and
 # keeps the stock reader off; another choice there makes LaneTag for
 # Klipper idle) and restarts Klipper. snapmaker_u1/uninstall.sh undoes it.
@@ -24,7 +25,8 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 KLIPPER_DIR="${KLIPPER_DIR:-/home/lava/klipper}"
 EXTENDED="${EXTENDED:-/home/lava/printer_data/config/extended}"
 EXTENDED2_CFG="/oem/printer_data/config/extended/extended2.cfg"
-CFG="${EXTENDED}/klipper/lanetag_nfc.cfg"
+CFG="${EXTENDED}/klipper/lanetag_klipper.cfg"
+OLD_CFG="${EXTENDED}/klipper/lanetag_nfc.cfg"
 CONFIG_TOOL=/usr/local/bin/extended-config.py
 FUNCTIONS_DIR=/usr/local/share/firmware-config/functions
 FUNCTIONS_FILE=16_settings_lanetag_klipper.yaml
@@ -47,8 +49,10 @@ case "$state" in
 esac
 
 msg "Linking the Klipper module"
-ln -sfn "${REPO_DIR}/snapmaker_u1/ff_nfc.py" "${KLIPPER_DIR}/klippy/extras/ff_nfc.py"
-chown -h lava:lava "${KLIPPER_DIR}/klippy/extras/ff_nfc.py" 2> /dev/null || true
+ln -sfn "${REPO_DIR}/snapmaker_u1/lanetag_klipper.py" "${KLIPPER_DIR}/klippy/extras/lanetag_klipper.py"
+chown -h lava:lava "${KLIPPER_DIR}/klippy/extras/lanetag_klipper.py" 2> /dev/null || true
+# ff_nfc.py: the module's name up to v0.11.
+rm -f "${KLIPPER_DIR}/klippy/extras/ff_nfc.py"
 
 if [ ! -f /oem/.debug ]; then
     msg "Keeping the root overlay across reboots (/oem/.debug)"
@@ -61,9 +65,17 @@ msg "Linking the macros (lanetag_macros.cfg)"
 ln -sfn "${REPO_DIR}/snapmaker_u1/lanetag_macros.cfg" "${EXTENDED}/klipper/lanetag_macros.cfg"
 chown -h lava:lava "${EXTENDED}/klipper/lanetag_macros.cfg" 2> /dev/null || true
 
+if [ -f "$OLD_CFG" ] && [ ! -f "$CFG" ]; then
+    msg "Moving ${OLD_CFG} ([ff_nfc]) to ${CFG} ([lanetag_klipper])"
+    sed 's/^\[ff_nfc\]/[lanetag_klipper]/' "$OLD_CFG" > "$CFG"
+    chown lava:lava "$CFG" 2> /dev/null || true
+fi
+# Not a .cfg any more, so Klipper doesn't load it next to the new one.
+[ -f "$OLD_CFG" ] && mv "$OLD_CFG" "${OLD_CFG}.before-lanetag_klipper"
+
 msg "Adding ${CFG}"
 if [ ! -f "$CFG" ]; then
-    cp "${REPO_DIR}/snapmaker_u1/lanetag_nfc.cfg" "$CFG"
+    cp "${REPO_DIR}/snapmaker_u1/lanetag_klipper.cfg" "$CFG"
     chown lava:lava "$CFG" 2> /dev/null || true
 fi
 

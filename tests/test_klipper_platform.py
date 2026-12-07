@@ -7,9 +7,9 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "python"))
 
-from ffnfc import klipper_plugin  # noqa: E402
-from ffnfc.tag import Tag  # noqa: E402
-from ffnfc.platforms import klipper as platform  # noqa: E402
+from lanetag import klipper_plugin  # noqa: E402
+from lanetag.tag import Tag  # noqa: E402
+from lanetag.platforms import klipper as platform  # noqa: E402
 
 
 class CommandError(Exception):
@@ -282,7 +282,7 @@ class KlipperPlatformTest(unittest.TestCase):
 
     def test_lane_tags_registered(self):
         plugin, _, _ = make_plugin()
-        status = plugin.printer.lookup_object("lane_tags ff_nfc").get_status(0.)
+        status = plugin.printer.lookup_object("lane_tags lanetag_klipper").get_status(0.)
         self.assertEqual(status["tags"]["pending"], None)
 
 

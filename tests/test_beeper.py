@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 import helpers  # noqa: F401  (puts the plugin on sys.path)
-from ffnfc import beeper
+from lanetag import beeper
 
 FAKE_CMD_PWM = """#!/bin/sh
 echo "$@" >> "%s"

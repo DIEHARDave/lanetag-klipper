@@ -3,12 +3,12 @@
 
 Over SSH, on Zmod (AD5X, Creator 5):
     chroot /usr/data/.mod/.zmod python3 \\
-        /opt/config/mod_data/plugins/ff_nfc/tools/nfc_scan.py --raw
+        /opt/config/mod_data/plugins/lanetag_klipper/tools/nfc_scan.py --raw
 On Kiln OS:
-    python3 /data/ad5x/plugins/ff_nfc/tools/nfc_scan.py --raw
+    python3 /data/ad5x/plugins/lanetag_klipper/tools/nfc_scan.py --raw
 
 Stop Klipper's use of the reader first (NFC_DISABLE is not enough: the
-plugin keeps the reader open), e.g. DISABLE_PLUGIN name=ff_nfc, or run
+plugin keeps the reader open), e.g. DISABLE_PLUGIN name=lanetag_klipper, or run
 this before enabling the plugin. As root it reaches USB readers without
 Kiln's root hook.
 """
@@ -23,12 +23,12 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
                                 "python"))
 
-from ffnfc import decoders  # noqa: E402
-from ffnfc.readers.base import ReaderError  # noqa: E402
-from ffnfc.readers.detect import READER_TYPES, open_reader  # noqa: E402
-from ffnfc.transport import usbfs  # noqa: E402
-from ffnfc.transport.serial_port import usb_serial_ports  # noqa: E402
-from ffnfc.transport.usb_serial import usb_ports  # noqa: E402
+from lanetag import decoders  # noqa: E402
+from lanetag.readers.base import ReaderError  # noqa: E402
+from lanetag.readers.detect import READER_TYPES, open_reader  # noqa: E402
+from lanetag.transport import usbfs  # noqa: E402
+from lanetag.transport.serial_port import usb_serial_ports  # noqa: E402
+from lanetag.transport.usb_serial import usb_ports  # noqa: E402
 
 
 def list_hardware():

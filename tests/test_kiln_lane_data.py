@@ -4,7 +4,7 @@ import unittest
 
 import helpers  # noqa: F401  (sets sys.path)
 
-from ffnfc import lane_data
+from lanetag import lane_data
 
 HELIX = {"bed_temp": 60, "color": "#43A047", "helix_declared": ["color_rgb"],
          "helix_locked_color": True, "helix_material": "PLA", "lane": "0",

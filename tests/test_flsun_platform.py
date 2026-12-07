@@ -3,8 +3,8 @@ mainboard guard. Ported from FLSUN_NFC's tests."""
 import unittest
 
 import test_klipper_platform as base
-from ffnfc import klipper_plugin
-from ffnfc.platforms import flsun as platform
+from lanetag import klipper_plugin
+from lanetag.platforms import flsun as platform
 
 
 def make_plugin(options=None):

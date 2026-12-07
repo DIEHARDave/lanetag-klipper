@@ -9,9 +9,9 @@ import unittest
 from helpers import mime_record, text_record, type2_tag
 from test_plugin import CommandError, FakeGcmd, make_plugin
 
-from ffnfc import lane_data
-from ffnfc.spoolman import orca_filament_id
-from ffnfc.remote import RemoteError, tag_from_json
+from lanetag import lane_data
+from lanetag.spoolman import orca_filament_id
+from lanetag.remote import RemoteError, tag_from_json
 
 
 def scan_request(tag, **extra):
@@ -96,8 +96,8 @@ class EndpointTest(unittest.TestCase):
         self.endpoints = objects["webhooks"].endpoints
 
     def call(self, name, **params):
-        request = FakeWebRequest("ff_nfc/" + name, params)
-        self.endpoints["ff_nfc/" + name](request)
+        request = FakeWebRequest("lanetag_klipper/" + name, params)
+        self.endpoints["lanetag_klipper/" + name](request)
         return request.response
 
     def scan(self, tag, **extra):
@@ -111,9 +111,17 @@ class EndpointTest(unittest.TestCase):
         return self.plugin.remote_result
 
     def test_endpoints_are_registered(self):
+        # The old prefix stays for LaneTag Station firmware from before the rename.
         self.assertEqual(sorted(self.endpoints), ["ff_nfc/assign", "ff_nfc/cancel",
                                                   "ff_nfc/info", "ff_nfc/scan",
-                                                  "ff_nfc/screen"])
+                                                  "ff_nfc/screen",
+                                                  "lanetag_klipper/assign",
+                                                  "lanetag_klipper/cancel",
+                                                  "lanetag_klipper/info",
+                                                  "lanetag_klipper/scan",
+                                                  "lanetag_klipper/screen"])
+        self.assertIs(self.endpoints["ff_nfc/scan"].__code__,
+                      self.endpoints["lanetag_klipper/scan"].__code__)
 
     def test_screen_lease_without_gcode(self):
         reply = self.call("screen", client="helixscreen", lease=300)
@@ -180,7 +188,7 @@ class EndpointTest(unittest.TestCase):
 
     def test_info_and_cancel(self):
         info = self.call("info")
-        self.assertEqual(info["plugin"], "ff_nfc")
+        self.assertEqual(info["plugin"], "lanetag_klipper")
         self.assertEqual([s["label"] for s in info["slots"]], ["Slot 1", "Slot 2", "Slot 3", "Slot 4"])
         self.scan(type2_tag(text_record("ABS:112233")))
         self.assertIsNotNone(self.call("info")["pending"])
@@ -280,14 +288,23 @@ class LaneDataTest(unittest.TestCase):
             "material": "PLA", "spool_id": 19, "uid": "53", "filament_id": "OGFL99"})
         self.assertEqual(value["filament_id"], "OGFL99")    # the tracker wins
 
+    def test_ff_nfc_entry_is_taken_over(self):
+        # Written before v0.12: same tag, same spool; the keys get the new names.
+        existing = {"lane": "0", "spool_name": "Violet", "ff_nfc_uid": "53", "ff_nfc_name": "Violet"}
+        self.assertTrue(lane_data.same_spool(existing, {"uid": "53"}))
+        value = lane_data.lane_value(existing, 1, {"material": "PLA", "uid": "53", "name": "x"})
+        self.assertEqual((value["lanetag_uid"], value["lanetag_name"]), ("53", "x"))
+        self.assertNotIn("ff_nfc_uid", value)
+        self.assertNotIn("ff_nfc_name", value)
+
     def test_zmod_nfc_entry_is_taken_over(self):
         # Written by zmod_nfc before the rename: the same tag is the same
-        # spool, and the old keys give way to ff_nfc's.
+        # spool, and the old keys give way to the lanetag_ ones.
         existing = {"lane": "0", "spool_name": "Violet", "zmod_nfc_uid": "53",
                     "zmod_nfc_name": "Violet"}
         value = lane_data.lane_value(existing, 1, {"material": "PLA", "uid": "53", "name": "x"})
         self.assertEqual(value["spool_name"], "Violet")
-        self.assertEqual(value["ff_nfc_uid"], "53")
+        self.assertEqual(value["lanetag_uid"], "53")
         self.assertNotIn("zmod_nfc_uid", value)
         self.assertNotIn("zmod_nfc_name", value)
 

@@ -5,6 +5,6 @@
   "description": "NFC/RFID filament tags and Spoolman QR labels: scan a spool, pick the tool, and its AFC lane gets the material, color and Spoolman spool.",
   "author": "DIEHARDave",
   "homepage": "https://github.com/DIEHARDave/lanetag-klipper",
-  "klippy_extras": ["klipper/ff_nfc.py"],
-  "klipper_config": "ff_nfc.cfg"
+  "klippy_extras": ["klipper/lanetag_klipper.py"],
+  "klipper_config": "lanetag_klipper.cfg"
 }

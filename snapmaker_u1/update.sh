@@ -21,7 +21,7 @@
 #
 # FORCE=1 installs again even when that version is already installed.
 # Your settings are not touched: they live in
-# extended/klipper/lanetag_nfc.cfg, outside this folder. If install.sh
+# extended/klipper/lanetag_klipper.cfg, outside this folder. If install.sh
 # fails, the previous copy is put back.
 
 set -e

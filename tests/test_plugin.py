@@ -6,8 +6,8 @@ import unittest
 
 from helpers import text_record, type2_tag
 
-from ffnfc import klipper_plugin
-from ffnfc.platforms import zmod
+from lanetag import klipper_plugin
+from lanetag.platforms import zmod
 
 
 class CommandError(Exception):
@@ -190,7 +190,7 @@ def make_plugin(options=None, tools=1, palette=None, afclite=False, zmod_afc=Non
     printer = FakePrinter(objects)
     # No lane_data writes to a Moonraker that is not there.
     options = dict({"lane_data": False}, **(options or {}))
-    plugin = klipper_plugin.FfNfc(FakeConfig(printer, options))
+    plugin = klipper_plugin.LaneTagKlipper(FakeConfig(printer, options))
     plugin.platform.zmod_color = objects["zmod_color"]
     return plugin, gcode, objects
 
@@ -336,7 +336,7 @@ class PluginTest(unittest.TestCase):
         gcode.commands["NFC_ASSIGN"](FakeGcmd(gcode, SLOT=1))
         self.assertEqual(gcode.in_command, [
             "CHANGE_ZCOLOR SLOT=1 HEX=445566 TYPE=PETG SILENT=1",
-            "SAVE_VARIABLE VARIABLE=ff_nfc_slot1_spool VALUE=8"])
+            "SAVE_VARIABLE VARIABLE=lanetag_slot1_spool VALUE=8"])
         self.assertEqual(objects["webhooks"].calls, [("spoolman_set_active_spool", {"spool_id": 8})])
 
     def test_creator5_palette_and_labels(self):
@@ -415,7 +415,7 @@ class PluginTest(unittest.TestCase):
                 return spools
 
         fake = FakeSpoolman()
-        from ffnfc.spoolman import Spoolman
+        from lanetag.spoolman import Spoolman
         fake.find_spools_by_filament = lambda f: Spoolman.find_spools_by_filament(fake, f)
         plugin.spoolman = fake
         payload = b'{"protocol":"openspool","brand":"Snapmaker","type":"PLA","color_hex":"6600CC"}'
@@ -438,12 +438,12 @@ class PluginTest(unittest.TestCase):
         self.assertIn("2 spools match", scan.spoolman_note)
 
     def test_native_spoolman_tag_matches(self):
-        from ffnfc.spoolman import spool_uids
+        from lanetag.spoolman import spool_uids
         spool = {"id": 76, "extra": {}, "tags": [{"uid": "531c89bc520001", "added": "2026-10-27T20:45:35Z"}]}
         self.assertEqual(spool_uids(spool), ["531C89BC520001"])
 
     def test_bind_links_native_tag_and_card_uids(self):
-        from ffnfc.spoolman import Spoolman, SpoolmanError
+        from lanetag.spoolman import Spoolman, SpoolmanError
         calls = []
 
         class Fake(Spoolman):
@@ -483,14 +483,14 @@ class PluginTest(unittest.TestCase):
         # reads card_uids, so it is still written there.
         del calls[:]
         spool = {"id": 110, "extra": {"card_uids": '""'}, "tags": [{"uid": "04a32658d82a81"}]}
-        from ffnfc.spoolman import is_bound
+        from lanetag.spoolman import is_bound
         self.assertFalse(is_bound(spool, "04A32658D82A81"))
         Fake().bind_uid(spool, "04A32658D82A81")
         self.assertIn(("PATCH", "/v1/spool/110", {"extra": {"card_uids": '"04A32658D82A81"'}}), calls)
 
     def test_created_spool_links_native_tag(self):
-        from ffnfc.spoolman import Spoolman
-        from ffnfc.tag import Filament
+        from lanetag.spoolman import Spoolman
+        from lanetag.tag import Filament
         calls = []
 
         class Fake(Spoolman):
@@ -511,8 +511,8 @@ class PluginTest(unittest.TestCase):
         self.assertEqual(calls[-1], ("POST", "/v1/spool/78/tag", {"uid": "04EFF6", "format": "openspool"}))
 
     def test_tag_format_matches_lanetag(self):
-        from ffnfc.spoolman import tag_format
-        from ffnfc.tag import Filament
+        from lanetag.spoolman import tag_format
+        from lanetag.tag import Filament
         self.assertEqual(tag_format("mifare_classic", Filament("Snapmaker", material="PLA")), "snapmaker")
         self.assertEqual(tag_format("type2", Filament("Text", material="PLA")), "ntag")
         self.assertEqual(tag_format("type5", None), "iso15693")
@@ -553,7 +553,7 @@ class PluginTest(unittest.TestCase):
         self.assertEqual(len(popups), 2)
 
     def test_spool_title_drops_repeated_words(self):
-        from ffnfc.spoolman import spool_title
+        from lanetag.spoolman import spool_title
         spool = {"id": 15, "filament": {"vendor": {"name": "Snapmaker"}, "material": "PLA",
                                         "name": "PLA SnapSpeed"}}
         self.assertEqual(spool_title(spool), "Snapmaker PLA SnapSpeed")
@@ -717,7 +717,7 @@ class QrScanTest(unittest.TestCase):
         finally:
             klipper_plugin.subprocess.Popen = original
         command, kw = started[0]
-        self.assertEqual(command[1:3], ["-m", "ffnfc.camera"])
+        self.assertEqual(command[1:3], ["-m", "lanetag.camera"])
         self.assertIn("/opt/ffmpeg", command)
         self.assertEqual(command[command.index("--time") + 1], "8")
         self.assertEqual(kw["cwd"], klipper_plugin.PACKAGE_DIR)
@@ -806,9 +806,9 @@ class LaneDataProducerTest(unittest.TestCase):
                             ("off", "off"), (None, "auto")):
             options = {} if value is None else {"lane_data": value}
             config = FakeConfig(None, options)
-            self.assertEqual(klipper_plugin.FfNfc._lane_data_mode(config), mode)
+            self.assertEqual(klipper_plugin.LaneTagKlipper._lane_data_mode(config), mode)
         with self.assertRaises(ConfigError):
-            klipper_plugin.FfNfc._lane_data_mode(FakeConfig(None, {"lane_data": "sometimes"}))
+            klipper_plugin.LaneTagKlipper._lane_data_mode(FakeConfig(None, {"lane_data": "sometimes"}))
 
     def test_status_names_the_producer(self):
         plugin, gcode, objects = make_plugin()

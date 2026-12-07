@@ -1,7 +1,9 @@
-[update_manager ff_nfc]
+# Zmod: the update entry, the plugin folder and its .cfg share Zmod's
+# plugin name, lanetag_klipper (ff_nfc up to v0.11).
+[update_manager lanetag_klipper]
 type: git_repo
 channel: stable
-path: /root/printer_data/config/mod_data/plugins/ff_nfc
+path: /root/printer_data/config/mod_data/plugins/lanetag_klipper
 origin: https://github.com/DIEHARDave/lanetag-klipper.git
 is_system_service: False
 primary_branch: main

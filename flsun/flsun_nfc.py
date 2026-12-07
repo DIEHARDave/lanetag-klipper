@@ -1,10 +1,10 @@
-# Klipper extras entry point for LaneTag for Klipper on the FLSUN T1 / T1 Pro
-# ([flsun_nfc], the "flsun" platform). Formerly FLSUN_NFC; the section name
-# stays, so existing settings keep working.
-#
-# flsun/install.sh links this file into Klipper's klippy/extras directory.
-# The code lives in the repository (the ffnfc package under python/), found
-# through this file's real path.
+# LaneTag for Klipper under its old name, [flsun_nfc] (up to v0.11; see
+# python/lanetag/names.py), for installs made before v0.12: their config
+# still includes flsun_nfc.cfg and links this file into klippy/extras. The
+# plugin then runs under the old name once and moves the install to
+# [lanetag_klipper] (flsun/lanetag_klipper.py), and Klipper restarts. A
+# [flsun_nfc] section left beside [lanetag_klipper] only holds
+# settings, which [lanetag_klipper] uses.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import os
@@ -16,11 +16,22 @@ if _PACKAGE_DIR not in sys.path:
     sys.path.insert(0, _PACKAGE_DIR)
 
 
+class _Settings(object):
+    """[flsun_nfc] beside [lanetag_klipper]: [lanetag_klipper] takes its settings
+    (klipper_plugin.merge_legacy_sections); this only marks them used."""
+
+    def __init__(self, config):
+        for option in config.get_prefix_options(""):
+            config.get(option)
+
+
 def load_config(config):
+    if config.has_section("lanetag_klipper"):
+        return _Settings(config)
     # Klipper keeps imported modules across RESTART. Drop the package each
-    # time so an update takes effect on the next RESTART.
+    # time so a plugin update takes effect on the next RESTART.
     for name in list(sys.modules):
-        if name == "ffnfc" or name.startswith("ffnfc."):
+        if name == "lanetag" or name.startswith("lanetag."):
             del sys.modules[name]
-    from ffnfc import klipper_plugin
+    from lanetag import klipper_plugin
     return klipper_plugin.load_config(config, "flsun")

@@ -5,7 +5,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "python"))
 
-from ffnfc.tag import Tag  # noqa: E402
+from lanetag.tag import Tag  # noqa: E402
 
 
 def ndef_record(tnf, rtype, payload, first=True, last=True):

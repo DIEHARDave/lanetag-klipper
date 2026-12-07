@@ -14,15 +14,18 @@ FUNCTIONS_FILE=/usr/local/share/firmware-config/functions/16_settings_lanetag_kl
 
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
 
-rm -f "${KLIPPER_DIR}/klippy/extras/ff_nfc.py"
+rm -f "${KLIPPER_DIR}/klippy/extras/lanetag_klipper.py" "${KLIPPER_DIR}/klippy/extras/ff_nfc.py"
 rm -f "${EXTENDED}/klipper/lanetag_macros.cfg"
 if [ -f "$FUNCTIONS_FILE" ]; then
     rm -f "$FUNCTIONS_FILE"
     /etc/init.d/S99firmware-config restart > /dev/null 2>&1 || true
 fi
-if [ -f "${EXTENDED}/klipper/lanetag_nfc.cfg" ]; then
-    mv "${EXTENDED}/klipper/lanetag_nfc.cfg" "${EXTENDED}/lanetag_nfc.cfg.removed"
-fi
+# lanetag_nfc.cfg: its name up to v0.11.
+for cfg in lanetag_klipper.cfg lanetag_nfc.cfg; do
+    if [ -f "${EXTENDED}/klipper/${cfg}" ]; then
+        mv "${EXTENDED}/klipper/${cfg}" "${EXTENDED}/${cfg}.removed"
+    fi
+done
 
 before=openrfid
 [ -s "${REPO_DIR}/.rfid_before_install" ] && before=$(cat "${REPO_DIR}/.rfid_before_install")
@@ -42,4 +45,4 @@ fi
 /etc/init.d/S59rfid-support restart
 /etc/init.d/S60klipper restart
 /etc/init.d/S99openrfid start || true
-echo "Done. Your settings were kept in ${EXTENDED}/lanetag_nfc.cfg.removed"
+echo "Done. Your settings were kept in ${EXTENDED}/lanetag_klipper.cfg.removed"

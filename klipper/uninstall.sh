@@ -15,27 +15,31 @@ msg() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 [ "$(id -u)" -ne 0 ] || { echo "run as the user Klipper runs as, not root" >&2; exit 1; }
 
 msg "Removing the Klipper module and config include"
-rm -f "${KLIPPER_DIR}/klippy/extras/ff_nfc.py"
-if [ -f "$PRINTER_CFG" ] && grep -qx '\[include ff_nfc\.cfg\]' "$PRINTER_CFG"; then
-    cp "$PRINTER_CFG" "${PRINTER_CFG}.ff_nfc-uninstall.bak"
-    grep -vx '\[include ff_nfc\.cfg\]' "${PRINTER_CFG}.ff_nfc-uninstall.bak" > "$PRINTER_CFG"
+# ff_nfc: the names up to v0.11.
+rm -f "${KLIPPER_DIR}/klippy/extras/lanetag_klipper.py" "${KLIPPER_DIR}/klippy/extras/ff_nfc.py"
+INCLUDES='\[include \(lanetag_klipper\|ff_nfc\)\.cfg\]'
+if [ -f "$PRINTER_CFG" ] && grep -qx "$INCLUDES" "$PRINTER_CFG"; then
+    cp "$PRINTER_CFG" "${PRINTER_CFG}.lanetag_klipper-uninstall.bak"
+    grep -vx "$INCLUDES" "${PRINTER_CFG}.lanetag_klipper-uninstall.bak" > "$PRINTER_CFG"
 fi
-# A symlink into the clone; your own [ff_nfc] settings elsewhere stay.
-[ -L "${CONFIG_DIR}/ff_nfc.cfg" ] && rm -f "${CONFIG_DIR}/ff_nfc.cfg"
+# Symlinks into the clone; your own [lanetag_klipper] settings elsewhere stay.
+for cfg in lanetag_klipper.cfg ff_nfc.cfg; do
+    [ -L "${CONFIG_DIR}/${cfg}" ] && rm -f "${CONFIG_DIR}/${cfg}"
+done
 
 msg "Removing the Moonraker update manager entry"
 # lanetag-nfc.conf: the name up to v0.9.0.
 if [ -f "$MOONRAKER_CONF" ] && grep -qx '\[include lanetag-\(klipper\|nfc\)\.conf\]' "$MOONRAKER_CONF"; then
-    cp "$MOONRAKER_CONF" "${MOONRAKER_CONF}.ff_nfc-uninstall.bak"
-    grep -vx '\[include lanetag-\(klipper\|nfc\)\.conf\]' "${MOONRAKER_CONF}.ff_nfc-uninstall.bak" > "$MOONRAKER_CONF"
+    cp "$MOONRAKER_CONF" "${MOONRAKER_CONF}.lanetag_klipper-uninstall.bak"
+    grep -vx '\[include lanetag-\(klipper\|nfc\)\.conf\]' "${MOONRAKER_CONF}.lanetag_klipper-uninstall.bak" > "$MOONRAKER_CONF"
 fi
 rm -f "${CONFIG_DIR}/lanetag-klipper.conf" "${CONFIG_DIR}/lanetag-nfc.conf"
 
 msg "Removing the udev rule"
-sudo rm -f /etc/udev/rules.d/99-lanetag-nfc.rules
+sudo rm -f /etc/udev/rules.d/99-lanetag-klipper.rules /etc/udev/rules.d/99-lanetag-nfc.rules
 sudo udevadm control --reload-rules
 
 msg "Restarting Moonraker and Klipper"
 sudo systemctl restart moonraker
 sudo systemctl restart klipper
-msg "Done. Remove any [ff_nfc] section you added yourself."
+msg "Done. Remove any [lanetag_klipper] (or old [ff_nfc]) section you added yourself."
