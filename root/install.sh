@@ -35,4 +35,8 @@ cp S50ff_nfc $ROOTDIR/init.d/S50ff_nfc.new
 chmod 755 $ROOTDIR/init.d/S50ff_nfc.new
 mv $ROOTDIR/init.d/S50ff_nfc.new $ROOTDIR/init.d/S50ff_nfc
 $ROOTDIR/init.d/S50ff_nfc start
+# The screen plugin, once, if HelixScreen is here (see install-screen.sh in
+# the plugin's own folder).
+SCREEN_SH=/data/ad5x/plugins/ff_nfc/install-screen.sh
+[ -f $SCREEN_SH ] && sh $SCREEN_SH /home/klipper/printer_data/config || true
 echo "LaneTag for Klipper: USB watcher started; plug the reader in (or replug it) and run NFC_STATUS"

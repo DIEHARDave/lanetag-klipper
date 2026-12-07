@@ -78,6 +78,9 @@ zmod_install() {
     fi
 
     echo "ff_nfc installed"
+
+    # The screen plugin, once, if HelixScreen is here (see install-screen.sh).
+    sh "$PLUGIN_DIR/install-screen.sh" /opt/config || true
 }
 
 kiln_install() {

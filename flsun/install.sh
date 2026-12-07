@@ -96,6 +96,9 @@ if grep -q '^\[include flsun_nfc\.conf\]' "$MOONRAKER_CONF"; then
 fi
 rm -f "${CONFIG_DIR}/flsun_nfc.conf"
 
+# The screen plugin, once, if HelixScreen is here (see install-screen.sh).
+sh "${REPO_DIR}/install-screen.sh" "$CONFIG_DIR" || true
+
 msg "Restarting Moonraker and Klipper"
 sudo systemctl restart moonraker
 state=$(curl -s -m 5 "http://127.0.0.1:7125/printer/objects/query?print_stats=state" \

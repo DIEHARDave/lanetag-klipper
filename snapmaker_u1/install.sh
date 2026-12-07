@@ -85,6 +85,9 @@ esac
 /etc/init.d/S99openrfid stop || true
 /etc/init.d/S59rfid-support restart
 
+# The screen plugin, once, if HelixScreen is here (see install-screen.sh).
+sh "${REPO_DIR}/install-screen.sh" /home/lava/printer_data/config || true
+
 msg "Restarting Klipper"
 /etc/init.d/S60klipper restart
 

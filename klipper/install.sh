@@ -89,6 +89,9 @@ if ! grep -q '^\[include lanetag-klipper\.conf\]' "$MOONRAKER_CONF"; then
     printf '\n[include lanetag-klipper.conf]\n' >> "$MOONRAKER_CONF"
 fi
 
+# The screen plugin, once, if HelixScreen is here (see install-screen.sh).
+sh "${REPO_DIR}/install-screen.sh" "$CONFIG_DIR" || true
+
 msg "Restarting Moonraker and Klipper"
 sudo systemctl restart moonraker
 state=$(curl -s -m 5 "http://127.0.0.1:7125/printer/objects/query?print_stats=state" 2> /dev/null \
