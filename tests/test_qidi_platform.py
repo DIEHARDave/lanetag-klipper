@@ -12,6 +12,11 @@ from lanetag import klipper_plugin
 from lanetag.platforms import qidi as platform
 
 
+class FakeSaveVariables(object):
+    def __init__(self, values):
+        self.allVariables = dict(values)
+
+
 class QidiPlatformTest(unittest.TestCase):
     def catalog(self):
         """A QIDI filament-0.4.json stand-in; its path for filament_db."""
@@ -33,10 +38,11 @@ class QidiPlatformTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, os.path.dirname(path), True)
         return path
 
-    def make_plugin(self, options=None, vo=False):
+    def make_plugin(self, options=None, vo=False, save_values=None):
         gcode, webhooks = base.FakeGcode(), base.FakeWebhooks()
         objects = {"gcode": gcode, "webhooks": webhooks,
-                   "filament_switch_sensor filament_switch_sensor": base.FakeSensor()}
+                   "filament_switch_sensor filament_switch_sensor": base.FakeSensor(),
+                   "save_variables": FakeSaveVariables(save_values or {})}
         if vo:
             objects["vo_spoolman"] = object()
         printer = base.FakePrinter(objects)
@@ -166,6 +172,40 @@ class QidiPlatformTest(unittest.TestCase):
         plugin._handle_scan(self.spool_scan(plugin, vendor="QIDI"))
         self.assertIn("External spool (slot 16): QIDI QFA00",
                       plugin.platform.status_lines())
+
+    def test_nfc_clear_deregisters_through_vo(self):
+        plugin, gcode, webhooks = self.make_plugin(vo=True)
+        plugin.bind_card_uid = False
+        self.assertEqual(plugin._handle_scan(self.spool_scan(plugin)), "assigned")
+        self.assertIn("VO_SPOOLMAN_SLOT SLOT=16 SPOOL=20", gcode.scripts)
+        self.assertTrue(plugin.assigned)
+        gcode.commands["NFC_CLEAR"](base.FakeGcmd())
+        self.assertIn("VO_SPOOLMAN_SLOT SLOT=16 SPOOL=0", gcode.scripts)
+        self.assertEqual(webhooks.calls,
+                         [("spoolman_set_active_spool", {"spool_id": None})])
+        self.assertFalse(plugin.assigned)
+
+    def test_out_of_band_preset_edit_is_flagged(self):
+        plugin, _, _ = self.make_plugin(vo=True,
+                                        save_values={"filament_slot16": "'QFA90'"})
+        plugin.bind_card_uid = False
+        plugin._handle_scan(self.spool_scan(plugin))
+        self.assertIsNone(plugin.platform.state_event(True))
+        variables = plugin.printer.objects["save_variables"].allVariables
+        variables["filament_slot16"] = "'QFG91'"      # edited outside LaneTag
+        self.assertEqual(plugin.platform.state_event(True), "edited")
+        self.assertIsNone(plugin.platform.state_event(False))   # unassigned: silent
+
+    def test_lifecycle_check_clears_on_the_edit(self):
+        plugin, gcode, webhooks = self.make_plugin(vo=True,
+                                                   save_values={"filament_slot16": "'QFA90'"})
+        plugin.bind_card_uid = False
+        plugin._handle_scan(self.spool_scan(plugin))
+        variables = plugin.printer.objects["save_variables"].allVariables
+        variables["filament_slot16"] = "'QFG91'"
+        plugin._lifecycle_check()
+        self.assertIn("VO_SPOOLMAN_SLOT SLOT=16 SPOOL=0", gcode.scripts)
+        self.assertFalse(plugin.assigned)
 
 
 if __name__ == "__main__":

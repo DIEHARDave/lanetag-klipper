@@ -63,6 +63,9 @@ REMOTE_ENDPOINTS = ("scan", "assign", "cancel", "info", "screen")
 # The Klipper object's second name, for consumers from before the rename.
 OLD_OBJECT_NAME = "ff_nfc"
 INSERT_POLL = 1.0
+# Seconds between lifecycle checks (unload, out-of-band preset edits) in
+# the reader thread.
+LIFECYCLE_POLL = 2.0
 # Larger "spool IDs" on tags are not Spoolman's (Spoolman counts from 1).
 MAX_SPOOLMAN_ID = 10 ** 7
 # Moonraker registers its Spoolman remote method some seconds after Klipper
@@ -223,6 +226,8 @@ class LaneTagKlipper(object):
         self.reader_details = {}     # {"type", "port"} of the open reader
         self.last = None             # last Scan
         self.pending = None          # Scan waiting for a slot
+        self.assigned = False        # a spool assignment is in force
+        self._lifecycle_last = 0.0
         self.prompt_open = False
         self._prompt_deadline = None
         self._choices = None         # the slots offered for the pending scan
@@ -254,6 +259,8 @@ class LaneTagKlipper(object):
                 ("NFC_ASSIGN", "Assign the scanned spool to a slot: NFC_ASSIGN SLOT=<n>"
                                " or LANE=<lane>"),
                 ("NFC_CANCEL", "Dismiss the NFC slot prompt"),
+            ("NFC_CLEAR", "De-register the loaded spool: clears the slot binding"
+                          " and the active spool (the preset stays)"),
                 ("NFC_PROMPT", "Show the slot prompt for the last scanned tag again"),
                 ("NFC_SCREEN", "A printer screen shows the slot picker instead of the web"
                                " prompt: NFC_SCREEN CLIENT=<name> LEASE=<s> (0 ends it)"),
@@ -467,6 +474,12 @@ class LaneTagKlipper(object):
                 last_error = None
                 self._post(self._reader_changed, "connected", reader.describe(), "",
                            reader_details(reader))
+            if time.time() - self._lifecycle_last >= LIFECYCLE_POLL:
+                self._lifecycle_last = time.time()
+                # Marshalled to the reactor: the clear's run_script cannot
+                # run from this thread ("cannot switch to a different
+                # thread").
+                self._post(self._lifecycle_check)
             try:
                 if self._rescan.is_set():
                     self._rescan.clear()
@@ -949,6 +962,7 @@ class LaneTagKlipper(object):
             raise self.printer.command_error("NFC: there is no slot %d" % slot_number)
         label = self._slot_label(slots, slot_number)
         self.platform.assign(scan, slot_number, slots, label, respond, run_gcode)
+        self.assigned = True
 
     def _lane_info(self, scan, material, color):
         """What lane_data gets about a scanned spool in a slot."""
@@ -1058,6 +1072,44 @@ class LaneTagKlipper(object):
 
     def cmd_NFC_CANCEL(self, gcmd):
         self._close_prompt()
+
+    def cmd_NFC_CLEAR(self, gcmd):
+        self._lifecycle_check("manual", self.gcode.run_script_from_command)
+
+    def _lifecycle_check(self, reason=None, run_gcode=None):
+        """Worker thread + NFC_CLEAR: drop the assignment when the platform
+        reports a lifecycle event ("unloaded", "edited") or on request.
+        The slot 16 preset (or the platform's equivalent state) stays; only
+        the Spoolman side clears. run_gcode must match the calling context:
+        gcode.run_script from this worker thread, run_script_from_command
+        from a G-code handler (a plain run_script nested in a command
+        wedges the script runner)."""
+        if reason is None:
+            if not self.assigned or self._printing():
+                return
+            reason = self.platform.state_event(True)
+            if not reason:
+                return
+        slots = self._slots()
+        label = self._slot_label(slots, 1) if slots["slots"] else "the printer"
+
+        def respond(message):
+            self.gcode.respond_info(message)
+
+        try:
+            self.platform.clear_assignment(label, respond,
+                                           run_gcode or self.gcode.run_script)
+        except Exception as exc:
+            self.gcode.respond_info("NFC: %s" % exc)
+            return
+        self.assigned = False
+        messages = {
+            "unloaded": "NFC: filament unloaded; the spool assignment was cleared",
+            "edited": "NFC: the preset changed outside LaneTag; the spool assignment"
+                      " was cleared",
+        }
+        if reason in messages:
+            self.gcode.respond_info(messages[reason])
 
     def cmd_NFC_PROMPT(self, gcmd):
         if self.last is None:

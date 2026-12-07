@@ -89,6 +89,32 @@ class QidiPlatform(KlipperPlatform):
     def vo_spoolman(self):
         return self.printer.lookup_object("vo_spoolman", None) is not None
 
+    def state_event(self, assigned):
+        """Also flag an out-of-band preset edit: the saved slot 16 catalog ID
+        moved to something this plugin did not write (the QIDI UI's own
+        filament change), so the bound spool no longer matches."""
+        event = KlipperPlatform.state_event(self, assigned)
+        if event or not assigned:
+            return event
+        variables = getattr(self.printer.lookup_object("save_variables", None),
+                            "allVariables", None) or {}
+        saved = variables.get("filament_slot16")
+        if saved is None:
+            return None
+        return "edited" if str(saved).strip("'\"") != (self.filament_id or "") else None
+
+    def clear_assignment(self, label, respond, run_gcode):
+        if self.vo_spoolman():
+            run_gcode("VO_SPOOLMAN_SLOT SLOT=%d SPOOL=0" % SLOT)
+            # VO's sync goes dormant when its last binding clears and leaves
+            # the previously active spool in place; null it so nothing books
+            # usage against it.
+            self.core._set_active_spool(None)
+            self._active_spool = None
+            respond("NFC: %s de-registered; slot %d has no spool" % (label, SLOT))
+            return
+        KlipperPlatform.clear_assignment(self, label, respond, run_gcode)
+
     def slot_label(self, slots, n):
         return "The external spool"
 
