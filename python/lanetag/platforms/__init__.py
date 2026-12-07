@@ -2,15 +2,16 @@
 set, lane_data, camera defaults and status checks. Each entry file names
 its platform (lanetag_klipper.py: zmod, extras/lanetag_klipper.py: kiln,
 klipper/lanetag_klipper.py: any other Klipper printer, flsun/lanetag_klipper.py:
-the FLSUN T1, snapmaker_u1/lanetag_klipper.py: the Snapmaker U1; the ff_nfc.py
-and flsun_nfc.py beside them load installs from before v0.12)."""
-
-from . import flsun, kiln, klipper, snapmaker_u1, zmod
+the FLSUN T1, qidi/lanetag_klipper.py: Qidi printers on Valve Oil,
+snapmaker_u1/lanetag_klipper.py: the Snapmaker U1; the ff_nfc.py and
+flsun_nfc.py beside them load installs from before v0.12)."""
+from . import flsun, kiln, klipper, qidi, snapmaker_u1, zmod
 
 MODULES = {"zmod": zmod, "kiln": kiln, "klipper": klipper, "flsun": flsun,
-           "snapmaker_u1": snapmaker_u1}
+           "qidi": qidi, "snapmaker_u1": snapmaker_u1}
 CLASSES = {"zmod": zmod.ZmodPlatform, "kiln": kiln.KilnPlatform,
            "klipper": klipper.KlipperPlatform, "flsun": flsun.FlsunPlatform,
+           "qidi": qidi.QidiPlatform,
            "snapmaker_u1": snapmaker_u1.SnapmakerU1Platform}
 
 
