@@ -6,6 +6,11 @@
 #
 #   bash /oem/printer_data/lanetag-klipper/snapmaker_u1/update.sh
 #
+# First install (nothing on the printer yet), as root:
+#
+#   curl -fsSL https://raw.githubusercontent.com/DIEHARDave/lanetag-klipper/main/snapmaker_u1/update.sh \
+#     | REPO_DIR=/oem/printer_data/lanetag-klipper bash -s release
+#
 # Channels:
 #   release (default)  the newest release (vX.Y.Z tag; GitHub's "latest",
 #                      which leaves drafts and pre-releases out)
@@ -22,7 +27,10 @@
 set -e
 
 REPO=DIEHARDave/lanetag-klipper
-REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Piped into bash (first install) there is no script folder: REPO_DIR says where.
+if [ -z "${REPO_DIR:-}" ]; then
+    REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+fi
 STAMP=.installed_version
 # Files in the folder that install.sh writes and uninstall.sh reads.
 KEEP=".rfid_before_install .debug_set_by_install $STAMP"
@@ -100,7 +108,9 @@ main() {
     chown -R lava:lava "$top" 2> /dev/null || true
 
     msg "Swapping in the new copy"
-    mv "$REPO_DIR" "$old"
+    if [ -d "$REPO_DIR" ]; then
+        mv "$REPO_DIR" "$old"
+    fi
     mv "$top" "$REPO_DIR"
     sync
 
@@ -108,6 +118,9 @@ main() {
         rm -rf "$old"
         msg "LaneTag for Klipper ${version} installed."
     else
+        if [ ! -d "$old" ]; then
+            die "install.sh failed; the download is left in ${REPO_DIR}"
+        fi
         printf '\033[1;31mERROR:\033[0m %s\n' "install.sh failed; putting ${installed:-the previous copy} back" >&2
         rm -rf "$REPO_DIR"
         mv "$old" "$REPO_DIR"
