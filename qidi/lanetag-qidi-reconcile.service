@@ -1,0 +1,18 @@
+# LaneTag for Klipper: re-applies the qidi install (module link, config
+# symlinks and includes, reconcile unit, udev rule, plugdev group) at
+# boot, so QIDI firmware updates that wipe printer.cfg or the extras link
+# self-heal before Klipper starts. qidi/install.sh renders the paths and
+# enables this unit.
+[Unit]
+Description=LaneTag for Klipper: re-apply the qidi install
+Before=klipper.service
+
+[Service]
+Type=oneshot
+Environment=REPO_DIR=@REPO_DIR@
+Environment=PRINTER_DATA=@PRINTER_DATA@
+Environment=KLIPPER_DIR=@KLIPPER_DIR@
+ExecStart=@REPO_DIR@/qidi/reconcile.sh
+
+[Install]
+WantedBy=multi-user.target
