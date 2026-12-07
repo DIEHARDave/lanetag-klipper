@@ -34,22 +34,25 @@ if [ -e "$CONFIG_DIR/helixscreen/plugins/lanetag" ]; then
 fi
 
 msg "installing the screen plugin (LANETAG_SCREEN=no skips it)"
-if command -v curl > /dev/null 2>&1; then
-    get() { curl -fsSL "$SCRIPT"; }
-elif [ -x "$ZMOD_ROOT/usr/bin/curl" ]; then
-    get() { chroot "$ZMOD_ROOT" curl -fsSL "$SCRIPT"; }
-elif command -v python3 > /dev/null 2>&1; then
-    # Kiln OS: busybox wget there has no HTTPS.
-    get() { python3 -c 'import sys, urllib.request; sys.stdout.buffer.write(urllib.request.urlopen(sys.argv[1], timeout=60).read())' "$SCRIPT"; }
-elif command -v wget > /dev/null 2>&1; then
-    get() { wget -q -O - "$SCRIPT"; }
-else
-    msg "no curl, python3 or wget: not installed. See https://github.com/DIEHARDave/lanetag-helixscreen"
-    exit 0
-fi
+# Each way to download, in turn, until one works: some printers have one
+# that can't do HTTPS to GitHub (the Creator 5's system curl has no CA
+# certificates, Zmod's busybox wget fails, Kiln OS's wget has no HTTPS).
+get() {   # get FILE
+    if command -v curl > /dev/null 2>&1 && curl -fsSL "$SCRIPT" > "$1" 2> /dev/null; then
+        return 0
+    fi
+    # Zmod: the curl in Zmod's own root can.
+    if [ -x "$ZMOD_ROOT/usr/bin/curl" ] && chroot "$ZMOD_ROOT" curl -fsSL "$SCRIPT" > "$1" 2> /dev/null; then
+        return 0
+    fi
+    if command -v python3 > /dev/null 2>&1 && python3 -c 'import sys, urllib.request; sys.stdout.buffer.write(urllib.request.urlopen(sys.argv[1], timeout=60).read())' "$SCRIPT" > "$1" 2> /dev/null; then
+        return 0
+    fi
+    command -v wget > /dev/null 2>&1 && wget -q -O "$1" "$SCRIPT" 2> /dev/null
+}
 
 TMP=$(mktemp "${TMPDIR:-/tmp}/lanetag-screen.XXXXXX") || exit 0
-if get > "$TMP" && [ -s "$TMP" ] && CONFIG_DIR="$CONFIG_DIR" sh "$TMP"; then
+if get "$TMP" &&[ -s "$TMP" ] && CONFIG_DIR="$CONFIG_DIR" sh "$TMP"; then
     : > "$MARK" 2> /dev/null
 else
     msg "not installed (no network?). It is tried again at the next install or update."
