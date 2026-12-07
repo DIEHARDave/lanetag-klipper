@@ -54,7 +54,9 @@ def open_reader(kind="auto", device="", baud=115200, ccid_match="",
     if kind in ("auto", "ccid", "acr1552u", "acr122u"):
         match = ccid_match
         if not match and kind in ("acr1552u", "acr122u"):
-            match = kind
+            # The product strings drop the trailing "U" ("ACS ACR1552"), so
+            # match the reader family, not the type name.
+            match = kind[:-1]
         for dev in ccid.find_devices(match):
             reader = ccid.CcidReader(dev, keysets_for_uid)
             try:
