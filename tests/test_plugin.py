@@ -661,6 +661,23 @@ class QrScanTest(unittest.TestCase):
         self.assertEqual(gcode.raw[-1], "// action:prompt_end")
         self.assertFalse(plugin._qr_prompt)
 
+    def test_screen_shows_the_scan_without_a_prompt(self):
+        plugin, gcode, _ = make_plugin()
+        gcode.commands["NFC_SCREEN"](FakeGcmd(gcode, CLIENT="helixscreen", LEASE=90))
+        process = FakeProcess(b'{"error": "no QR code found"}\n')
+        original = klipper_plugin.subprocess.Popen
+        klipper_plugin.subprocess.Popen = lambda command, **kw: process
+        try:
+            gcode.commands["NFC_QR_SCAN"](FakeGcmd(gcode, TIME=5))
+            plugin._qr_wait(process, 5)
+        finally:
+            klipper_plugin.subprocess.Popen = original
+        self.assertFalse([r for r in gcode.raw if "prompt_" in r])
+        self.assertFalse(plugin._qr_prompt)
+        status = plugin.get_status(plugin.reactor.monotonic())
+        self.assertFalse(status["qr_scanning"])
+        self.assertEqual(status["qr_error"], "No QR code found")
+
     def test_camera_process_crash(self):
         plugin, gcode, _ = make_plugin()
         process = FakeProcess(b"", b"Traceback ...\nImportError: boom\n")

@@ -232,6 +232,7 @@ class FfNfc(object):
         self._slot_cond = threading.Condition()
         self._qr_process = None      # camera child process while scanning
         self._qr_prompt = False      # the "hold the label up" prompt is shown
+        self._qr_error = ""          # why the last camera scan found nothing
         # NFC_WRITE: the job the reader thread writes onto the next tag, and
         # what the status shows about it.
         self._write_job = None
@@ -1134,11 +1135,15 @@ class FfNfc(object):
         except OSError as exc:
             raise gcmd.error("NFC: could not start the camera scan: %s" % exc)
         self._qr_process = process
-        self._prompt("prompt_begin NFC: QR label")
-        self._prompt("prompt_text Hold the spool's QR label up to the camera (%d s)" % seconds)
-        self._prompt("prompt_footer_button Cancel|NFC_QR_CANCEL|error")
-        self._prompt("prompt_show")
-        self._qr_prompt = True
+        self._qr_error = ""
+        # A printer screen holding the lease shows the scan itself (its QR
+        # button turns into Stop QR): no second dialog on top of it.
+        if not self._screen_active():
+            self._prompt("prompt_begin NFC: QR label")
+            self._prompt("prompt_text Hold the spool's QR label up to the camera (%d s)" % seconds)
+            self._prompt("prompt_footer_button Cancel|NFC_QR_CANCEL|error")
+            self._prompt("prompt_show")
+            self._qr_prompt = True
         gcmd.respond_info("NFC: looking for a QR label for %d s" % seconds)
         thread = threading.Thread(target=self._qr_wait, args=(process, seconds),
                                   name="ff_nfc camera")
@@ -1184,6 +1189,9 @@ class FfNfc(object):
             self._handle_scan(scan)
             return
         self.gcode.respond_info("NFC: %s" % error)
+        self._qr_error = error[:1].upper() + error[1:]
+        if self._screen_active():
+            return                   # the screen shows qr_error itself
         # Say so on the screen too, where the scan was started.
         self._prompt("prompt_begin NFC: QR label")
         self._prompt("prompt_text %s" % (error[:1].upper() + error[1:]).replace("|", "/"))
@@ -1412,6 +1420,9 @@ class FfNfc(object):
             "error": self.reader_error,
             "pending": self.pending is not None,
             "qr_scanning": self._qr_process is not None,
+            # Why the last camera scan found nothing ("" once one starts),
+            # for a printer screen that shows the scan without the prompt.
+            "qr_error": self._qr_error,
             "last": self.last.summary() if self.last is not None else None,
             # The printer screen holding the slot prompt, and what it offers.
             "screen": self._screen if self._screen_active(eventtime) else "",
