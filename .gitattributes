@@ -3,7 +3,6 @@
 *.py text eol=lf
 *.cfg text eol=lf
 *.bin binary
-root/* text eol=lf
 klipper/* text eol=lf
 flsun/* text eol=lf
 snapmaker_u1/* text eol=lf

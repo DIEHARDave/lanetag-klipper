@@ -20,15 +20,14 @@ uses IFS_SET_MATERIAL, which AFC_IFS copies into the lane.
 
 Kiln OS's own kernel (ad5x.kernel=own) has the USB serial drivers, gives
 group dialout the /dev/ttyUSB* and ttyACM* nodes and group klipper CCID
-readers: readers need nothing more there. The root part (root/, Kiln OS
-plugin API 1.6, enabled with ENABLE_PLUGIN NAME=lanetag_klipper ROOT=1) is
-for a printer that fell back to the stock kernel (no drivers, root-only
-/dev/bus/usb, the speaker on /dev/jz_pwm); NFC_STATUS says when it is
-missing or old there.
+readers: readers need nothing more, so the plugin has no root part (root/)
+since v0.12.2. Kiln falls back to the stock kernel only when its own one
+failed to start; NFC_STATUS says so there. v0.11 to v0.12.1 shipped a root
+part (a USB watcher for the stock kernel): NFC_STATUS says how to remove a
+copy of it that is still installed.
 
 Up to v0.11 the plugin folder was /data/ad5x/plugins/ff_nfc (names.py):
-migrate_kiln moves it once, and root's part follows at the next
-ENABLE_PLUGIN ROOT=1."""
+migrate_kiln moves it once."""
 
 import os
 import re
@@ -42,33 +41,22 @@ from ..tag import normalize_color
 UNSET_MATERIALS = ("NONE", "N/A", "?", "")
 # What IFS_SET_MATERIAL accepts as TYPE= (Kiln's parse_material).
 KILN_MATERIAL_RE = re.compile(r"^[A-Za-z0-9+_.-]{1,16}$")
-# Kiln's plugin folders, root's copies of their root/ (plugin API 1.6),
-# and the config folder (plugins.cfg, local.cfg).
+# Kiln's plugin folders, root's copies of their root/ (plugin API 1.6;
+# this plugin shipped one up to v0.12.1), and the config folder
+# (plugins.cfg, local.cfg).
 PLUGINS_DIR = "/data/ad5x/plugins"
 ROOTS_DIR = "/data/ad5x/plugins-root"
 CONFIG_DIR = "/home/klipper/printer_data/config"
 OLD_FOLDER = "ff_nfc"
-# Root's copy of root/lanetag-hook.sh, in ROOTS_DIR/<plugin folder>; keep
-# in step with its LANETAG_HOOK_VERSION.
-HOOK_NAME = "lanetag-hook.sh"
-HOOK_VERSION = 3
-# Its name up to v0.11 (FF_NFC_HOOK_VERSION=2).
-OLD_HOOK_NAME = "ff-nfc-hook.sh"
-# The hook FF_NFC 0.2 installed by hand (root's install.sh removes it).
-OLD_HOOK_PATH = "/data/ad5x/ff-nfc-hook.sh"
+# The hooks FF_NFC 0.2 and KILN_NFC installed by hand, run from screen.conf.
+OLD_HOOKS = (("/data/ad5x/ff-nfc-hook.sh", "FF_NFC 0.2"),
+             ("/data/ad5x/nfc-hook.sh", "KILN_NFC"))
+SCREEN_CONF = "/data/ad5x/screen.conf"
 # A Moonraker restart owed after the folder moved: Kiln writes the new
 # folder into moonraker-plugins.conf at the next Klipper start.
 MOONRAKER_MARK = "/tmp/lanetag_klipper_moonraker_restart"
 
 
-def enable_command(folder=NAME):
-    return "ENABLE_PLUGIN NAME=%s ROOT=1" % folder
-
-
-ENABLE = enable_command()
-# Kiln runs plugin boot scripts after S99ad5x-booted plus 15 s, a minute
-# or two after Klipper is ready: no watcher before that is no problem yet.
-BOOT_GRACE = 300.0
 # Kiln's S64ad5x-camera starts one ustreamer per camera from port 8090.
 QR_URL = "http://127.0.0.1:8090/?action=snapshot"
 # Kiln's 1280x720 camera frames are then decoded at half size (draft
@@ -170,7 +158,7 @@ def kiln_material(material):
 
 
 def own_kernel(cmdline="/proc/cmdline"):
-    """True on Kiln OS's own kernel, which needs no root part for readers."""
+    """True on Kiln OS's own kernel, False on the stock one it falls back to."""
     try:
         with open(cmdline) as handle:
             return "ad5x.kernel=own" in handle.read().split()
@@ -178,58 +166,28 @@ def own_kernel(cmdline="/proc/cmdline"):
         return False
 
 
-def uptime(proc="/proc"):
-    try:
-        with open(os.path.join(proc, "uptime")) as handle:
-            return float(handle.read().split()[0])
-    except (IOError, OSError, ValueError, IndexError):
-        return BOOT_GRACE + 1
-
-
-def hook_problems(plugin_dir, hook=None, proc="/proc", old_hook=OLD_HOOK_PATH,
-                  cmdline="/proc/cmdline"):
-    """What is wrong with the USB root part, as messages; [] when it is
-    installed, current and its watcher runs, or not needed (Kiln's own
-    kernel). Root's copy is named after the plugin's folder (ff_nfc before
+def root_notes(plugin_dir, roots_dir=ROOTS_DIR, old_hooks=OLD_HOOKS,
+               cmdline="/proc/cmdline"):
+    """NFC_STATUS lines about the kernel and old root parts; [] when all is
+    well. Root's copies are named after the plugin's folder (ff_nfc before
     migrate_kiln moved it)."""
     folder = os.path.basename(plugin_dir.rstrip("/")) if plugin_dir else NAME
-    enable = enable_command(folder)
-    if hook is None:
-        hook = os.path.join(ROOTS_DIR, folder, HOOK_NAME)
-    if os.path.exists(old_hook):
-        return ["the old USB hook %s is still there: run %s" % (old_hook, enable)]
-    if own_kernel(cmdline):
-        return []
-    try:
-        with open(hook) as handle:
-            text = handle.read()
-    except (IOError, OSError):
-        if folder == NAME and os.path.isdir(os.path.join(ROOTS_DIR, OLD_FOLDER)):
-            return ["the plugin's folder is now %s: run DISABLE_PLUGIN NAME=%s, then %s once"
-                    " (the USB helper runs under the old name ff_nfc until then)"
-                    % (NAME, NAME, enable)]
-        return ["USB readers need the root part: run DISABLE_PLUGIN NAME=%s,"
-                " then %s" % (folder, enable)]
-    match = re.search(r"^LANETAG_HOOK_VERSION=(\d+)", text, re.M)
-    if match is None or int(match.group(1)) < HOOK_VERSION:
-        return ["the USB root part is outdated: run %s" % enable]
-    # Pid files are root-only under Kiln's umask 077; command lines are not.
-    try:
-        pids = [p for p in os.listdir(proc) if p.isdigit()]
-    except OSError:
-        return []
-    for pid in pids:
-        try:
-            with open(os.path.join(proc, pid, "cmdline"), "rb") as handle:
-                args = handle.read().split(b"\0")
-        except (IOError, OSError):
-            continue
-        if b"watch" in args and any(a.endswith((HOOK_NAME.encode(), OLD_HOOK_NAME.encode()))
-                                    for a in args):
-            return []
-    if uptime(proc) <= BOOT_GRACE:
-        return []
-    return ["the USB watcher is not running: reboot, or run %s" % enable]
+    for path, owner in old_hooks:
+        if os.path.exists(path):
+            return ["%s's USB hook is still installed: as root, delete %s and its"
+                    " line in %s" % (owner, path, SCREEN_CONF)]
+    if not own_kernel(cmdline):
+        return ["Kiln OS is running its stock fallback kernel, which has no USB serial"
+                " drivers: USB readers work again once Kiln's own kernel is back (see"
+                " the kernel warning in Fluidd)"]
+    notes = []
+    if os.path.isdir(os.path.join(roots_dir, folder)):
+        notes.append("the old USB root part is no longer needed: DISABLE_PLUGIN NAME=%s,"
+                     " then ENABLE_PLUGIN NAME=%s removes it" % (folder, folder))
+    if folder != OLD_FOLDER and os.path.isdir(os.path.join(roots_dir, OLD_FOLDER)):
+        notes.append("the old ff_nfc USB root part is no longer needed:"
+                     " DISABLE_PLUGIN NAME=%s removes it" % OLD_FOLDER)
+    return notes
 
 
 def migrate_kiln(plugin_dir, plugins_dir=PLUGINS_DIR, config_dir=CONFIG_DIR,
@@ -238,9 +196,9 @@ def migrate_kiln(plugin_dir, plugins_dir=PLUGINS_DIR, config_dir=CONFIG_DIR,
     (Kiln names the plugin after its folder, and plugin.json has no name
     so either folder passes), its include in plugins.cfg, and [ff_nfc] in
     local.cfg. Moonraker restarts at the next start, once Kiln has written
-    the new folder into its include. Root's part keeps running from its
-    ff_nfc copy until ENABLE_PLUGIN ROOT=1 under the new name (Kiln asks for
-    that itself). Run by Klipper as user klipper; returns rename.result."""
+    the new folder into its include. An ff_nfc root copy from before v0.12.2
+    stays until DISABLE_PLUGIN NAME=ff_nfc (root_notes). Run by Klipper as
+    user klipper; returns rename.result."""
     changed, notes = [], []
     old_dir = os.path.join(plugins_dir, OLD_FOLDER)
     new_dir = os.path.join(plugins_dir, NAME)
@@ -250,9 +208,9 @@ def migrate_kiln(plugin_dir, plugins_dir=PLUGINS_DIR, config_dir=CONFIG_DIR,
                                       % (old_dir, new_dir)])
         os.rename(old_dir, new_dir)
         changed.append(new_dir)
-        notes.append("the plugin is now %s; if its USB helper was on (ROOT=1), move it"
-                     " too: DISABLE_PLUGIN NAME=%s, then %s, then DISABLE_PLUGIN NAME=%s"
-                     % (NAME, NAME, enable_command(), OLD_FOLDER))
+        notes.append("the plugin is now %s; if its USB root part was on (ROOT=1),"
+                     " DISABLE_PLUGIN NAME=%s removes it: Kiln OS's own kernel doesn't"
+                     " need it" % (NAME, OLD_FOLDER))
         if rename.rewrite_file(os.path.join(config_dir, "plugins.cfg"),
                                lambda t: rename.replace_in_includes(
                                    t, old_dir + "/", new_dir + "/")):
@@ -522,7 +480,7 @@ class KilnPlatform(object):
 
     def status_lines(self):
         from ..klipper_plugin import PLUGIN_DIR
-        lines = hook_problems(PLUGIN_DIR)
+        lines = root_notes(PLUGIN_DIR)
         if (self.ifs_materials is not None and self.plugins is not None
                 and self.printer.lookup_object("AFC", None) is None
                 and not self.spool_details()):

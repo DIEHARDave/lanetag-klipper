@@ -94,13 +94,12 @@ USB-serial adapters for a PN532 (a LaneTag Bridge answers as one,
 whatever chip it carries) or a PN5180/RC522 bridge. It never probes serial
 ports that a Klipper MCU uses, or ports from unknown USB vendors.
 
-**Kiln OS on the AD5X** runs Flashforge's own 5.10 kernel, which has **no
-USB serial drivers** (no `ch341`, `cp210x` or `cdc_acm`): a PN532 board or
-an ESP32 never gets a `/dev/ttyUSB*` or `/dev/ttyACM*`. LaneTag for Klipper drives the
-CH340, CP210x and CDC-ACM (ESP32-C3/S3/C6 native USB) chips itself over
-usbfs, so they work anyway, once the [root part](#kiln-os) gives Klipper
-access to them. PL2303 and FTDI adapters only work on a kernel that has
-their drivers.
+**Kiln OS on the AD5X** runs its own kernel, which has the CH340, CP210x,
+FTDI, PL2303 and CDC-ACM drivers: readers show up as `/dev/ttyUSB*` or
+`/dev/ttyACM*` and need nothing more. Kiln falls back to Flashforge's
+stock 5.10 kernel only when its own kernel failed to start; that kernel
+has no USB serial drivers, so USB readers wait until Kiln's own kernel is
+back (`NFC_STATUS` says so).
 
 Everything uses the Python standard library: no pyserial, libusb, pcscd or
 pyscard. Neither firmware's Python ships them, and building them for the
@@ -186,43 +185,32 @@ su klipper -s /bin/sh -c 'git clone https://github.com/DIEHARDave/lanetag-klippe
 Then in the console (Fluidd, Mainsail or HelixScreen):
 
 ```
-ENABLE_PLUGIN NAME=lanetag_klipper ROOT=1
+ENABLE_PLUGIN NAME=lanetag_klipper
 ```
 
-`ROOT=1` is your consent to run `root/install.sh` as root; read `root/`
-first if you like. Kiln runs it, enables the plugin and restarts Klipper.
-Plug the reader in and run `NFC_STATUS`: it names the reader once it is
-found, and says what is missing if it isn't. Fluidd > Settings > Software
-Updates then lists `lanetag-klipper`. After an update, `RESTART` Klipper: when
-`root/` changed, Kiln runs `root/update.sh` by itself.
+Kiln enables the plugin and restarts Klipper. Plug the reader in and run
+`NFC_STATUS`: it names the reader once it is found, and says what is
+missing if it isn't. Fluidd > Settings > Software Updates then lists
+`lanetag-klipper`. After an update, `RESTART` Klipper.
 
-**The root part** (`root/`) is only needed on a printer that fell back to
-the stock AD5X kernel: there it gives Klipper USB readers and the scan beep
-(see [Beeps](#beeps)). Kiln OS's own kernel has the USB serial drivers, its
-`/dev/ttyUSB*` and `/dev/ttyACM*` belong to group `dialout` and CCID
-readers to group `klipper`, so readers work without it, and `NFC_STATUS`
-doesn't ask for it there. Kiln still asks for `ROOT=1` because the plugin
-ships `root/`. On the stock kernel, `/dev/bus/usb` nodes belong to root,
-and a plugin runs as user `klipper`. Kiln copies `root/` to
-`/data/ad5x/plugins-root/lanetag_klipper` (root-owned, so root never runs
-code from the clone) and `install.sh` puts the boot script
-`S50lanetag_klipper` in
-`/data/ad5x/plugins-root/init.d`. It runs a small watcher that, whenever
-USB devices come or go, gives group `klipper` access to devices that can
-be readers: CCID-class devices and USB serial chips from the vendors
-above. It also gives group `klipper` the speaker's PWM device
-(`/dev/jz_pwm`). Nothing else is changed. Kiln starts boot scripts a
-minute or so after the touch screen, so a USB reader answers from then
-on. The root scripts log to `/data/ad5x/kiln-log/plugins-root.log`.
+**No root part.** Kiln OS's own kernel has the USB serial drivers, gives
+group `dialout` (which `klipper` is in) the `/dev/ttyUSB*` and
+`/dev/ttyACM*` nodes and group `klipper` the CCID readers, so the plugin
+runs entirely as user `klipper`. v0.11 to v0.12.1 shipped a root part
+(`root/`, `ENABLE_PLUGIN ... ROOT=1`) with a USB watcher for Flashforge's
+stock kernel, which Kiln only falls back to when its own kernel failed to
+start. If you enabled it, `NFC_STATUS` says how to remove root's copy:
+`DISABLE_PLUGIN NAME=lanetag_klipper`, then
+`ENABLE_PLUGIN NAME=lanetag_klipper` (Kiln runs the old copy's
+`uninstall.sh`). Leaving it does no harm.
 
-**From FF_NFC 0.2 (the `screen.conf` hook):** after the update Kiln warns
-that the plugin "got root scripts". Run `DISABLE_PLUGIN NAME=lanetag_klipper`,
-then `ENABLE_PLUGIN NAME=lanetag_klipper ROOT=1`: `root/install.sh` removes the old
-`/data/ad5x/ff-nfc-hook.sh`, its `screen.conf` lines and its watcher.
+**From FF_NFC 0.2 or KILN_NFC (the `screen.conf` hook):** `NFC_STATUS`
+reports the old hook. Remove it over SSH as root: delete
+`/data/ad5x/ff-nfc-hook.sh` (KILN_NFC: `/data/ad5x/nfc-hook.sh`), its line
+in `/data/ad5x/screen.conf`, and reboot.
 
-To remove the plugin: `REMOVE_PLUGIN NAME=lanetag_klipper` (Kiln runs
-`root/uninstall.sh` first), or `DISABLE_PLUGIN NAME=lanetag_klipper` to keep
-the clone.
+To remove the plugin: `REMOVE_PLUGIN NAME=lanetag_klipper`, or
+`DISABLE_PLUGIN NAME=lanetag_klipper` to keep the clone.
 
 ### FLSUN T1 / T1 Pro
 
@@ -411,23 +399,19 @@ its config changed):
   `ENABLE_PLUGIN`/`DISABLE_PLUGIN` take `name=lanetag_klipper`.
 * **Kiln OS:** the folder `/data/ad5x/plugins/ff_nfc` becomes
   `/data/ad5x/plugins/lanetag_klipper`, with its `plugins.cfg` include and
-  `[ff_nfc]` in `local.cfg`. Kiln keeps root's part under the plugin's
-  name, so if you had it on (`ROOT=1`), the USB helper keeps running
-  under the old name and Kiln warns after the move. Run these once:
-
-  ```
-  DISABLE_PLUGIN NAME=lanetag_klipper
-  ENABLE_PLUGIN NAME=lanetag_klipper ROOT=1
-  DISABLE_PLUGIN NAME=ff_nfc
-  ```
-
-  The last one removes the old `ff_nfc` root copy and boot script. Until
+  `[ff_nfc]` in `local.cfg`. Kiln keeps root's copy of the old root part
+  under the old name. From v0.12.2 the plugin has no root part, so
+  nothing needs moving: if you had it on (`ROOT=1`),
+  `DISABLE_PLUGIN NAME=ff_nfc` removes the old copy and its boot script
+  (`NFC_STATUS` reminds you). On v0.12.1 the move needed three commands
+  (`DISABLE_PLUGIN NAME=lanetag_klipper`,
+  `ENABLE_PLUGIN NAME=lanetag_klipper ROOT=1`,
+  `DISABLE_PLUGIN NAME=ff_nfc`); if you ran them, see
+  [No root part](#kiln-os) for removing the copy they made. Until
   Kiln's plugin list drops its `ff_nfc` entry, the plugin screen offers
   both names: install only `lanetag_klipper`. If you end up with both,
   the plugin leaves them alone and asks you to `REMOVE_PLUGIN` the one not
-  in use. On Kiln's own kernel a reader that
-  shows up as `/dev/ttyUSB*` or `/dev/ttyACM*` doesn't need the root part
-  at all (see [Kiln OS](#kiln-os)).
+  in use.
 * **FLSUN T1:** `[include flsun_nfc.cfg]` becomes
   `[include lanetag_klipper.cfg]`, `flsun_nfc_user*.cfg` becomes
   `lanetag_klipper_user*.cfg` with `[lanetag_klipper]`, and both Klippers'
@@ -503,8 +487,9 @@ this order:
 
 1. `DISABLE_PLUGIN NAME=nfc`
 2. If `local.cfg` has a `[kiln_nfc]` section, rename it to `[lanetag_klipper]`.
-3. [Install LaneTag for Klipper](#kiln-os). Its `root/install.sh` also removes
-   KILN_NFC's hook (`nfc-hook.sh`) and its `screen.conf` lines.
+3. [Install LaneTag for Klipper](#kiln-os), then remove KILN_NFC's hook
+   over SSH as root: `/data/ad5x/nfc-hook.sh` and its line in
+   `/data/ad5x/screen.conf` (`NFC_STATUS` reports it while it is there).
 4. Delete `/data/ad5x/plugins/nfc`.
 
 LaneTag Station Wi-Fi finds LaneTag for Klipper by itself from its next release on; until a printer is
@@ -579,7 +564,8 @@ Kiln's `ad5x-sound`. On the stock Flashforge kernel Kiln finds no speaker
 and its `M300` is silent; LaneTag for Klipper then uses `cmd_pwm` too, with the
 printer's vendor libraries. Kiln doesn't ship `cmd_pwm`, so this works on
 printers that ran Zmod before (its copy is still in `/data/config/mod_data`),
-and needs the [root part](#kiln-os).
+and only when something gives Klipper access to `/dev/jz_pwm` (the root
+part up to v0.12.1 did). Kiln uses the stock kernel only as a fallback.
 
 ### With Spoolman
 
@@ -1089,7 +1075,7 @@ the Spoolman lookup and the slot prompt.
 
 | Command | |
 |---------|--|
-| `NFC_STATUS` | Reader state, the last tag, enabled formats and keys, and on Kiln OS any problem with the USB root part. |
+| `NFC_STATUS` | Reader state, the last tag, enabled formats and keys, and on Kiln OS the fallback kernel or an old root part or hook still installed. |
 | `NFC_ASSIGN SLOT=<n>` or `LANE=<lane>` | Assign the scanned spool to a slot (the prompt's buttons run this). `LANE=` takes the lane name the printer's lane module uses (`lane2`, `T1`, an AFC lane), as `lane_tags lanetag_klipper` asks. |
 | `NFC_CANCEL` | Close the prompt. |
 | `NFC_PROMPT` | Show the prompt for the last tag again. |

@@ -5,8 +5,9 @@
 # name=ff_nfc for an install from before v0.12); it removes the extras
 # links.
 #
-# Kiln OS (plugin API 1.6) doesn't run this file: DISABLE_PLUGIN
-# NAME=lanetag_klipper runs root/uninstall.sh.
+# Kiln OS doesn't run this file: DISABLE_PLUGIN NAME=lanetag_klipper
+# turns the plugin off (and runs root's copy of root/uninstall.sh if it
+# was enabled with ROOT=1 before v0.12.2).
 
 [ -f /usr/data/zmod/zmod/.shell/0.sh ] && . /usr/data/zmod/zmod/.shell/0.sh
 
@@ -34,7 +35,7 @@ zmod_uninstall() {
 }
 
 kiln_uninstall() {
-    echo "uninstall.sh: on Kiln OS, DISABLE_PLUGIN NAME=lanetag_klipper removes the root part" >&2
+    echo "uninstall.sh: on Kiln OS, DISABLE_PLUGIN NAME=lanetag_klipper turns the plugin off" >&2
 }
 
 if [ -d /usr/data/zmod ]; then

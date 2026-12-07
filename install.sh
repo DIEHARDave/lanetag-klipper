@@ -10,8 +10,8 @@
 # Klipper module moves it to plugins/lanetag_klipper at its next start
 # (platforms/zmod.py migrate_zmod) and restarts Klipper.
 #
-# Kiln OS (plugin API 1.6) doesn't run this file: its root part is in
-# root/ (ENABLE_PLUGIN NAME=lanetag_klipper ROOT=1).
+# Kiln OS doesn't run this file: ENABLE_PLUGIN NAME=lanetag_klipper turns
+# the plugin on, and it needs no root part there.
 
 # Zmod's environment provides KLIPPER_DIR for the Klipper build that is running.
 [ -f /usr/data/zmod/zmod/.shell/0.sh ] && . /usr/data/zmod/zmod/.shell/0.sh
@@ -104,8 +104,7 @@ zmod_install() {
 }
 
 kiln_install() {
-    echo "install.sh: on Kiln OS, enable LaneTag for Klipper with ENABLE_PLUGIN NAME=lanetag_klipper ROOT=1" >&2
-    echo "  (Kiln runs root/install.sh then; see README)" >&2
+    echo "install.sh: on Kiln OS, enable LaneTag for Klipper with ENABLE_PLUGIN NAME=lanetag_klipper" >&2
     exit 1
 }
 

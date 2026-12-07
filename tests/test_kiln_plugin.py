@@ -627,77 +627,54 @@ class PluginTest(unittest.TestCase):
 
 
 
-class HookTest(unittest.TestCase):
+class RootNotesTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
-        self.hook = os.path.join(self.dir, "lanetag-hook.sh")
-        self.proc = os.path.join(self.dir, "proc")
+        self.roots = os.path.join(self.dir, "plugins-root")
         self.old = os.path.join(self.dir, "old-hook.sh")
-        os.mkdir(self.proc)
-        self.write(os.path.join(self.proc, "uptime"), "900.0 10.0\n")
+        self.cmdline = os.path.join(self.dir, "cmdline")
+        os.mkdir(self.roots)
+        self.write(self.cmdline, "console=ttyS0,115200n8 rootwait ad5x.kernel=own panic=10\n")
 
-    def write(self, path, text, mode="w"):
-        with open(path, mode) as handle:
+    def write(self, path, text):
+        with open(path, "w") as handle:
             handle.write(text)
 
-    def watcher(self, pid, args):
-        os.mkdir(os.path.join(self.proc, pid))
-        self.write(os.path.join(self.proc, pid, "cmdline"), b"\0".join(args) + b"\0", "wb")
+    def notes(self, plugin_dir="/data/ad5x/plugins/lanetag_klipper"):
+        return kiln.root_notes(plugin_dir, self.roots, ((self.old, "FF_NFC 0.2"),), self.cmdline)
 
-    def test_missing(self):
-        problems = kiln.hook_problems("/plugin", self.hook, self.proc, self.old)
-        self.assertEqual(len(problems), 1)
-        self.assertIn("ROOT=1", problems[0])
+    def test_own_kernel_nothing_to_say(self):
+        self.assertEqual(self.notes(), [])
 
-    def test_own_kernel_needs_no_root_part(self):
-        cmdline = os.path.join(self.dir, "cmdline")
-        self.write(cmdline, "console=ttyS0,115200n8 rootwait ad5x.kernel=own panic=10\n")
-        self.assertEqual(kiln.hook_problems("/plugin", self.hook, self.proc, self.old, cmdline), [])
-        # The hand-installed hook of FF_NFC 0.2 still gets reported
+    def test_stock_kernel(self):
+        self.write(self.cmdline, "console=ttyS0,115200n8 rootwait\n")
+        notes = self.notes()
+        self.assertEqual(len(notes), 1)
+        self.assertIn("stock fallback kernel", notes[0])
+
+    def test_old_hand_hook(self):
         self.write(self.old, "FF_NFC_HOOK_VERSION=1\n")
-        self.assertIn("old USB hook",
-                      kiln.hook_problems("/plugin", self.hook, self.proc, self.old, cmdline)[0])
-        # The stock kernel needs it
-        self.write(cmdline, "console=ttyS0,115200n8 rootwait\n")
-        os.remove(self.old)
-        self.assertIn("ROOT=1", kiln.hook_problems("/plugin", self.hook, self.proc, self.old, cmdline)[0])
+        self.assertIn("FF_NFC 0.2", self.notes()[0])
 
-    def test_old_hook_left(self):
-        self.write(self.old, "FF_NFC_HOOK_VERSION=1\n")
-        problems = kiln.hook_problems("/plugin", self.hook, self.proc, self.old)
-        self.assertIn("old USB hook", problems[0])
+    def test_leftover_root_copies(self):
+        os.mkdir(os.path.join(self.roots, "lanetag_klipper"))
+        os.mkdir(os.path.join(self.roots, "ff_nfc"))
+        notes = self.notes()
+        self.assertEqual(len(notes), 2)
+        self.assertIn("DISABLE_PLUGIN NAME=lanetag_klipper, then ENABLE_PLUGIN"
+                      " NAME=lanetag_klipper", notes[0])
+        self.assertNotIn("ROOT=1", notes[0])
+        self.assertIn("DISABLE_PLUGIN NAME=ff_nfc", notes[1])
 
-    def test_outdated(self):
-        self.write(self.hook, "FF_NFC_HOOK_VERSION=0\n")
-        self.assertIn("outdated", kiln.hook_problems("/plugin", self.hook, self.proc, self.old)[0])
+    def test_not_moved_yet(self):
+        os.mkdir(os.path.join(self.roots, "ff_nfc"))
+        notes = self.notes("/data/ad5x/plugins/ff_nfc")
+        self.assertEqual(len(notes), 1)
+        self.assertIn("NAME=ff_nfc, then ENABLE_PLUGIN NAME=ff_nfc", notes[0])
 
-    def test_watcher(self):
-        self.write(self.hook, "x\nLANETAG_HOOK_VERSION=%d\n" % kiln.HOOK_VERSION)
-        self.assertIn("not running", kiln.hook_problems("/plugin", self.hook, self.proc, self.old)[0])
-        self.watcher("12", [b"/bin/sh", b"/data/ad5x/plugins-root/ff_nfc/lanetag-hook.sh", b"watch"])
-        self.assertEqual(kiln.hook_problems("/plugin", self.hook, self.proc, self.old), [])
-
-    def test_watcher_from_v0_11(self):
-        # Root's copy updated, but its v0.11 watcher still runs until a reboot
-        self.write(self.hook, "x\nLANETAG_HOOK_VERSION=%d\n" % kiln.HOOK_VERSION)
-        self.watcher("13", [b"/bin/sh", b"/data/ad5x/plugins-root/ff_nfc/ff-nfc-hook.sh", b"watch"])
-        self.assertEqual(kiln.hook_problems("/plugin", self.hook, self.proc, self.old), [])
-
-    def test_folder_moved_root_part_not_yet(self):
-        problems = kiln.hook_problems("/data/ad5x/plugins/lanetag_klipper",
-                                      os.path.join(self.dir, "missing.sh"), self.proc, self.old)
-        self.assertIn("ENABLE_PLUGIN NAME=lanetag_klipper ROOT=1", problems[0])
-
-    def test_watcher_boot_grace(self):
-        self.write(self.hook, "x\nLANETAG_HOOK_VERSION=%d\n" % kiln.HOOK_VERSION)
-        self.write(os.path.join(self.proc, "uptime"), "60.0 10.0\n")
-        self.assertEqual(kiln.hook_problems("/plugin", self.hook, self.proc, self.old), [])
-
-    def test_shipped_hook_version_matches(self):
+    def test_shipped_without_root_part(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        with open(os.path.join(root, "root", "lanetag-hook.sh")) as handle:
-            text = handle.read()
-        self.assertIn("LANETAG_HOOK_VERSION=%d\n" % kiln.HOOK_VERSION, text)
+        self.assertFalse(os.path.exists(os.path.join(root, "root")))
 
 
 class FakeProcess(object):

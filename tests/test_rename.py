@@ -196,7 +196,7 @@ def test_migrate_kiln(tmp_path):
     result = migrate_kiln(str(old), str(plugins), str(config), mark)
     new = plugins / "lanetag_klipper"
     assert result["restart"] and not result["moonraker"]
-    assert "ENABLE_PLUGIN NAME=lanetag_klipper ROOT=1" in result["notes"][0]
+    assert "DISABLE_PLUGIN NAME=ff_nfc" in result["notes"][0]
     assert os.path.isfile(str(new / "plugin.cfg")) and not os.path.exists(str(old))
     assert read(config / "plugins.cfg") == ("[include %s/plugi[n].cfg]\n[include %s/x/plugi[n].cfg]\n"
                                             % (new, plugins))
