@@ -412,10 +412,22 @@ its config changed):
 * **Kiln OS:** the folder `/data/ad5x/plugins/ff_nfc` becomes
   `/data/ad5x/plugins/lanetag_klipper`, with its `plugins.cfg` include and
   `[ff_nfc]` in `local.cfg`. Kiln keeps root's part under the plugin's
-  name, so the USB helper keeps running under the old name until you run,
-  once, `DISABLE_PLUGIN NAME=lanetag_klipper` and then
-  `ENABLE_PLUGIN NAME=lanetag_klipper ROOT=1` (Kiln and `NFC_STATUS` remind
-  you). That also removes the old `ff_nfc` root copy and boot script.
+  name, so if you had it on (`ROOT=1`), the USB helper keeps running
+  under the old name and Kiln warns after the move. Run these once:
+
+  ```
+  DISABLE_PLUGIN NAME=lanetag_klipper
+  ENABLE_PLUGIN NAME=lanetag_klipper ROOT=1
+  DISABLE_PLUGIN NAME=ff_nfc
+  ```
+
+  The last one removes the old `ff_nfc` root copy and boot script. Until
+  Kiln's plugin list drops its `ff_nfc` entry, the plugin screen offers
+  both names: install only `lanetag_klipper`. If you end up with both,
+  the plugin leaves them alone and asks you to `REMOVE_PLUGIN` the one not
+  in use. On Kiln's own kernel a reader that
+  shows up as `/dev/ttyUSB*` or `/dev/ttyACM*` doesn't need the root part
+  at all (see [Kiln OS](#kiln-os)).
 * **FLSUN T1:** `[include flsun_nfc.cfg]` becomes
   `[include lanetag_klipper.cfg]`, `flsun_nfc_user*.cfg` becomes
   `lanetag_klipper_user*.cfg` with `[lanetag_klipper]`, and both Klippers'

@@ -250,8 +250,9 @@ def migrate_kiln(plugin_dir, plugins_dir=PLUGINS_DIR, config_dir=CONFIG_DIR,
                                       % (old_dir, new_dir)])
         os.rename(old_dir, new_dir)
         changed.append(new_dir)
-        notes.append("the plugin is now %s; to move its USB helper too, run DISABLE_PLUGIN"
-                     " NAME=%s, then %s" % (NAME, NAME, enable_command()))
+        notes.append("the plugin is now %s; if its USB helper was on (ROOT=1), move it"
+                     " too: DISABLE_PLUGIN NAME=%s, then %s, then DISABLE_PLUGIN NAME=%s"
+                     % (NAME, NAME, enable_command(), OLD_FOLDER))
         if rename.rewrite_file(os.path.join(config_dir, "plugins.cfg"),
                                lambda t: rename.replace_in_includes(
                                    t, old_dir + "/", new_dir + "/")):
