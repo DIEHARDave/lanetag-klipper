@@ -1007,6 +1007,8 @@ def make_c5_print(tmp, header, variables=None, spools=None, options=None, plate_
         zmod_color.physical_pa[int(gcmd.get("T_FIZ"))] = 0.04
     gcode.commands["_ZSDCARD_PRINT_FILE"] = lambda gcmd: started.append(dict(gcmd.params))
     gcode.commands["_T_TEST_PA"] = test_pa
+    gcode.commands["_T_PREPARE"] = lambda gcmd: gcode.prepared.append(dict(gcmd.params))
+    gcode.prepared = []
     gcode.commands["SAVE_VARIABLE"] = save_variable
     objects = {"gcode": gcode, "webhooks": FakeWebhooks(), "zmod_color": zmod_color,
                "save_variables": FakeSaveVariables(variables), "virtual_sdcard": FakeU1Sdcard(tmp)}
@@ -1088,6 +1090,29 @@ class CreatorFivePrintTest(unittest.TestCase):
         self.assertEqual(tested, [2])
         self.assertEqual(plugin.platform.zmod_color.physical_pa[:3], [0.031, 99.0, 0.04])
         self.assertTrue(any(line.startswith("PA T0: no auto PA, spool 7") for line in gcode.info))
+
+    def run_missing_start(self, purge_all):
+        """Heads 0 and 1 have stored values, head 2 doesn't; head 1 is the start head."""
+        spools = {7: c5_spool(7, 70, pa="0.031"), 8: c5_spool(8, 80, pa="0.029"), 9: c5_spool(9, 90)}
+        plugin, gcode, started, tested, _ = make_c5_print(
+            self.tmp, C5_HEADER % "missing", spools=spools,
+            variables={"afc_spool_lane1": 7, "afc_spool_lane2": 8, "afc_spool_lane3": 9,
+                       "purge_all_extruders": purge_all})
+        gcode.commands["_ZSDCARD_PRINT_FILE"](Gcmd(gcode, FILENAME="plate.gcode"))
+        for head in (0, 1, 2):  # PRINT_ZCOLOR: Auto PA for the used heads, then the start head
+            gcode.commands["_T_TEST_PA"](Gcmd(gcode, T_FIZ=head))
+        gcode.run_script("_T_PREPARE T=1 BED_TEMP=60.0 FULL=0")
+        return tested, gcode.prepared
+
+    def test_skipped_heads_purged_like_zmod(self):
+        tested, prepared = self.run_missing_start(1)
+        self.assertEqual(tested, [2])
+        self.assertEqual(prepared, [{"T": "0", "BED_TEMP": "60.0", "FULL": "1"},
+                                    {"T": "1", "BED_TEMP": "60.0", "FULL": "0"}])
+
+    def test_skipped_heads_not_purged_without_purge_all(self):
+        tested, prepared = self.run_missing_start(0)
+        self.assertEqual(prepared, [{"T": "1", "BED_TEMP": "60.0", "FULL": "0"}])
 
     def test_auto_pa_always_measures_all(self):
         spools = {7: c5_spool(7, 70, pa="0.031")}

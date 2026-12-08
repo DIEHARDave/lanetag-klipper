@@ -157,6 +157,8 @@ class ZmodPlatform(object):
         self._passing = False        # our own rebuilt print start runs the original
         self._calibrating = False    # NFC_PA_CALIBRATE runs _T_TEST_PA
         self._auto_pa = None         # "missing": this print's Auto PA skips stored heads
+        self._t_prepare = None
+        self._purge_heads = []       # heads whose Auto PA was skipped, purged before the start head
         self.print_setup = False
 
     def migrate_name(self):
@@ -482,7 +484,10 @@ class ZmodPlatform(object):
     # from Moonraker (OrcaSlicer's Moonraker host type, Fluidd, Mainsail) and from
     # Zmod's orca_ff service (OrcaSlicer's Flashforge host type uploads through it).
     # It saves print_leveling / print_autopa and runs SET_ZCOLOR, then PRINT_ZCOLOR,
-    # which runs _T_TEST_PA for each used head when Auto PA is on.
+    # which runs _T_TEST_PA for each used head when Auto PA is on. With Auto PA off and
+    # the Zmod variable purge_all_extruders set, PRINT_ZCOLOR purges every used head but
+    # the start head instead (_T_PREPARE T=<head> FULL=1); then always _T_PREPARE
+    # T=<start head> FULL=0. A head whose test LaneTag skips ("missing") would get neither.
 
     def print_hooks(self, recorder):
         """klippy:ready (Creator 5, AD5X): wrap _ZSDCARD_PRINT_FILE to apply the file's tool
@@ -505,6 +510,11 @@ class ZmodPlatform(object):
             gcode.register_command("_T_TEST_PA", self.cmd_T_TEST_PA,
                                    desc="Zmod Auto PA for a head; LaneTag for Klipper uses the"
                                         " spool's stored value instead when asked to")
+            if "_T_PREPARE" in gcode.ready_gcode_handlers:
+                self._t_prepare = gcode.register_command("_T_PREPARE", None)
+                gcode.register_command("_T_PREPARE", self.cmd_T_PREPARE,
+                                       desc="Zmod head preparation; LaneTag for Klipper first purges"
+                                            " the heads whose Auto PA it skipped")
 
     def cmd_ZSDCARD_PRINT_FILE(self, gcmd):
         """Nothing here may stop the print: a failed setup starts it as Zmod would."""
@@ -529,6 +539,7 @@ class ZmodPlatform(object):
         """Apply the file's options; returns the print start to run instead (with the
         file's tool map), else None."""
         self._auto_pa = None
+        self._purge_heads = []
         params = gcmd.get_command_parameters()
         name = str(params.get("FILENAME", "")).strip().strip('"').lstrip("/")
         sdcard = self.printer.lookup_object("virtual_sdcard", None)
@@ -619,9 +630,27 @@ class ZmodPlatform(object):
                 value = self._pa.value_for(self._pa._cache.get(spool), head)
                 zmod_color.physical_pa[head] = float(value)
                 gcmd.respond_info("PA T%d: no auto PA, %s" % (head, skip[head]))
+                if self._t_prepare is not None and self._variable("purge_all_extruders") != 0 \
+                        and head not in self._purge_heads:
+                    self._purge_heads.append(head)  # the purge Zmod does with Auto PA off
                 return
             gcmd.respond_info("PA T%d: auto PA runs (%s)" % (head, measure.get(head, "")))
         self._t_test_pa(gcmd)
+
+    def cmd_T_PREPARE(self, gcmd):
+        """The start head's preparation (FULL=0) of a print whose Auto PA LaneTag skipped for
+        some heads: purge those first (all but the start head), as Zmod does with Auto PA off
+        and purge_all_extruders set."""
+        heads, self._purge_heads = self._purge_heads, []
+        if heads and gcmd.get_int("FULL", 1) == 0:
+            start = gcmd.get_int("T", 0)
+            bed = gcmd.get("BED_TEMP", None)
+            for head in heads:
+                if head != start:
+                    gcmd.respond_info("PA T%d: no auto PA, purging the head as Zmod would" % head)
+                    self.core.gcode.run_script_from_command(
+                        "_T_PREPARE T=%d%s FULL=1" % (head, " BED_TEMP=%s" % bed if bed else ""))
+        self._t_prepare(gcmd)
 
     def cmd_SET_PA_ADVANCE(self, gcmd):
         self._set_pa_advance(gcmd)
