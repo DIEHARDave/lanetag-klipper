@@ -44,6 +44,7 @@ from .camera import DECODERS as QR_DECODERS
 from .decoders.ndef import text_message, type2_image
 from .platforms import make_platform, option_default
 from .pressure_advance import PressureAdvance
+from .runout import BackupLanes
 from .remote import API_VERSION, RemoteError, tag_from_json
 from .tag import KIND_QR, KIND_TYPE2, TECH_CAMERA, TECH_ISO14443A, Tag
 
@@ -182,6 +183,7 @@ class LaneTagKlipper(object):
         self.match_filament = config.getboolean("spoolman_match_filament", True)
         self.platform = make_platform(platform, self, config)
         self.pressure_advance = PressureAdvance(self, config)
+        self.backup_lanes = BackupLanes(self)
         self.disabled_formats = [f.strip() for f in config.get("disabled_formats", "").split(",")
                                  if f.strip()]
         self.qr_url = config.get("qr_snapshot_url", self.platform.qr_url)
@@ -340,6 +342,7 @@ class LaneTagKlipper(object):
         if print_hooks is not None:
             print_hooks(self.pressure_advance)
         self.pressure_advance.activate()
+        self.backup_lanes.activate()
         if self.pressure_advance.setup_available() \
                 and "NFC_PA_SETUP" not in self.gcode.ready_gcode_handlers:
             self.gcode.register_command(
@@ -427,6 +430,7 @@ class LaneTagKlipper(object):
             self._slot_requests = []
             self._slot_cond.notify_all()
         self._kill_qr()
+        self.backup_lanes.deactivate()
         if self._thread is not None:
             self._thread.join(3.)
             self._thread = None
@@ -1524,6 +1528,9 @@ class LaneTagKlipper(object):
             # Auto pressure advance results: the Spoolman field this printer
             # writes (pressure_advance.py), for LaneTag OrcaSync.
             "pressure_advance": self.pressure_advance.get_status(),
+            # AFC backup lanes (runout.py): whether the export window may
+            # offer them, and each lane's current backup.
+            "backup_lanes": self.backup_lanes.get_status(),
         }
 
 

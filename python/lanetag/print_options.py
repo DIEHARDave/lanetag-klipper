@@ -6,6 +6,7 @@ LaneTag OrcaSync's export window (Snapmaker U1, Creator 5) writes lines like
     ; lanetag_bed_level = 1
     ; lanetag_timelapse = 0
     ; lanetag_auto_pa = missing
+    ; lanetag_runout = lane1:lane3,lane2:none    (AFC backup lanes, runout.py)
 
 near the top of the G-code. The printer platform reads them when the print
 starts. In a .3mf (OrcaSlicer's "Use 3MF instead of G-code") the G-code is

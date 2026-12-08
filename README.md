@@ -846,6 +846,31 @@ host type). LaneTag for Klipper reads the options there, also from a `.3mf`
 Zmod keeps `print_leveling`, `print_autopa` and the timelapse setting until
 something changes them again, as its own color window does.
 
+#### Backup lanes for one print (full AFC)
+
+On a printer with full AFC (zmod_afc_full, KILN_AFC, FLSUN_AFC, U1_AFC), the
+export window can also pick a backup lane for each lane the print uses. It
+writes AFC lane names:
+
+```
+; lanetag_runout = lane1:lane3,lane2:none
+```
+
+When that print starts, LaneTag for Klipper sends AFC's
+`SET_RUNOUT LANE=lane1 RUNOUT=lane3` for each pair (`none` clears a lane's
+backup), and AFC carries on from the backup when a lane runs out. **When the
+print ends (complete, cancelled or error), every AFC lane's backup is wiped**,
+also those set by hand, so a choice never carries over to the next print. A
+Klipper restart before the end still wipes them once Klipper is back
+(`lanetag_backup_wipe` in `save_variables`). A file without the line leaves
+the backups alone. This works on any platform, not only the U1 and Zmod, and
+needs `print_setup` on.
+
+`printer.lanetag_klipper.backup_lanes` reports `available` (full AFC with
+`SET_RUNOUT`) and each AFC lane's `runout`. Zmod without full AFC, Kiln's
+IFS and the stock U1 pick a backup themselves (a loaded slot with the same
+type and color): `available` is `false` there and the line is ignored.
+
 A sender that passes its own slots (`T<n>=`, as OrcaSlicer's Flashforge send
 dialog does through `orca_ff`, also with "Use 3MF instead of G-code") made
 its choices in its own window: its slots, bed leveling and Auto PA on/off

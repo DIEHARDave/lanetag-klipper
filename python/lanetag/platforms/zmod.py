@@ -549,6 +549,7 @@ class ZmodPlatform(object):
             plate = int(params.get("PLATE", 1) or 1)
         except ValueError:
             plate = 1
+        self.print_plate = plate  # for runout.py: the plate whose "; lanetag_runout" applies
         # print_setup off: the file's "; lanetag_*" lines are ignored (pa_auto_calibrate still counts)
         options = file_print_options(os.path.join(sdcard.sdcard_dirname, name), plate) \
             if self._pa is None or self._pa.print_setup else {}
