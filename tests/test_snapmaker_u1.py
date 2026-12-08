@@ -33,6 +33,11 @@ class FakeDetect(object):
         self.info = [dict(INFO_STRUCT) for _ in range(4)]
         self.updates = []
 
+    @property
+    def _state(self):
+        # filament_detect.py keeps its states in _state.
+        return self.state
+
     def get_status(self, eventtime=None):
         return {"info": [dict(i) for i in self.info], "state": list(self.state)}
 
@@ -67,6 +72,11 @@ class FakeDetect(object):
             web_request.send({"state": "success"})
         except Exception as exc:
             web_request.set_error(web_request.error(str(exc)))
+
+
+class FakePrintTaskConfig(object):
+    def __init__(self, types):
+        self.print_task_config = {"filament_type": list(types)}
 
 
 class FakeSensor(object):
@@ -281,6 +291,20 @@ class PlatformTest(unittest.TestCase):
         detect.info[3]["MAIN_TYPE"] = "PLA"
         plugin.platform.slot_empty(3)
         self.assertEqual((detect.state[3], detect.info[3]["MAIN_TYPE"]), (0, "NONE"))
+
+    def test_empty_answer_keeps_loaded_head(self):
+        # An insert event mid-print asks for a read; no tag in front of the
+        # coil must not clear the spool SpoolLink set (U1 paused 2026-12-08).
+        plugin, _, detect = make_plugin()
+        plugin.printer.objects["print_task_config"] = FakePrintTaskConfig(["PLA", "NONE", "NONE", "NONE"])
+        detect.state[0] = detect.state[1] = 1
+        detect.info[0]["MAIN_TYPE"] = "PLA"
+        plugin.platform.slot_empty(0)
+        self.assertEqual((detect.state[0], detect.info[0]["MAIN_TYPE"]), (0, "PLA"))
+        self.assertEqual(plugin.platform.last_reads[0], "no tag, kept PLA")
+        plugin.platform.slot_empty(1)
+        self.assertEqual(detect.state[1], 0)
+        self.assertEqual(plugin.platform.last_reads[1], "no tag")
 
     def test_refused_answer_is_reported(self):
         plugin, gcode, detect = make_plugin()

@@ -354,8 +354,51 @@ class SnapmakerU1Platform(object):
         self.core.gcode.respond_info("NFC: toolhead %d: %s, tag %s%s"
                                      % (channel + 1, text, uid, spool))
 
+    def _head_material(self, channel):
+        """The material print_task_config holds for the head (set by a
+        tag read, SpoolLink or SET_SPOOL_ID), or "" when the head has none."""
+        ptc = self.printer.lookup_object("print_task_config", None)
+        try:
+            types = ptc.print_task_config["filament_type"]
+        except Exception:
+            try:
+                types = ptc.get_status(None)["filament_type"]
+            except Exception:
+                return ""
+        try:
+            material = str(types[channel] or "")
+        except (IndexError, TypeError):
+            return ""
+        return "" if material.upper() in ("", "NONE", "N/A", "?") else material
+
+    def _end_detecting(self, channel):
+        """Take the channel out of "detecting" without an answer, so the head
+        keeps its filament. filament_detect has no call for that; its own
+        reader sets the same _state list. Returns False on a firmware
+        without it."""
+        states = getattr(self.detect, "_state", None)
+        if not isinstance(states, list) or not 0 <= channel < len(states):
+            return False
+        states[channel] = 0
+        return True
+
     def slot_empty(self, channel, reason=""):
-        """No tag answered at channel."""
+        """No tag answered at channel.
+
+        A head that already has filament keeps it: the U1 asks for a read on
+        every filament sensor insert event, also mid-print, and the tag only
+        answers when the spool stops with it in front of the coil. An empty
+        answer would clear a spool SpoolLink marked official, and the print
+        then pauses at flow calibration ("not edit filament info!"). An
+        unload, FILAMENT_DT_CLEAR and Snapmaker's own clear empty the head
+        without asking LaneTag, so a swapped spool still starts empty."""
+        material = self._head_material(channel)
+        if material and self._end_detecting(channel):
+            self.last_reads[channel] = "no tag, kept %s" % material \
+                + (" (%s)" % reason if reason else "")
+            LOGGER.info("lanetag_klipper: channel %d: no tag%s; head keeps its %s",
+                        channel, (" (%s)" % reason) if reason else "", material)
+            return
         error = self._send(channel)
         self.last_reads[channel] = "no tag" + (" (%s)" % reason if reason else "")
         if error:
