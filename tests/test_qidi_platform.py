@@ -207,6 +207,28 @@ class QidiPlatformTest(unittest.TestCase):
         self.assertIn("VO_SPOOLMAN_SLOT SLOT=16 SPOOL=0", gcode.scripts)
         self.assertFalse(plugin.assigned)
 
+    def test_no_id_scan_does_not_flag_a_saved_preset(self):
+        # The scan wrote no slot 16 ID, so a stale saved ID is not LaneTag's
+        # preset to judge.
+        plugin, _, _ = self.make_plugin(vo=True,
+                                        save_values={"filament_slot16": "'QFA90'"})
+        plugin.bind_card_uid = False
+        self.assertEqual(plugin._handle_scan(self.spool_scan(plugin,
+                                                             material="ABS-X69")),
+                         "assigned")
+        self.assertIsNone(plugin.platform.filament_id)
+        self.assertIsNone(plugin.platform.state_event(True))
+
+    def test_lifecycle_check_ignores_a_stale_preset_without_an_id(self):
+        plugin, gcode, _ = self.make_plugin(vo=True,
+                                            save_values={"filament_slot16": "'QFA90'"})
+        plugin.bind_card_uid = False
+        plugin._handle_scan(self.spool_scan(plugin, material="ABS-X69"))
+        self.assertTrue(plugin.assigned)
+        plugin._lifecycle_check()
+        self.assertTrue(plugin.assigned)
+        self.assertNotIn("VO_SPOOLMAN_SLOT SLOT=16 SPOOL=0", gcode.scripts)
+
 
 if __name__ == "__main__":
     unittest.main()

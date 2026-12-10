@@ -92,16 +92,17 @@ class QidiPlatform(KlipperPlatform):
     def state_event(self, assigned):
         """Also flag an out-of-band preset edit: the saved slot 16 catalog ID
         moved to something this plugin did not write (the QIDI UI's own
-        filament change), so the bound spool no longer matches."""
+        filament change), so the bound spool no longer matches. A scan that
+        resolved no QIDI ID wrote no preset, so it judges nothing."""
         event = KlipperPlatform.state_event(self, assigned)
         if event or not assigned:
             return event
         variables = getattr(self.printer.lookup_object("save_variables", None),
                             "allVariables", None) or {}
         saved = variables.get("filament_slot16")
-        if saved is None:
+        if saved is None or self.filament_id is None:
             return None
-        return "edited" if str(saved).strip("'\"") != (self.filament_id or "") else None
+        return "edited" if str(saved).strip("'\"") != self.filament_id else None
 
     def clear_assignment(self, label, respond, run_gcode):
         if self.vo_spoolman():
