@@ -148,6 +148,12 @@ class BackupLanes(object):
         if text is None:
             return
         wanted = parse_runout(text, [lane.name for lane in lanes])
+        chosen = getattr(self.core.platform, "backups_chosen", None)
+        if chosen is not None:      # before any G-code: that can wait for PRINT_START to finish
+            try:
+                chosen([lane for lane in lanes if lane.name in wanted])
+            except Exception:   # only a pop-up: the backups still have to be set
+                LOGGER.exception("lanetag_klipper: backup choices")
         gcode = self.core.gcode
         self._set = True
         self._save_variable(1)

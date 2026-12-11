@@ -143,6 +143,15 @@ class BackupLanesTest(unittest.TestCase):
         self.assertEqual(backup.get_status(), {"available": False, "lanes": []})
         self.assertEqual(core.gcode.scripts, [])
 
+    def test_platform_hears_every_chosen_lane_before_gcode(self):
+        core = Core(self.dir)
+        heard = []
+        core.platform = type("Platform", (), {"backups_chosen": lambda _self, lanes: heard.append(
+            ([lane.name for lane in lanes], list(core.gcode.scripts)))})()
+        self.run_print(core, "a.gcode")
+        self.run_print(core, "plain.gcode")
+        self.assertEqual(heard, [(["lane1", "lane2"], [])])
+
     def test_status(self):
         core = Core(self.dir, names=("lane1", "lane2"), zmod_full=True)
         core.printer.objects["AFC"].lanes["lane1"].runout_lane = "NONE"

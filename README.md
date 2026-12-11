@@ -866,6 +866,10 @@ Klipper restart before the end still wipes them once Klipper is back
 the backups alone. This works on any platform, not only the U1 and Zmod, and
 needs `print_setup` on.
 
+On Kiln OS the choice also keeps Kiln's **No backup spool** pop-up away for
+the lanes in the line, `none` included: you already answered it at export. The
+print still pauses if such a lane runs out with nothing to take over.
+
 `printer.lanetag_klipper.backup_lanes` reports `available` (full AFC with
 `SET_RUNOUT`) and each AFC lane's `runout`. Zmod without full AFC, Kiln's
 IFS and the stock U1 pick a backup themselves (a loaded slot with the same

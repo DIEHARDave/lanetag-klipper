@@ -248,6 +248,8 @@ class KilnPlatform(object):
         self.plugins = None          # Kiln's ad5x_plugins (api_version)
         self._checks = []            # (slot, spool ID, label) given to AFC
         self._check_timer = None
+        self._quiet_slots = set()    # slots whose backup was chosen at export
+        self._quiet_timer = None
 
     def connect(self):
         pass
@@ -257,6 +259,9 @@ class KilnPlatform(object):
             self.core.reactor.unregister_timer(self._check_timer)
             self._check_timer = None
         self._checks = []
+        if self._quiet_timer is not None:
+            self.core.reactor.unregister_timer(self._quiet_timer)
+            self._quiet_timer = None
 
     def ready(self):
         self.ifs = self.printer.lookup_object("ifs", None)
@@ -339,6 +344,31 @@ class KilnPlatform(object):
             if found is not None and getattr(found, "name", None) == lane:
                 return n
         return None
+
+    def backups_chosen(self, lanes):
+        """The export window settled these AFC lanes' backups for the print
+        that just started, "No backup" included: keep Kiln's "No backup spool"
+        pop-up (ifs.refill_notice) away for their slots. Kiln still pauses the
+        print if such a slot runs out."""
+        noticed = getattr(self.ifs, "refill_noticed", None)
+        slots = set(slot for slot in (self.lane_slot(lane.name) for lane in lanes) if slot)
+        if not isinstance(noticed, set) or not slots:
+            return
+        self._quiet_slots = slots
+        reactor = self.core.reactor
+        if self._quiet_timer is None:
+            self._quiet_timer = reactor.register_timer(self._quiet_notice)
+        reactor.update_timer(self._quiet_timer, reactor.monotonic())
+
+    def _quiet_notice(self, eventtime):
+        """Kiln empties refill_noticed when it sees the new print, up to a
+        second after it starts: mark the slots once it has."""
+        if getattr(self.ifs, "print_state", "printing") not in ("printing", "paused"):
+            stats = self.printer.lookup_object("print_stats", None)
+            state = stats.get_status(eventtime).get("state") if stats else None
+            return eventtime + 0.25 if state == "printing" else self.core.reactor.NEVER
+        self.ifs.refill_noticed.update(self._quiet_slots)
+        return self.core.reactor.NEVER
 
     def _check_later(self, slot_number, spool_id, label):
         """AFC fetches a spool from Spoolman after SET_SPOOL_ID returns and

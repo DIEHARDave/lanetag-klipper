@@ -627,6 +627,47 @@ class PluginTest(unittest.TestCase):
 
 
 
+class BackupNoticeTest(unittest.TestCase):
+    """Kiln's "No backup spool" pop-up stays away for lanes settled at export."""
+
+    def make(self, print_state="standby"):
+        lanes = {n: type("Lane", (), {"name": "lane%d" % n})() for n in (1, 2, 3, 4)}
+        unit = type("Unit", (), {"lane_for_slot": lambda _self, n: lanes.get(n)})()
+        stats = type("Stats", (), {"state": "printing", "get_status": lambda s, _t: {"state": s.state}})()
+        ifs = type("Ifs", (), {"get_status": lambda _self, _t: {"channel_count": 4}})()
+        ifs.refill_noticed, ifs.print_state = set(), print_state
+        objects = {"AFC": type("Afc", (), {"units": {"IFS_1": unit}})(), "print_stats": stats, "ifs": ifs,
+                   "ifs_materials": type("Mats", (), {"get_status": lambda _self, _t: {"channel_count": 4}})()}
+        printer = type("Printer", (), {"lookup_object": lambda _self, name, default=None: objects.get(name, default)})()
+        platform = kiln.KilnPlatform.__new__(kiln.KilnPlatform)
+        platform.printer, platform.ifs, platform.ifs_materials = printer, ifs, objects["ifs_materials"]
+        platform.core = type("Core", (), {"reactor": FakeReactor()})()
+        platform._quiet_slots, platform._quiet_timer = set(), None
+        return platform, ifs, stats, lanes
+
+    def test_marks_slots_after_kiln_saw_the_new_print(self):
+        platform, ifs, _stats, lanes = self.make()
+        platform.backups_chosen([lanes[2], lanes[3]])
+        self.assertEqual(platform._quiet_notice(100.), 100.25)   # Kiln's reset is still to come
+        self.assertEqual(ifs.refill_noticed, set())
+        ifs.refill_noticed, ifs.print_state = set(), "printing"
+        self.assertEqual(platform._quiet_notice(100.25), FakeReactor.NEVER)
+        self.assertEqual(ifs.refill_noticed, {2, 3})
+
+    def test_stops_when_the_print_is_gone(self):
+        platform, ifs, stats, lanes = self.make()
+        platform.backups_chosen([lanes[2]])
+        stats.state = "cancelled"
+        self.assertEqual(platform._quiet_notice(100.), FakeReactor.NEVER)
+        self.assertEqual(ifs.refill_noticed, set())
+
+    def test_kiln_without_the_notice(self):
+        platform, ifs, _stats, lanes = self.make()
+        del ifs.refill_noticed
+        platform.backups_chosen([lanes[2]])
+        self.assertIsNone(platform._quiet_timer)
+
+
 class RootNotesTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
