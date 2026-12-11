@@ -3,7 +3,7 @@
 Status: plan only, nothing built. No Happy Hare printer to test on.
 
 Checked against Happy Hare v4 (`main` at c096ee2, 2026-12-05): the docs at
-https://moggieuk.github.io/Happy-Hare-Doc/ and the code. v3 lives on Happy
+<https://moggieuk.github.io/Happy-Hare-Doc/> and the code. v3 lives on Happy
 Hare's `v3` branch and is not covered.
 
 ## What Happy Hare already does
@@ -95,7 +95,7 @@ spool, OrcaSync, and backup gates set from the slicer.
 By `spoolman_support`:
 
 | Mode | Tag with a Spoolman spool | Tag without one |
-|---|---|---|
+| --- | --- | --- |
 | `readonly`, `push` | `MMU_GATE_MAP GATE=n SPOOLID=<id> RFID=<uid>` | `MMU_GATE_MAP GATE=n SPOOLID=-1 MATERIAL= COLOR= NAME= TEMP= RFID=<uid>` |
 | `pull` | `MMU_SPOOLMAN GATE=n SPOOLID=<id>` | refuse: Spoolman owns the map |
 | `off` | `MATERIAL= COLOR= NAME= TEMP=` only, plus a warning | same |
@@ -158,13 +158,59 @@ By `spoolman_support`:
   lane_slot, runout groups, `rfid_tag` binding.
 - README: a Happy Hare section (modes, feeder role, readers).
 - `klipper/install.sh` needs no change.
-- LaneTag OrcaSync: text for the symmetric groups in the export window.
+- LaneTag OrcaSync: see section 10.
 - LaneTag-Helix reads `lane_tags`, so no change is expected.
+
+### 10. LaneTag OrcaSync
+
+Happy Hare has no OrcaSlicer plugin. It relies on two things:
+
+- **lane_data for Orca's own filament sync.** `push_lane_data` in
+  `components/mmu_server.py` writes one entry per gate with the same keys as
+  AFC: `lane` (gate number as a string), `material`, `color`, `name`,
+  `vendor_name`, `nozzle_temp`, `bed_temp`, `spool_id`, `filament_id`, `td`,
+  `scan_time` (always null). Empty gates get all-null values.
+- **Tool-to-gate automap on the printer.** At print start the
+  `MMU_START_SETUP` macro sends `MMU_SLICER_TOOL_MAP ... AUTOMAP=<strategy>`
+  for each slicer tool; `variable_automap_strategy` in `mmu_macro_vars.cfg`
+  is `none`, `filament_name`, `material`, `color` or `closest_color`.
+  `spool_id` is listed but marked "[FUTURE]". Automap rewrites the
+  tool-to-gate map (`ttg_map`).
+
+So Happy Hare matches tools to gates by name, material or color, never by
+spool. OrcaSync knows each tool's Spoolman spool, so it fills that gap.
+
+Changes in OrcaSync:
+
+- **Gate list:** read `lane_data` as for AFC; the format already matches.
+  Tell Happy Hare apart from AFC by the `mmu` object in
+  `/printer/objects/list`. Gate names "Gate 0".. (or "Unit 2 gate 1" from
+  `printer.mmu_machine`).
+- **Tool map at export:** write the slicer tools' gates as one line,
+  `; lanetag_ttg_map = g0,g1,...`, which LaneTag for Klipper turns into
+  `MMU_TTG_MAP MAP=g0,g1,...` at print start (like `lanetag_runout`), after
+  Happy Hare's `MMU_START_SETUP`. Writing `MMU_TTG_MAP` straight into the
+  G-code would also work, but then it runs before or after Happy Hare's own
+  setup depending on the user's start G-code.
+- **Automap clash:** Happy Hare's automap rewrites the map again unless
+  `automap_strategy` is `none`. OrcaSync's export window and `NFC_STATUS`
+  say so when the strategy is anything else.
+- **Backup gates:** the export window offers backup gates for Happy Hare
+  too, sent as `; lanetag_runout` and turned into EndlessSpool groups
+  (section 6). The window says groups are symmetric, using `backup_lanes`
+  `symmetric: true`.
+- **Presets and pressure advance:** no change; they come from Spoolman.
+
+Before building: ask moggieuk whether `spool_id` automap is planned. If
+Happy Hare matches by spool itself, OrcaSync only needs the presets and
+backup gates, and the `lanetag_ttg_map` line can go.
 
 ## Size
 
-About 300-400 lines plus tests, most of it in `platforms/happy_hare.py`.
-The runout group conversion is the only tricky part.
+About 300-400 lines plus tests, most of it in `platforms/happy_hare.py`,
+plus the `lanetag_ttg_map` handling. The runout group conversion is the only
+tricky part. OrcaSync: the Happy Hare detection, the tool-map line and the
+window texts.
 
 ## Not yet known
 
