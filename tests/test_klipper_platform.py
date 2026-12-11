@@ -178,6 +178,43 @@ class KlipperPlatformTest(unittest.TestCase):
         self.assertEqual(bound, [(20, scan.uid)])
         self.assertIn("Spoolman spool 20", gcode.info[-1])
 
+    def test_nfc_clear_deregisters(self):
+        plugin, gcode, webhooks = make_plugin()
+        plugin._handle_scan(plugin._process(text_tag("PLA:112233")))
+        self.assertTrue(plugin.assigned)
+        gcode.commands["NFC_CLEAR"](FakeGcmd())
+        self.assertEqual(webhooks.calls[-1],
+                         ("spoolman_set_active_spool", {"spool_id": None}))
+        self.assertFalse(plugin.assigned)
+        self.assertEqual(plugin._slots()["slots"][1]["material"], "")
+
+    def test_unload_clears_the_assignment(self):
+        plugin, gcode, webhooks = make_plugin()
+        sensor = plugin.printer.objects["filament_switch_sensor filament_sensor"]
+        plugin._handle_scan(plugin._process(text_tag("PLA:112233")))
+        self.assertTrue(plugin.assigned)
+        self.assertIsNone(plugin.platform.state_event(True))   # filament in: baseline
+        sensor.runout_helper = type("H", (), {"filament_present": False})()
+        plugin._lifecycle_check()
+        self.assertEqual(webhooks.calls[-1],
+                         ("spoolman_set_active_spool", {"spool_id": None}))
+        self.assertFalse(plugin.assigned)
+        self.assertTrue(any("filament unloaded" in m for m in gcode.info))
+
+    def test_state_event_reports_the_unload(self):
+        plugin, _, _ = make_plugin()
+        sensor = plugin.printer.objects["filament_switch_sensor filament_sensor"]
+        plugin._handle_scan(plugin._process(text_tag("PLA:112233")))
+        self.assertIsNone(plugin.platform.state_event(True))    # filament still in
+        sensor.runout_helper = type("H", (), {"filament_present": False})()
+        self.assertEqual(plugin.platform.state_event(True), "unloaded")
+
+    def test_no_unload_event_when_not_assigned(self):
+        plugin, _, _ = make_plugin()
+        sensor = plugin.printer.objects["filament_switch_sensor filament_sensor"]
+        sensor.runout_helper = type("H", (), {"filament_present": False})()
+        self.assertIsNone(plugin.platform.state_event(False))
+
     # --- With AFC ------------------------------------------------------------
 
     def make_afc_plugin(self, current=None, weight_check=True):

@@ -3,7 +3,7 @@ import unittest
 
 import helpers  # noqa: F401  (sets sys.path)
 
-from lanetag.readers import base, ccid, pn532, rc522
+from lanetag.readers import base, ccid, detect, pn532, rc522
 from lanetag.readers.base import KeySet
 from lanetag.tag import KIND_MIFARE_CLASSIC, KIND_TYPE2
 from lanetag.transport import usbfs
@@ -300,6 +300,37 @@ class Acr122uBeepTest(unittest.TestCase):
         tag = reader.poll()
         self.assertEqual(len(tag.sectors_read), 16)
         self.assertFalse(tag.incomplete)
+
+
+class DetectMatchTest(unittest.TestCase):
+    """open_reader's reader-type matching, against fake devices: no device
+    access, no real reader."""
+
+    def open_reader_with(self, devices, **kwargs):
+        self.devices = devices
+        self.addCleanup(setattr, usbfs, "list_devices", usbfs.list_devices)
+        usbfs.list_devices = lambda: self.devices
+        opened = []
+        original = ccid.CcidReader
+
+        class OpenedReader(object):
+            def __init__(self, device, keysets):
+                self.device = device
+
+            def open(self):
+                opened.append(self.device)
+
+        ccid.CcidReader = OpenedReader
+        self.addCleanup(setattr, ccid, "CcidReader", original)
+        return detect.open_reader(**kwargs)
+
+    def test_acr1552u_matches_a_product_string_without_the_u(self):
+        device = type("Device", (), {
+            "interfaces": [type("Interface", (), {"cls": ccid.CCID_CLASS, "number": 0})()],
+            "describe": lambda self: "ACS ACR1552 (072f:2303)",
+        })()
+        reader = self.open_reader_with([device], kind="acr1552u")
+        self.assertIs(reader.device, device)
 
 
 class FakePort(object):

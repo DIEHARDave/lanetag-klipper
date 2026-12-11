@@ -138,6 +138,7 @@ class KlipperPlatform(object):
         self.clear_active_spool = config.getboolean("clear_active_spool", True)
         self.sensor = None
         self.current = {"material": "", "color": ""}
+        self._presence = None
         self._checks = []            # (lane name, spool ID, label) given to AFC
         self._check_timer = None
         self._active_spool = None    # Moonraker's active spool, as last read
@@ -398,6 +399,24 @@ class KlipperPlatform(object):
         return migrate_files(PLUGIN_DIR, self.migrate_entry, self.migrate_extras(),
                              os.path.dirname(os.path.abspath(config_file)), self.migrate_old,
                              cfg_old, cfg_new, cfg_source, *self.migrate_user)
+
+    def state_event(self, assigned):
+        """A lifecycle event for an assigned printer while idle, or None:
+        "unloaded" when filament presence drops (one-shot per drop)."""
+        presence = self._loaded()
+        previous = self._presence
+        self._presence = presence
+        if assigned and previous and not presence:
+            return "unloaded"
+        return None
+
+    def clear_assignment(self, label, respond, run_gcode):
+        """Drop the spool assignment (NFC_CLEAR, lifecycle events). The
+        preset or slot state stays; only the Spoolman side clears."""
+        self.current = {"material": "", "color": ""}
+        self.core._set_active_spool(None)
+        self._active_spool = None
+        respond("NFC: %s de-registered; no spool is active" % label)
 
     def status_lines(self):
         lanes = self.afc_lanes()

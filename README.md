@@ -375,6 +375,52 @@ does not have it: copy the new release over the folder by hand once.
 previous detection system (OpenRFID) back. It removes `/oem/.debug` only if
 the installer created it.
 
+### Qidi (Valve Oil)
+
+On a Qidi printer running [Valve Oil](https://github.com/thelegendtubaguy/Valve-Oil)
+(Max 3, Max 4, Plus 4, ...), LaneTag for Klipper drives the printer's external
+spool: a scan of a tagged spool writes slot 16 of the QIDI Box - the filament
+ID and color the stock touchscreen's Load flow uses - binds the Spoolman
+spool, and updates lane_data for slicers and screens.
+
+* Works with an ACS ACR1552U USB reader on the printer's USB port (no
+  pcscd needed; the reader is driven over usbfs, see [Readers](#readers)).
+* The QIDI filament ID comes from the spool's `qidi_filament_id` extra
+  field in Spoolman, else from QIDI's own filament catalog: the entry for
+  the spool's vendor and material, else the catalog's Generic entry for the
+  material (decorations like "PLA SILK" fold to their base). When nothing
+  matches, the scan warns and slot 16 keeps its filament.
+* `NFC_CLEAR` de-registers the loaded spool: the slot binding and the
+  active spool clear, the preset stays. Unloading alone does not
+  de-register (the printer cannot see a QIDI unload), so run `NFC_CLEAR`
+  when you swap to a spool you have not tagged. Tapping the next spool
+  de-registers the old one too.
+* The idle watcher (never while printing) clears an assigned spool when
+  filament presence drops, and flags a preset changed in the QIDI UI
+  without a tag, so usage is not booked against a spool that is gone.
+
+Install: as the user Klipper runs as,
+
+```sh
+cd ~ && git clone https://github.com/DIEHARDave/lanetag-klipper.git
+bash ~/lanetag-klipper/qidi/install.sh
+```
+
+It links the Klipper module, includes `lanetag_klipper.cfg` and your
+settings from `qidi/qidi_user.cfg`, adds the udev rule and the plugdev
+group, registers the Moonraker update entry, and restarts Klipper and
+Moonraker. The update entry ships **disabled**: QIDI's Moonraker build
+strips the update API, so updates are a `git pull` in the clone plus a
+Klipper restart (see `qidi/update.sh` below). Everything the installer
+does is re-applied at boot by a systemd unit, so a QIDI firmware update
+that wipes `printer.cfg` self-heals before Klipper starts.
+
+`snapmaker_u1`-style tag writing, QR scanning and pressure advance all work
+here too; see their sections above.
+
+`qidi/uninstall.sh` removes the module, the config entries, the udev rule
+and the update entry. The clone stays (your `qidi_user.cfg` with it).
+
 ## Renamed to lanetag_klipper (v0.12.0)
 
 Up to v0.11 the plugin's own name was `ff_nfc`: the Klipper section and
