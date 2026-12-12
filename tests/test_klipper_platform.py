@@ -286,6 +286,108 @@ class KlipperPlatformTest(unittest.TestCase):
         self.assertEqual(status["tags"]["pending"], None)
 
 
+class FakeToolhead(object):
+    def __init__(self, extruder="extruder"):
+        self.extruder = extruder
+
+    def get_status(self, eventtime):
+        return {"extruder": self.extruder}
+
+
+class FakeVariables(object):
+    def __init__(self, values=None):
+        self.allVariables = dict(values or {})
+
+
+def make_heads_plugin(heads=4, active="extruder", variables=None, options=None):
+    """A toolchanger / IDEX printer: extruder, extruder1 .. extruder<heads-1>, no AFC."""
+    gcode, webhooks = FakeGcode(), FakeWebhooks()
+    objects = {"gcode": gcode, "webhooks": webhooks, "toolhead": FakeToolhead(active),
+               "extruder": object(), "save_variables": FakeVariables(variables)}
+    for n in range(1, heads):
+        objects["extruder%d" % n] = object()
+    printer = FakePrinter(objects)
+    options = dict({"lane_data": False, "spoolman": False}, **(options or {}))
+    plugin = klipper_plugin.load_config(FakeConfig(printer, options), "klipper")
+    plugin.platform.ready()
+    written = []
+    plugin._write_lane_data = lambda slot, info: written.append((slot, info))
+    return plugin, gcode, webhooks, written
+
+
+class KlipperHeadsTest(unittest.TestCase):
+    def spool_scan(self, plugin, spool_id=20):
+        scan = plugin._process(text_tag("PLA:112233"))
+        scan.spool = {"id": spool_id, "remaining_weight": 500, "extra": {}, "tags": [],
+                      "filament": {"material": "PLA", "color_hex": "112233"}}
+        return scan
+
+    def test_one_extruder_is_one_toolhead(self):
+        plugin, _, _, _ = make_heads_plugin(heads=1)
+        self.assertFalse(plugin.platform.multi_head())
+        self.assertEqual(sorted(plugin._slots()["slots"]), [1])
+
+    def test_heads_are_the_slots(self):
+        plugin, _, _, _ = make_heads_plugin(active="extruder2", variables={"lanetag_slot2_spool": 7})
+        slots = plugin._slots()
+        self.assertEqual(sorted(slots["slots"]), [1, 2, 3, 4])
+        self.assertTrue(slots["toolchanger"])
+        self.assertEqual(slots["current"], 3)
+        self.assertTrue(slots["slots"][2]["loaded"])
+        self.assertFalse(slots["slots"][1]["loaded"])
+        self.assertEqual(plugin.platform.slot_label(slots, 4), "Head T3")
+        self.assertEqual(plugin._lane_slot("T2"), 3)
+        self.assertEqual(plugin.platform.pa_heads(), [0, 1, 2, 3])
+        self.assertEqual(plugin.platform.pa_head_spool(1), 7)
+        self.assertIn("T1: spool 7", plugin.platform.status_lines()[0])
+
+    def test_scan_asks_for_a_head(self):
+        plugin, gcode, webhooks, written = make_heads_plugin()
+        webhooks.calls.clear()
+        self.assertEqual(plugin._handle_scan(self.spool_scan(plugin)), "prompt")
+        self.assertTrue(any("NFC_ASSIGN SLOT=4" in r and "Head T3" in r for r in gcode.raw))
+        self.assertEqual((webhooks.calls, written), ([], []))
+
+    def test_spool_goes_to_an_idle_head(self):
+        plugin, gcode, webhooks, written = make_heads_plugin()
+        webhooks.calls.clear()
+        plugin._assign(self.spool_scan(plugin), 3, gcode.respond_info, gcode.run_script)
+        self.assertEqual(written[0][0], 3)
+        self.assertEqual(gcode.scripts, ["SAVE_VARIABLE VARIABLE=lanetag_slot3_spool VALUE=20"])
+        self.assertEqual(webhooks.calls, [])  # T0 prints: its spool stays the active one
+        self.assertIn("Head T2 now has", gcode.info[-1])
+        self.assertEqual(plugin._slots()["slots"][3]["material"], "PLA")
+
+    def test_spool_on_the_active_head_becomes_active(self):
+        plugin, gcode, webhooks, _ = make_heads_plugin(active="extruder1")
+        webhooks.calls.clear()
+        plugin._assign(self.spool_scan(plugin), 2, gcode.respond_info, gcode.run_script)
+        self.assertEqual(webhooks.calls, [("spoolman_set_active_spool", {"spool_id": 20})])
+        self.assertIn("now the active spool", gcode.info[-1])
+
+    def test_active_spool_follows_the_head(self):
+        plugin, _, webhooks, _ = make_heads_plugin(variables={"lanetag_slot1_spool": 5,
+                                                              "lanetag_slot3_spool": 9})
+        # ready(): the poll timer runs at once and sets T0's spool
+        plugin.platform._poll_head(100.)
+        self.assertEqual(webhooks.calls, [("spoolman_set_active_spool", {"spool_id": 5})])
+        plugin.platform._poll_head(102.)  # same head: nothing sent
+        self.assertEqual(len(webhooks.calls), 1)
+        plugin.printer.objects["toolhead"].extruder = "extruder2"
+        plugin.platform._extruder_changed()
+        plugin.printer.objects["toolhead"].extruder = "extruder1"
+        plugin.platform._extruder_changed()
+        self.assertEqual(webhooks.calls[1:], [("spoolman_set_active_spool", {"spool_id": 9}),
+                                              ("spoolman_set_active_spool", {"spool_id": None})])
+
+    def test_head_active_spool_off(self):
+        plugin, gcode, webhooks, _ = make_heads_plugin(options={"head_active_spool": False})
+        plugin.platform._follow_head(force=False)  # not registered, but harmless when called
+        webhooks.calls.clear()
+        plugin._assign(self.spool_scan(plugin), 1, gcode.respond_info, gcode.run_script)
+        self.assertEqual(webhooks.calls, [])
+
+
 class FakeGcmd(object):
     def __init__(self, **params):
         self.params = dict((k, str(v)) for k, v in params.items())

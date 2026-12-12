@@ -1,5 +1,6 @@
 """Any Klipper printer with Moonraker (Sovol, Voron, RatRig, ...): one
-toolhead, or AFC lanes when the AFC-Klipper-Add-On runs.
+toolhead, several toolheads (a toolchanger or IDEX printer), or AFC lanes
+when the AFC-Klipper-Add-On runs.
 
 One toolhead: a scanned spool is the spool on the printer, so there is no
 slot prompt. The tag's Spoolman spool becomes Moonraker's active spool
@@ -15,11 +16,21 @@ goes to that lane with SET_SPOOL_ID. AFC then keeps the lane's spool, makes
 it the active spool when the lane loads and writes lane_data. A tag without
 a spool sets the lane's material and color (SET_MATERIAL, SET_COLOR).
 
-Pressure advance (pa_override, pa_auto_calibrate off): there is one head,
-T0. Its spool is AFC's loaded lane's spool with AFC, else Moonraker's
+Several toolheads (Klipper objects extruder, extruder1, extruder2..., no
+AFC; for example the Sovol M1D): each head holds its own filament, so a scan
+asks which head, and slot n is head T(n-1). The head's spool is kept in
+save_variables (lanetag_slot<n>_spool, which OrcaSync reads too) and its
+material and color go into lane_data lane n-1. Moonraker has one active
+spool: it follows the active head (head_active_spool, on by default), set
+on each extruder change, so Spoolman books usage on the spool printing.
+Experimental: written before a multi-head printer was at hand.
+
+Pressure advance (pa_override, pa_auto_calibrate off): with one toolhead
+there is one head, T0. Its spool is AFC's loaded lane's spool with AFC, else Moonraker's
 active spool, which is read every ACTIVE_SPOOL_POLL seconds (it may be set
 in Mainsail, Fluidd or a screen, not only by a scan). Nothing measures pressure
-advance here; values come from Spoolman (OrcaSync or by hand).
+advance here; values come from Spoolman (OrcaSync or by hand). Several
+toolheads: each head's own spool (save_variables).
 
 USB readers: the reader search never probes a Klipper MCU (USB ID
 1d50:614e) or a port named by an [mcu] serial: option, and only probes the
@@ -46,7 +57,14 @@ QR_WIDTH = 1024
 # (AFC fetches it from Spoolman after the command returns).
 AFC_CHECK_DELAY = 5.0
 # The [lanetag_klipper] options only this platform reads.
-OPTIONS = ("filament_sensor", "clear_active_spool")
+OPTIONS = ("filament_sensor", "clear_active_spool", "head_active_spool")
+# Several toolheads: the extruder numbers looked for (extruder1 .. extruder15).
+MAX_HEADS = 16
+# save_variables key of a head's spool (slot n = head T(n-1)); zmod.py and OrcaSync use the same.
+SPOOL_VARIABLE = "lanetag_slot%d_spool"
+# Seconds between checks of the active extruder (besides Klipper's
+# extruder:activate_extruder event, which a tool change macro may not send).
+HEAD_POLL = 2.0
 # Seconds between reads of Moonraker's active spool (pressure advance).
 ACTIVE_SPOOL_POLL = 5.0
 ACTIVE_SPOOL_TIMEOUT = 5.0
@@ -136,6 +154,11 @@ class KlipperPlatform(object):
         self.printer = core.printer
         self.sensor_name = config.get("filament_sensor", "filament_sensor")
         self.clear_active_spool = config.getboolean("clear_active_spool", True)
+        self.head_active_spool = config.getboolean("head_active_spool", True)
+        self.heads = []              # several toolheads: their extruder numbers
+        self._heads_state = {}       # head -> {"material", "color"} scanned since the start
+        self._last_head = None       # the head Moonraker's active spool was set for
+        self._head_timer = None
         self.sensor = None
         self.current = {"material": "", "color": ""}
         self._checks = []            # (lane name, spool ID, label) given to AFC
@@ -155,10 +178,108 @@ class KlipperPlatform(object):
         if self._spool_timer is not None:
             self.core.reactor.unregister_timer(self._spool_timer)
             self._spool_timer = None
+        if self._head_timer is not None:
+            self.core.reactor.unregister_timer(self._head_timer)
+            self._head_timer = None
 
     def ready(self):
         self.sensor = self.printer.lookup_object(
             "filament_switch_sensor %s" % self.sensor_name, None)
+        heads = [0] if self.printer.lookup_object("extruder", None) is not None else []
+        heads += [n for n in range(1, MAX_HEADS)
+                  if self.printer.lookup_object("extruder%d" % n, None) is not None]
+        self.heads = heads if len(heads) > 1 else []
+        if self.multi_head() and self.head_active_spool:
+            self.printer.register_event_handler("extruder:activate_extruder",
+                                                self._extruder_changed)
+            reactor = self.core.reactor
+            self._head_timer = reactor.register_timer(self._poll_head, reactor.monotonic())
+
+    # --- several toolheads -------------------------------------------------
+
+    def multi_head(self):
+        """Several toolheads and no AFC: a slot per head."""
+        return len(self.heads) > 1 and self.afc() is None
+
+    def active_head(self):
+        """The head printing now (the toolhead's extruder), or None."""
+        toolhead = self.printer.lookup_object("toolhead", None)
+        try:
+            name = toolhead.get_status(self.core.reactor.monotonic()).get("extruder", "")
+        except Exception:
+            return None
+        if name == "extruder":
+            return 0
+        try:
+            return int(str(name).replace("extruder", ""))
+        except ValueError:
+            return None
+
+    def head_spool(self, head):
+        """The spool LaneTag for Klipper put in head (save_variables), or None."""
+        save_variables = self.printer.lookup_object("save_variables", None)
+        variables = getattr(save_variables, "allVariables", None) or {}
+        try:
+            spool = int(variables.get(SPOOL_VARIABLE % (head + 1)) or 0)
+        except (TypeError, ValueError):
+            spool = 0
+        return spool if spool > 0 else None
+
+    def _extruder_changed(self):
+        self._follow_head(force=False)
+
+    def _poll_head(self, eventtime):
+        self._follow_head(force=False)
+        return eventtime + HEAD_POLL
+
+    def _follow_head(self, force):
+        """Moonraker's active spool = the active head's spool (none when the head has none known)."""
+        head = self.active_head()
+        if head is None or (head == self._last_head and not force):
+            return
+        self._last_head = head
+        spool = self.head_spool(head)
+        self.core._set_active_spool(spool)
+        self._active_spool = spool
+
+    def _head_slots(self):
+        current = self.active_head()
+        slots = {}
+        for head in self.heads:
+            state = self._heads_state.get(head) or {}
+            slots[head + 1] = {"material": state.get("material", ""), "color": state.get("color", ""),
+                               "loaded": bool(state.get("material") or self.head_spool(head))}
+        return {"toolchanger": True, "current": current + 1 if current is not None else 0,
+                "valid_types": [], "palette": [], "presence": False, "slots": slots}
+
+    def _head_assign(self, scan, slot_number, label, respond, run_gcode):
+        core = self.core
+        head = slot_number - 1
+        spool = scan.spool
+        material = scan.material() or ""
+        color = normalize_color(scan.color()) or ""
+        self._heads_state[head] = {"material": material, "color": color}
+        core._write_lane_data(slot_number, core._lane_info(scan, material or None, color or None))
+        if self.printer.lookup_object("save_variables", None) is not None:
+            run_gcode("SAVE_VARIABLE VARIABLE=%s VALUE=%d"
+                      % (SPOOL_VARIABLE % slot_number, spool["id"] if spool is not None else 0))
+        active = self.active_head() == head
+        if spool is not None:
+            if active and self.head_active_spool:
+                core._set_active_spool(spool["id"])
+                self._active_spool = spool["id"]
+            if core.bind_card_uid and scan.uid and core.spoolman is not None \
+                    and not is_bound(spool, scan.uid):
+                core._in_background(core.spoolman.bind_uid, spool, scan.uid, scan.tag_format)
+            respond("NFC: %s now has %s (Spoolman spool %d%s)"
+                    % (label, scan.title(), spool["id"],
+                       ", now the active spool" if active and self.head_active_spool else ""))
+            return
+        text = " ".join(p for p in (material, "#" + color if color else "") if p) or scan.title()
+        if active and self.head_active_spool and self.clear_active_spool:
+            core._set_active_spool(None)
+            self._active_spool = None
+        respond("NFC: %s now has %s (not in Spoolman)" % (label, text))
 
     # --- pressure advance --------------------------------------------------
 
@@ -170,13 +291,16 @@ class KlipperPlatform(object):
                                                        reactor.monotonic())
 
     def pa_heads(self):
-        return [0]
+        return list(self.heads) if self.multi_head() else [0]
 
     def pa_auto_value(self, head):
         return None             # nothing measures pressure advance here
 
     def pa_head_spool(self, head):
-        """T0's spool: AFC's loaded lane's spool, else Moonraker's active spool."""
+        """T0's spool: AFC's loaded lane's spool, else Moonraker's active spool. Several toolheads:
+        the head's spool."""
+        if self.multi_head():
+            return self.head_spool(head) if head in self.heads else None
         if head:
             return None
         afc = self.afc()
@@ -331,6 +455,8 @@ class KlipperPlatform(object):
         lanes = self.afc_lanes()
         if lanes:
             return self._afc_slots(lanes)
+        if self.multi_head():
+            return self._head_slots()
         return {"toolchanger": False, "current": 1, "valid_types": [], "palette": [],
                 "presence": False,
                 "slots": {1: {"material": self.current["material"],
@@ -341,15 +467,20 @@ class KlipperPlatform(object):
         lane = self.afc_lane(n)
         if lane is not None:
             return "Lane %s" % lane.name
+        if self.multi_head():
+            return "Head T%d" % (n - 1)
         return "The toolhead"
 
     def slot_word(self, slots):
-        return "AFC lane" if self.afc_lanes() else "toolhead"
+        return "AFC lane" if self.afc_lanes() else "toolhead"  # one or several
 
     def assign(self, scan, slot_number, slots, label, respond, run_gcode):
         lane = self.afc_lane(slot_number)
         if lane is not None:
             self._afc_assign(scan, lane, label, respond, run_gcode)
+            return
+        if self.multi_head():
+            self._head_assign(scan, slot_number, label, respond, run_gcode)
             return
         core = self.core
         spool = scan.spool
@@ -377,7 +508,8 @@ class KlipperPlatform(object):
 
     def lane_data_producer(self):
         """AFC writes lane_data for its lanes; with one toolhead nothing
-        does, and LaneTag for Klipper writes slot 1."""
+        does, and LaneTag for Klipper writes slot 1 (several toolheads: a
+        slot per head)."""
         return "AFC" if self.afc() is not None else None
 
     # The move from [ff_nfc] (klipper/install.sh before v0.12).
@@ -403,6 +535,12 @@ class KlipperPlatform(object):
         lanes = self.afc_lanes()
         if lanes:
             return ["AFC lanes: %s" % ", ".join(l.name for l in lanes)]
+        if self.multi_head():
+            active = self.active_head()
+            return ["Toolheads: %s" % ", ".join(
+                "T%d%s: %s" % (head, " (active)" if head == active else "",
+                               "spool %d" % self.head_spool(head) if self.head_spool(head) else "no spool")
+                for head in self.heads)]
         if self.sensor is None:
             return []
         return ["Filament sensor: %s" % ("filament present" if self._loaded() else "empty")]

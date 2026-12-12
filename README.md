@@ -282,6 +282,15 @@ restarts Moonraker and Klipper. Other paths: `PRINTER_DATA=...` and
   becomes the active spool, so Spoolman tracks its usage; a tag that isn't
   in Spoolman clears the active spool (`clear_active_spool: False` keeps
   it). `lane_data` slot 1 gets the spool for OrcaSlicer and HelixScreen.
+* **Several toolheads** (a toolchanger or IDEX printer such as the Sovol
+  M1D: `[extruder]`, `[extruder1]`…, no AFC): a scan asks which head (Head
+  T0, Head T1…). The head's spool is kept in `save_variables`
+  (`lanetag_slot<n>_spool`, slot n = head T(n-1)) and `lane_data` lane n-1
+  gets it for OrcaSlicer and HelixScreen. Moonraker's active spool follows
+  the active head on every extruder change, so Spoolman books usage on the
+  spool that prints (`head_active_spool: False` turns that off). Needs
+  `[save_variables]` to keep the spools over a restart. *Experimental:
+  written before we had a multi-head printer to test on.*
 * **With AFC:** a scan asks which lane, or goes to the lane you insert the
   filament into. A Spoolman spool goes to the lane with `SET_SPOOL_ID`, a
   plain tag sets the lane's material and color.
