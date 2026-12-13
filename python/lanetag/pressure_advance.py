@@ -454,6 +454,19 @@ class PressureAdvance(object):
             self.prefetch_db()
         return found
 
+    def _load_heads(self):
+        """Thread: the last print's preset per head from the DB, so values work between prints
+        (NFC_PA_CALIBRATE) and after a restart. A print started since wins."""
+        try:
+            heads = self.db.heads()
+        except Exception as exc:
+            LOGGER.info("lanetag_klipper: pressure advance heads not read from Moonraker: %s", exc)
+            return
+        if not self.head_presets and self._preset_file is None:
+            self.head_presets = heads
+            if heads:
+                self._load_db()
+
     def _save_heads(self, heads):
         try:
             self.db.set_heads(heads)
@@ -858,6 +871,8 @@ class PressureAdvance(object):
         stay installed once there and pass commands on unchanged when their option is off."""
         core = self.core
         platform = core.platform
+        if self.store == "moonraker" and self.enabled and not self.head_presets:
+            core._in_background(self._load_heads)
         pa_hooks = getattr(platform, "pa_hooks", None)
         if self.enabled and pa_hooks is not None and not self._hooked:
             self._hooked = True

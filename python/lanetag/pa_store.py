@@ -82,6 +82,15 @@ class MoonrakerPaStore(object):
         found = self.read().get(FILAMENTS)
         return found if isinstance(found, dict) else {}
 
+    def heads(self):
+        """{head: preset} of the last print (heads as numbers)."""
+        found = self.read().get(HEADS)
+        result = {}
+        for head, preset in (found.items() if isinstance(found, dict) else []):
+            if str(head).isdigit() and isinstance(preset, str) and preset:
+                result[int(head)] = preset
+        return result
+
     def set_value(self, preset, nozzle, value, source="measured"):
         """Thread: preset's value for nozzle ("04", "06_hf"); returns the new filaments."""
         with self._lock:

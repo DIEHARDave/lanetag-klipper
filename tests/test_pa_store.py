@@ -24,7 +24,7 @@ CONFIG_BLOCK = (b"G1 X1\n; CONFIG_BLOCK_START\n; filament_diameter = 1.75,1.75\n
 class FakeDb(object):
     def __init__(self, filaments=None):
         self.data = {"filaments": dict(filaments or {})}
-        self.heads = None
+        self.saved_heads = None
 
     def filaments(self):
         return json.loads(json.dumps(self.data["filaments"]))
@@ -34,7 +34,10 @@ class FakeDb(object):
         return self.filaments()
 
     def set_heads(self, heads):
-        self.heads = dict((str(h), p) for h, p in heads.items())
+        self.saved_heads = dict((str(h), p) for h, p in heads.items())
+
+    def heads(self):
+        return dict((int(h), p) for h, p in (self.saved_heads or {}).items())
 
 
 class Folder(unittest.TestCase):
@@ -101,7 +104,7 @@ class SetPrintTest(Folder):
         self.assertEqual(pa.set_print(self.gcode(), guess=False), {})
         self.assertEqual(pa.set_print(self.gcode(), tool_heads={0: 2, 1: 0}),
                          {2: "Sunlu PLA+ @C5", 0: "Generic PETG 0.4"})
-        self.assertEqual(pa.db.heads, {"2": "Sunlu PLA+ @C5", "0": "Generic PETG 0.4"})
+        self.assertEqual(pa.db.saved_heads, {"2": "Sunlu PLA+ @C5", "0": "Generic PETG 0.4"})
 
     def test_one_preset_names_every_head(self):
         _, _, _, pa = c5_on_db()
@@ -170,6 +173,15 @@ class C5DbTest(Folder):
         self.assertEqual(status["namespace"], "lanetag_pa")
         self.assertEqual(status["presets"], {"0": "Sunlu PLA+ @C5"})
         self.assertEqual(status["nozzle_keys"]["0"], "04")
+
+
+class HeadsAtStartTest(unittest.TestCase):
+    def test_last_print_presets_come_back(self):
+        _, _, _, pa = c5_on_db(filaments={"PLA": {"04": {"value": 0.03}}})
+        pa.db.saved_heads = {"1": "PLA"}
+        pa.activate()
+        self.assertEqual(pa.head_presets, {1: "PLA"})
+        self.assertEqual(pa.head_value(1), 0.03)
 
 
 class SetupStoreTest(Folder):
