@@ -795,6 +795,12 @@ pa_store: auto    # auto (default): Spoolman when Moonraker has it, else the pri
                   # spoolman / moonraker: always that one
 ```
 
+`NFC_PA_DB` lists the values in the printer DB from the console;
+`NFC_PA_DB WIPE=1` deletes them all (a fresh start, or before you remove
+LaneTag for Klipper, so no entries are left behind), and `WIPE=1 SETTINGS=1`
+also forgets NFC_PA_SETUP's choices. LaneTag OrcaSync can show, export,
+import and wipe the same values.
+
 `NFC_PA_SETUP STORE=auto|spoolman|moonraker` changes it while Klipper runs
 (LaneTag OrcaSync's migrate does). Which preset each head has:
 
@@ -1164,6 +1170,7 @@ the Spoolman lookup and the slot prompt.
 | `NFC_WRITE SPOOL=<id>` / `MATERIAL= COLOR= BRAND= NAME= [NOZZLE_TEMP= BED_TEMP= WEIGHT=]` `[FORMAT=auto\|openspool\|openprinttag] [TIMEOUT=60]` | Write a Spoolman spool, or the given filament, to the next tag on the reader. NTAG gets OpenSpool; an ISO 15693 tag (ICODE SLIX2) gets OpenPrintTag unless `FORMAT=openspool`. The same images LaneTag Station Wi-Fi writes. Only blank, OpenSpool, OpenPrintTag and Spoolman tags are overwritten; vendor (Bambu, Creality, ...), locked and unformatted tags are refused, and the write waits for another tag. Not on the Snapmaker U1's slot readers. |
 | `NFC_WRITE_CANCEL` | Stop waiting for a tag to write. |
 | `NFC_PA_SETUP [OVERRIDE=0\|1] [RECORD=0\|1] [AUTO=off\|missing\|always] [STORE=auto\|spoolman\|moonraker] [FIELDS=1\|0] [RESET=1]` | Pressure advance per spool, without editing the config: turns `pa_override`, `pa_record` and `pa_auto_calibrate` on or off at once, keeps the choice in `lanetag_pa_settings.json` next to `printer.cfg` (it wins over the config file; `RESET=1` deletes it) and creates the printer's Spoolman fields. `RECORD` and `AUTO` only on printers that measure (Creator 5, U1); `STORE` picks Spoolman or the printer's Moonraker database for the values. No options: shows the current state. LaneTag OrcaSync's **Set up this printer** sends it. See [docs/pressure-advance.md](docs/pressure-advance.md). |
+| `NFC_PA_DB [WIPE=1] [SETTINGS=1]` | Pressure advance values in the printer's Moonraker database (namespace `lanetag_pa`). No options: lists them per filament preset and nozzle. `WIPE=1` deletes them all; `SETTINGS=1` with it also forgets NFC_PA_SETUP's choices (as `RESET=1`). See [Without Spoolman](#without-spoolman-values-in-the-printers-moonraker-database-pa_store). |
 | `NFC_PA_CALIBRATE [HEAD=ALL\|<n>[,<n>]] [MISSING=1\|0]` | Snapmaker U1 and Creator 5, between prints: measure pressure advance for the loaded spools and save it in Spoolman (the `PA_CALIBRATE` macro runs this). See [Measuring between prints](#measuring-between-prints-nfc_pa_calibrate-snapmaker-u1-creator-5). |
 
 `printer.lanetag_klipper` reports `state`, `reader`, `error`, `pending`,
