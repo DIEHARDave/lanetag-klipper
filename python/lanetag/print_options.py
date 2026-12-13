@@ -62,6 +62,14 @@ def file_print_options(path, plate=1):
 # (pressure_advance.py keeps values per preset in the Moonraker DB when Spoolman is off).
 PRESETS_RE = re.compile(rb"^;\s*filament_settings_id\s*=\s*(.*?)\s*$")
 QUOTED_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
+# A preset kept inside a project is named "<preset>(<project>.3mf)" in the file: the plain name
+# is the one OrcaSlicer saves, so values for it match.
+PROJECT_SUFFIX_RE = re.compile(r"\s*\([^()]*\.3mf\)\s*$", re.IGNORECASE)
+
+
+def plain_preset(name):
+    """'Bambu PLA Basic @BBL A1(ball.3mf)' -> 'Bambu PLA Basic @BBL A1'."""
+    return PROJECT_SUFFIX_RE.sub("", name or "").strip()
 FILE_TAIL = 512 * 1024
 PROJECT_SETTINGS = "Metadata/project_settings.config"
 
@@ -73,7 +81,7 @@ def parse_presets(text):
         names = [n.replace('\\"', '"') for n in QUOTED_RE.findall(text)]
     else:
         names = [n.strip() for n in text.split(";")]
-    return [n.strip() for n in names]
+    return [plain_preset(n) for n in names]
 
 
 def _gcode_presets(data):
@@ -103,7 +111,7 @@ def file_filament_presets(path, plate=1):
                     with archive.open(PROJECT_SETTINGS) as handle:
                         found = json.load(handle).get("filament_settings_id")
                     if isinstance(found, list):
-                        return [str(n or "").strip() for n in found]
+                        return [plain_preset(str(n or "")) for n in found]
                 wanted = "Metadata/plate_%d.gcode" % plate
                 if wanted not in names:
                     return []

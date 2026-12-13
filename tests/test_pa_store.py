@@ -57,6 +57,12 @@ class PresetFileTest(Folder):
         self.assertEqual(print_options.file_filament_presets(self.gcode()),
                          ["Sunlu PLA+ @C5", "Generic PETG 0.4"])
 
+    def test_project_suffix_stripped(self):
+        path = self.gcode(b'; filament_settings_id = "Bambu PLA Basic @BBL A1(articulatedbasketball.3mf)";'
+                          b'"Soleyin Ultra PLA";"My (old) PLA (Copy.3MF)"\n')
+        self.assertEqual(print_options.file_filament_presets(path),
+                         ["Bambu PLA Basic @BBL A1", "Soleyin Ultra PLA", "My (old) PLA"])
+
     def test_unquoted_and_missing(self):
         path = self.gcode(b"; filament_settings_id = A;B\n")
         self.assertEqual(print_options.file_filament_presets(path), ["A", "B"])

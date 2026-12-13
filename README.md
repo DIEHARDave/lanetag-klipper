@@ -784,7 +784,8 @@ With no Spoolman, the values go into Moonraker's own database on the
 printer (namespace `lanetag_pa`). There is no spool to hang a value on, so
 a value belongs to the **OrcaSlicer filament preset** the head printed
 with, read from the print file's config block (`filament_settings_id`), and
-is still kept per nozzle. Recording, `pa_override`, `pa_auto_calibrate:
+is still kept per nozzle. A preset kept inside a project (`<preset>(<project>.3mf)` in the file) counts as
+the plain `<preset>`. Recording, `pa_override`, `pa_auto_calibrate:
 missing` and `NFC_PA_CALIBRATE` work the same way on it; `pa_apply_on_load`
 needs Spoolman.
 
