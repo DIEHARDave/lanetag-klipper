@@ -57,6 +57,15 @@ def _extra_text(spool, field):
     return str(raw)
 
 
+def merged_extra(entity, **fields):
+    """entity's extra with fields set, for a PATCH. Spoolman merges extra per
+    key, but Spoolman-compatible servers (Kiln's microspool) replace the whole
+    object, so a PATCH always sends every key."""
+    extra = dict(entity.get("extra") or {})
+    extra.update(fields)
+    return extra
+
+
 def linked_uids(spool):
     """UIDs in Spoolman's own tag list (0.27 and later)."""
     return [u for u in (normalize_uid(t.get("uid") or "") for t in spool.get("tags") or []
@@ -232,11 +241,18 @@ class Spoolman(object):
                 remaining = [u for u in _extra_text(other, CARD_UIDS_FIELD).split(",")
                              if normalize_uid(u) and normalize_uid(u) != uid]
                 self.request("PATCH", "/v1/spool/%d" % other["id"], body={
-                    "extra": {CARD_UIDS_FIELD: json.dumps(",".join(remaining))}})
+                    "extra": merged_extra(other, **{CARD_UIDS_FIELD: json.dumps(",".join(remaining))})})
+        # The PATCH sends the whole extra (merged_extra), so start from the
+        # spool as it is now, not as the caller last read it.
+        try:
+            spool = self.get_spool(spool["id"])
+        except SpoolmanError:
+            pass
         uids = [u for u in _extra_text(spool, CARD_UIDS_FIELD).split(",") if normalize_uid(u)]
-        uids.append(uid)
+        if uid not in [normalize_uid(u) for u in uids]:
+            uids.append(uid)
         return self.request("PATCH", "/v1/spool/%d" % spool["id"], body={
-            "extra": {CARD_UIDS_FIELD: json.dumps(",".join(uids))}})
+            "extra": merged_extra(spool, **{CARD_UIDS_FIELD: json.dumps(",".join(uids))})})
 
     def create_spool(self, filament, uid, fmt=None):
         """Vendor, filament and spool for a decoded tag, reusing an existing

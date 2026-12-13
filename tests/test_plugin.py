@@ -488,6 +488,33 @@ class PluginTest(unittest.TestCase):
         Fake().bind_uid(spool, "04A32658D82A81")
         self.assertIn(("PATCH", "/v1/spool/110", {"extra": {"card_uids": '"04A32658D82A81"'}}), calls)
 
+    def test_bind_keeps_other_extra_fields(self):
+        """Kiln's microspool replaces the whole extra on a PATCH, so every
+        key is sent back, read fresh from the server."""
+        from lanetag.spoolman import Spoolman
+        calls = []
+        current = {"id": 76, "tags": [],
+                   "extra": {"nfc_id": '"04BB"', "helix_note": '"dry me"'}}
+
+        class Fake(Spoolman):
+            def __init__(self):
+                pass
+
+            def request(self, method, path, query=None, body=None):
+                calls.append((method, path, body))
+                if path == "/v1/field/spool":
+                    return [{"key": "card_uids"}]
+                if method == "GET" and path == "/v1/spool/76":
+                    return current
+                if method == "GET":
+                    return []
+                return {}
+
+        # The caller's copy is stale: it has no helix_note yet.
+        Fake().bind_uid({"id": 76, "tags": [], "extra": {"nfc_id": '"04BB"'}}, "04AA")
+        self.assertIn(("PATCH", "/v1/spool/76", {"extra": {
+            "nfc_id": '"04BB"', "helix_note": '"dry me"', "card_uids": '"04AA"'}}), calls)
+
     def test_created_spool_links_native_tag(self):
         from lanetag.spoolman import Spoolman
         from lanetag.tag import Filament

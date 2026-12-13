@@ -82,7 +82,7 @@ import time
 
 from .pa_store import MoonrakerPaStore, entry_value
 from .print_options import file_filament_presets
-from .spoolman import SpoolmanError, spool_title
+from .spoolman import SpoolmanError, merged_extra, spool_title
 
 LOGGER = logging.getLogger("lanetag_klipper")
 
@@ -626,7 +626,7 @@ class PressureAdvance(object):
             entry["filament"] = filament["id"]
             self.ensure_field(entry["field"], entry["field_name"])
             self.core.spoolman.request("PATCH", "/v1/filament/%d" % filament["id"], body={
-                "extra": {entry["field"]: json.dumps(entry["value"])}})
+                "extra": merged_extra(filament, **{entry["field"]: json.dumps(entry["value"])})})
         except SpoolmanError as exc:
             self._finish(entry, "failed", str(exc))
             return
