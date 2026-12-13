@@ -560,6 +560,9 @@ class ZmodPlatform(object):
         sender_chose = any(key[:1] == "T" and key[1:].isdigit() for key in params)
         if sender_chose and options:
             gcode.respond_info("Print setup: slots, bed leveling and Auto PA as the sender chose")
+        if self._pa is not None:
+            self._pa.set_print(os.path.join(sdcard.sdcard_dirname, name), plate,
+                               self._tool_heads(params, options, sender_chose), guess=False)
         if not sender_chose and options.get("bed_level") in ("0", "1"):
             gcode.run_script_from_command("SAVE_VARIABLE VARIABLE=print_leveling VALUE=%s" % options["bed_level"])
             gcode.respond_info("Print setup: bed leveling %s" % ("on" if options["bed_level"] == "1" else "off"))
@@ -574,7 +577,7 @@ class ZmodPlatform(object):
         if mode == "missing" and self._pa is not None and self._t_test_pa is not None \
                 and self._variable("print_autopa") == 1:
             self._auto_pa = "missing"
-            self._pa.refresh([self.pa_head_spool(head) for head in self.pa_heads()])
+            self._pa.refresh_heads(self.pa_heads())
         tool_map = parse_tool_map(options.get("map"), SLOTS_PER_IFS)
         if not tool_map or sender_chose:
             return None
@@ -590,6 +593,27 @@ class ZmodPlatform(object):
         line += " SILENT=1 AUTO_ASSIGN=0"
         line += "".join(" T%d=%s" % (tool, slots[tool]) for tool in sorted(slots))
         return line
+
+    # Zmod may pick the slots itself: a print's tool n is not known to print on head n.
+    pa_guess_tools = False
+
+    def _tool_heads(self, params, options, sender_chose):
+        """{slicer tool: head} of a Creator 5 print: the sender's T<n>=<slot>, else the file's
+        tool map; None when Zmod picks the slots itself (or on an AD5X: one head)."""
+        if not self._toolchanger():
+            return None
+        if sender_chose:
+            found = {}
+            for key, value in params.items():
+                if key[:1] == "T" and key[1:].isdigit():
+                    try:
+                        slot = int(str(value).strip().strip('"'))
+                    except ValueError:
+                        continue
+                    if 1 <= slot <= SLOTS_PER_IFS:
+                        found[int(key[1:])] = slot - 1
+            return found or None
+        return parse_tool_map(options.get("map"), SLOTS_PER_IFS) or None
 
     def _variable(self, name):
         save_variables = self.printer.lookup_object("save_variables", None)
@@ -627,9 +651,7 @@ class ZmodPlatform(object):
                 and 0 <= head < len(zmod_color.physical_pa) and zmod_color.physical_pa[head] == 99.0:
             measure, skip = self._pa.calibration_plan([head], "missing")
             if head in skip:
-                spool = self.pa_head_spool(head)
-                value = self._pa.value_for(self._pa._cache.get(spool), head)
-                zmod_color.physical_pa[head] = float(value)
+                zmod_color.physical_pa[head] = float(self._pa.head_value(head))
                 gcmd.respond_info("PA T%d: no auto PA, %s" % (head, skip[head]))
                 if self._t_prepare is not None and self._variable("purge_all_extruders") != 0 \
                         and head not in self._purge_heads:

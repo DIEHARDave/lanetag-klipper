@@ -85,7 +85,7 @@ class FlsunPlatformTest(unittest.TestCase):
         self.assertEqual(plugin.platform.pa_head_spool(0), 20)
 
     def test_poll_reads_moonraker(self):
-        plugin, gcode, _ = make_plugin({"pa_override": True})
+        plugin, gcode, _ = make_plugin({"pa_override": True, "pa_store": "spoolman"})
         p = plugin.platform
         self.assertIsNone(p._spool_timer)          # started by pa_activate
         p.pa_activate(plugin.pressure_advance)
@@ -114,7 +114,7 @@ class FlsunPlatformTest(unittest.TestCase):
         self.assertIsNone(plugin.platform._spool_timer)
 
     def test_override_uses_the_active_spools_value(self):
-        plugin, gcode, _ = make_plugin({"pa_override": True})
+        plugin, gcode, _ = make_plugin({"pa_override": True, "pa_store": "spoolman"})
         pa = plugin.pressure_advance
         sent = []
         gcode.commands["SET_PRESSURE_ADVANCE"] = lambda gcmd: sent.append(gcmd)

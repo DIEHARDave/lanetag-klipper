@@ -57,6 +57,64 @@ def file_print_options(path, plate=1):
     return parse_print_options(head)
 
 
+# OrcaSlicer's config block at the end of the G-code names each tool's filament preset:
+#   ; filament_settings_id = "Sunlu PLA+ @C5";"Generic PETG"
+# (pressure_advance.py keeps values per preset in the Moonraker DB when Spoolman is off).
+PRESETS_RE = re.compile(rb"^;\s*filament_settings_id\s*=\s*(.*?)\s*$")
+QUOTED_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
+FILE_TAIL = 512 * 1024
+PROJECT_SETTINGS = "Metadata/project_settings.config"
+
+
+def parse_presets(text):
+    """'"A";"B"' (or A;B) -> ['A', 'B']; empty names stay '' so tool numbers line up."""
+    text = text.strip()
+    if '"' in text:
+        names = [n.replace('\\"', '"') for n in QUOTED_RE.findall(text)]
+    else:
+        names = [n.strip() for n in text.split(";")]
+    return [n.strip() for n in names]
+
+
+def _gcode_presets(data):
+    found = None
+    for line in data.splitlines():
+        match = PRESETS_RE.match(line.strip())
+        if match:
+            found = parse_presets(match.group(1).decode("utf-8", "replace"))
+    return found
+
+
+def _tail(handle, size=FILE_TAIL):
+    handle.seek(0, 2)
+    handle.seek(max(0, handle.tell() - size))
+    return handle.read()
+
+
+def file_filament_presets(path, plate=1):
+    """The filament preset name of each slicer tool (index = tool), else []. A .gcode file:
+    its config block near the end; a .3mf: project_settings.config, else the plate's G-code."""
+    try:
+        if str(path).lower().endswith(".3mf"):
+            with zipfile.ZipFile(path) as archive:
+                names = archive.namelist()
+                if PROJECT_SETTINGS in names:
+                    import json
+                    with archive.open(PROJECT_SETTINGS) as handle:
+                        found = json.load(handle).get("filament_settings_id")
+                    if isinstance(found, list):
+                        return [str(n or "").strip() for n in found]
+                wanted = "Metadata/plate_%d.gcode" % plate
+                if wanted not in names:
+                    return []
+                with archive.open(wanted) as handle:
+                    return _gcode_presets(handle.read()) or []
+        with open(path, "rb") as handle:
+            return _gcode_presets(_tail(handle)) or []
+    except (OSError, zipfile.BadZipFile, KeyError, ValueError, AttributeError):
+        return []
+
+
 def parse_tool_map(text, heads=4):
     """'0:2,1:0' -> {0: 2, 1: 0} (slicer tool -> toolhead, 0-based); bad pairs are dropped."""
     result = {}

@@ -736,7 +736,9 @@ class SnapmakerU1Platform(object):
                 heads = sorted(set(int(h) for h in ast.literal_eval(str(chosen))) & set(heads))
             except (ValueError, SyntaxError, TypeError):
                 return None     # the U1 refuses it itself
-        self._pa.refresh([self.pa_head_spool(head) for head in heads])
+        if sdcard is not None and name:
+            self._pa_presets(os.path.join(sdcard.sdcard_dirname, name))
+        self._pa.refresh_heads(heads)
         measure, skip = self._pa.calibration_plan(heads, "missing")
         if not skip:
             return None
@@ -770,6 +772,7 @@ class SnapmakerU1Platform(object):
             gcode.run_script_from_command("SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=%d MAP_EXTRUDER=%d"
                                           % (tool, head))
             gcode.respond_info("Print setup: T%d prints from toolhead %d" % (tool, head + 1))
+        self._pa_presets(path)
         prefs = []
         for option, param in (("bed_level", "BED_LEVEL"), ("timelapse", "TIME_LAPSE_CAMERA")):
             if options.get(option) in ("0", "1"):
@@ -809,6 +812,17 @@ class SnapmakerU1Platform(object):
                 gcode.respond_info("PA T%d: auto PA runs (%s)" % (head, measure[head]))
             else:
                 gcode.respond_info("PA T%d: no auto PA, %s" % (head, skip[head]))
+
+    def _pa_presets(self, path):
+        """The print's filament preset per head (Moonraker DB store), by the U1's own
+        slicer tool -> head table."""
+        config = self.printer.lookup_object("print_task_config", None)
+        try:
+            table = list(config.get_status().get("extruder_map_table") or range(CHANNELS))
+        except Exception:
+            table = list(range(CHANNELS))
+        self._pa.set_print(path, 1, dict((tool, head) for tool, head in enumerate(table)
+                                         if isinstance(head, int) and 0 <= head < CHANNELS))
 
     def cmd_FLOW_RESET_K(self, gcmd):
         self._flow_reset_k(gcmd)

@@ -60,7 +60,17 @@ NFC_PA_SETUP RESET=1. A printer with [save_variables] (Zmod, the T1) keeps
 it there as lanetag_pa_override, lanetag_pa_record, lanetag_pa_auto and
 lanetag_print_setup, so SAVE_VARIABLE changes it too (a value of None:
 back to the config file); others keep it in lanetag_pa_settings.json next
-to printer.cfg (the U1). It also creates the printer's Spoolman fields."""
+to printer.cfg (the U1). It also creates the printer's Spoolman fields.
+
+pa_store (auto, spoolman or moonraker): where values live. "auto" uses
+Spoolman when Moonraker has it, else Moonraker's own database (pa_store.py,
+namespace lanetag_pa). There a value belongs to the OrcaSlicer filament
+preset each head prints with, read from the print file's config block (the
+tool map from the platform, else tool n = head n; a one-head printer only
+when the file has one preset), and is kept per nozzle like in Spoolman.
+Recording, pa_override and pa_auto_calibrate "missing" work the same way on
+it; pa_apply_on_load needs Spoolman (a spool, not a print, names the
+filament). NFC_PA_SETUP STORE= changes it (LaneTag OrcaSync's migrate does)."""
 
 import json
 import logging
@@ -70,6 +80,8 @@ import socket
 import threading
 import time
 
+from .pa_store import MoonrakerPaStore, entry_value
+from .print_options import file_filament_presets
 from .spoolman import SpoolmanError, spool_title
 
 LOGGER = logging.getLogger("lanetag_klipper")
@@ -81,8 +93,11 @@ FIELD_ORDER = 200
 # Values outside this are not pressure advance (the C5 sends 99 for a head it did not measure).
 MIN_VALUE, MAX_VALUE = 0., 2.
 OPTIONS = ("pa_record", "pa_apply_on_load", "pa_override", "pa_auto_calibrate", "pa_key", "pa_name",
-           "pa_nozzle", "print_setup")
+           "pa_nozzle", "print_setup", "pa_store")
 AUTO_CALIBRATE = ("off", "missing", "always")
+STORES = ("auto", "spoolman", "moonraker")
+PRESET_PREFIX = "preset:"
+SPOOLMAN_METHOD = "spoolman_set_active_spool"   # Moonraker registers it when it has [spoolman]   # cache keys of Moonraker DB entries (Spoolman's are spool ids)
 WATCH_INTERVAL = 2.
 SWAP_PARAM = "LANETAG_SWAP"     # marks the SET_PRESSURE_ADVANCE line a swap sends itself
 DEFAULT_NOZZLE = 0.4
@@ -90,10 +105,11 @@ HIGH_FLOW_WORDS = ("hf", "high_flow", "highflow", "high-flow")
 # NFC_PA_SETUP's choices win over the config file: in save_variables where the printer
 # has it, else in this file next to printer.cfg.
 SETTINGS_FILE = "lanetag_pa_settings.json"
-SETUP_OPTIONS = ("pa_override", "pa_record", "pa_auto_calibrate", "print_setup")
+SETUP_OPTIONS = ("pa_override", "pa_record", "pa_auto_calibrate", "print_setup", "pa_store")
 BOOL_OPTIONS = ("pa_override", "pa_record", "print_setup")
 VARIABLES = {"pa_override": "lanetag_pa_override", "pa_record": "lanetag_pa_record",
-             "pa_auto_calibrate": "lanetag_pa_auto", "print_setup": "lanetag_print_setup"}
+             "pa_auto_calibrate": "lanetag_pa_auto", "print_setup": "lanetag_print_setup",
+             "pa_store": "lanetag_pa_store"}
 VARIABLES_INTERVAL = 5.
 NOZZLE_RE = re.compile(r"^\s*([0-9]*\.?[0-9]+)\s*(?:mm)?\s*([a-z_-]*)\s*$")
 
@@ -162,6 +178,9 @@ def valid_settings(raw):
     auto = raw.get("pa_auto_calibrate")
     if isinstance(auto, str) and auto.strip().lower() in AUTO_CALIBRATE:
         found["pa_auto_calibrate"] = auto.strip().lower()
+    store = raw.get("pa_store")
+    if isinstance(store, str) and store.strip().lower() in STORES:
+        found["pa_store"] = store.strip().lower()
     return found
 
 
@@ -220,10 +239,17 @@ class PressureAdvance(object):
             raise config.error("pa_key may only hold a-z, 0-9 and _ (at most 40)")
         self._name = config.get("pa_name", "").strip()
         self.print_setup = config.getboolean("print_setup", True)
+        self.store_setting = config.get("pa_store", "auto").strip().lower()
+        if self.store_setting not in STORES:
+            raise config.error("pa_store must be one of: %s" % ", ".join(STORES))
+        self.db = MoonrakerPaStore(config.get("moonraker_url", "http://127.0.0.1:7125"))
+        self.head_presets = {}      # head -> OrcaSlicer filament preset of the print (Moonraker DB)
+        self._preset_file = None    # the file head_presets came from
         # NFC_PA_SETUP: the config file's values, and the saved choices that win over them
         self._config_values = {"pa_override": self.override, "pa_record": self.record_enabled,
                                "pa_auto_calibrate": self.auto_calibrate,
-                               "print_setup": self.print_setup}
+                               "print_setup": self.print_setup,
+                               "pa_store": self.store_setting}
         self.settings_path = settings_path(core.printer)
         self.saved = load_settings(self.settings_path)
         self.saved_in = "file" if self.saved else None   # "variables" once load_saved() found them
@@ -259,6 +285,7 @@ class PressureAdvance(object):
         self.record_enabled = bool(values["pa_record"])
         self.auto_calibrate = values["pa_auto_calibrate"]
         self.print_setup = bool(values["print_setup"])
+        self.store_setting = values.get("pa_store", "auto")
 
     # Where NFC_PA_SETUP's choices live ---------------------------------------
 
@@ -350,6 +377,124 @@ class PressureAdvance(object):
         return self.record_enabled or self.apply_on_load or self.override or self.auto_calibrate != "off"
 
     @property
+    def store(self):
+        """Where values live now: "spoolman" or "moonraker" (pa_store auto: Spoolman when
+        Moonraker has it)."""
+        if self.store_setting in ("spoolman", "moonraker"):
+            return self.store_setting
+        if not self._spoolman_on():
+            return "moonraker"
+        # Moonraker registers its remote methods when it connects; none yet: not known, Spoolman
+        methods = getattr(getattr(self.core, "webhooks", None), "_remote_methods", None) or {}
+        return "spoolman" if not methods or SPOOLMAN_METHOD in methods else "moonraker"
+
+    def _source(self, head):
+        """(cache key, None) of head's values, or (None, why there is none): its spool's id
+        (Spoolman), or PRESET_PREFIX + its print's filament preset (Moonraker DB)."""
+        if self.store == "moonraker":
+            preset = self.head_presets.get(head)
+            if preset:
+                return PRESET_PREFIX + preset, None
+            return None, "no OrcaSlicer filament preset known for T%d" % head
+        spool = self.core.platform.pa_head_spool(head)
+        if spool:
+            return spool, None
+        return None, "no spool known for T%d" % head
+
+    @staticmethod
+    def describe(key, entry=None):
+        """'spool 7 Sunlu PLA+' or 'preset "Sunlu PLA+ @C5"'."""
+        if isinstance(key, str) and key.startswith(PRESET_PREFIX):
+            return 'preset "%s"' % key[len(PRESET_PREFIX):]
+        title = (entry or {}).get("title") or ""
+        return ("spool %d %s" % (key, title)) if title else "spool %d" % key
+
+    def head_value(self, head):
+        """head's stored value for its nozzle (from the cache), else None."""
+        key = self._source(head)[0]
+        return self.value_for(self._cache.get(key), head) if key else None
+
+    def where(self, head, key, entry):
+        """Console text for a stored value's origin."""
+        if self.store == "moonraker":
+            return "printer DB %s (%s)" % (nozzle_label(*self.nozzle(head)), self.describe(key))
+        return "Spoolman %s (%s)" % (self.field_for(head), self.describe(key, entry))
+
+    # Print presets (Moonraker DB) --------------------------------------------
+
+    def set_print(self, path, plate=1, tool_heads=None, guess=True):
+        """A print starts from path: each head's filament preset from its config block.
+        tool_heads: {slicer tool: head}. Without it, tool n prints on head n when guess is
+        set and the printer has several heads; otherwise only a file whose tools all use
+        one preset names it (for every head). Platforms call it from their print start
+        hook; the watcher calls it otherwise."""
+        self._preset_file = path
+        presets = file_filament_presets(path, plate) if path else []
+        heads = self._heads()
+        found = {}
+        named = set(p for p in presets if p)
+        if tool_heads:
+            pairs = [(head, presets[tool]) for tool, head in tool_heads.items() if tool < len(presets)]
+        elif guess and len(heads) > 1:
+            pairs = [(tool, name) for tool, name in enumerate(presets)]
+        elif len(named) == 1:
+            pairs = [(head, list(named)[0]) for head in heads]
+        else:
+            pairs = []
+        taken = {}
+        for head, name in pairs:
+            if head in heads and name:
+                taken.setdefault(head, set()).add(name)
+        for head, names in taken.items():
+            if len(names) == 1:     # two presets on one head: neither is the head's
+                found[head] = names.pop()
+        self.head_presets = found
+        if self.store == "moonraker" and self.enabled:
+            self.core._in_background(self._save_heads, dict(found))
+            self.prefetch_db()
+        return found
+
+    def _save_heads(self, heads):
+        try:
+            self.db.set_heads(heads)
+        except Exception as exc:
+            LOGGER.info("lanetag_klipper: pressure advance heads not saved in Moonraker: %s", exc)
+
+    def _db_cache(self, filaments):
+        """Moonraker DB filaments -> cache entries shaped like Spoolman's (extra fields)."""
+        for name, values in (filaments or {}).items():
+            if not isinstance(values, dict):
+                continue
+            extra = {}
+            for nozzle, entry in values.items():
+                value = entry_value(entry)
+                if value is not None and valid_value(value):
+                    extra["%s%s_%s" % (FIELD_PREFIX, self.key, nozzle)] = json.dumps(value)
+            self._cache[PRESET_PREFIX + name] = {"extra": extra, "title": name}
+
+    def _load_db(self):
+        try:
+            self._db_cache(self.db.filaments())
+        except Exception as exc:
+            LOGGER.info("lanetag_klipper: pressure advance not read from Moonraker: %s", exc)
+            # a preset with no answer counts as looked up: the slicer's value runs
+            for head, name in self.head_presets.items():
+                self._cache.setdefault(PRESET_PREFIX + name, {"extra": {}, "title": name})
+
+    def prefetch_db(self):
+        if "db" in self._fetching:
+            return
+        self._fetching.add("db")
+
+        def run():
+            try:
+                self._load_db()
+            finally:
+                self._fetching.discard("db")
+
+        self.core._in_background(run)
+
+    @property
     def key(self):
         if self._key:
             return self._key
@@ -418,6 +563,14 @@ class PressureAdvance(object):
                  "field": self.field_for(head), "field_name": self.field_name(head),
                  "state": "pending", "message": "", "time": time.time()}
         self.last = entry
+        if self.store == "moonraker":
+            preset = self.head_presets.get(head)
+            if not preset:
+                self._finish(entry, "skipped", "no OrcaSlicer filament preset known for this head")
+                return
+            entry["preset"] = preset
+            self.core._in_background(self._write_db, entry)
+            return
         if not spool_id:
             self._finish(entry, "skipped", "no spool known for this head")
             return
@@ -456,6 +609,18 @@ class PressureAdvance(object):
         self._finish(entry, "saved", "%s = %s on filament %s (spool %s)"
                      % (entry["field"], entry["value"], entry["filament"], entry["spool"]))
 
+    def _write_db(self, entry):
+        """Thread: the head's value for its nozzle on its preset, in Moonraker's database."""
+        nozzle = nozzle_suffix(*self.nozzle(entry["head"]))
+        try:
+            filaments = self.db.set_value(entry["preset"], nozzle, entry["value"])
+        except Exception as exc:
+            self._finish(entry, "failed", "Moonraker database: %s" % exc)
+            return
+        self._db_cache({entry["preset"]: filaments.get(entry["preset"])})
+        self._finish(entry, "saved", '%s = %s for preset "%s" in the printer DB'
+                     % (nozzle_label(*self.nozzle(entry["head"])), entry["value"], entry["preset"]))
+
     def ensure_field(self, field, name):
         spoolman = self.core.spoolman
         fields = spoolman.request("GET", "/v1/field/filament") or []
@@ -475,7 +640,7 @@ class PressureAdvance(object):
         """Thread: done(value or None) on the reactor with spool_id's filament's
         stored value for head's nozzle."""
         if not self.apply_on_load or not spool_id or self.core.spoolman is None \
-                or not self.core.use_spoolman:
+                or not self.core.use_spoolman or self.store != "spoolman":
             return
 
         def run():
@@ -491,24 +656,29 @@ class PressureAdvance(object):
         ("missing" or "always"; default pa_auto_calibrate). A spool not in the cache yet is
         measured (and looked up)."""
         measure, skip = {}, {}
-        platform = self.core.platform
         mode = mode or self.auto_calibrate
         for head in heads:
-            spool = platform.pa_head_spool(head)
-            entry = self._cache.get(spool) if spool else None
+            key, why = self._source(head)
+            entry = self._cache.get(key) if key else None
             if mode == "always":
                 measure[head] = "auto PA: always"
-            elif not spool:
-                measure[head] = "no spool known for this head"
+            elif not key:
+                measure[head] = why.replace(" for T%d" % head, " for this head")
             elif entry is None:
-                self.prefetch(spool)
-                measure[head] = "spool %d not looked up yet" % spool
+                self.prefetch(key)
+                measure[head] = "%s not looked up yet" % self.describe(key)
             elif self.value_for(entry, head) is None:
-                measure[head] = "spool %d %s has no %s" % (spool, entry["title"], self.field_for(head))
+                measure[head] = "%s has no %s" % (self.describe(key, entry), self._value_name(head))
             else:
-                skip[head] = "spool %d %s has %s = %s" % (spool, entry["title"], self.field_for(head),
-                                                          self.value_for(entry, head))
+                skip[head] = "%s has %s = %s" % (self.describe(key, entry), self._value_name(head),
+                                                 self.value_for(entry, head))
         return measure, skip
+
+    def _value_name(self, head):
+        """What a stored value is called: its Spoolman field, or its nozzle in the printer DB."""
+        if self.store == "moonraker":
+            return "nozzle %s value" % nozzle_label(*self.nozzle(head))
+        return self.field_for(head)
 
     # On-demand calibration (NFC_PA_CALIBRATE) ---------------------------------
 
@@ -519,7 +689,21 @@ class PressureAdvance(object):
     def refresh(self, spool_ids, timeout=8.):
         """Read spool_ids' filament values from Spoolman now, into the cache (an older entry may
         miss a value written or moved since). Waits on the reactor, at most timeout seconds."""
-        left = set(s for s in spool_ids if s)
+        if self.store == "moonraker":
+            done = []
+
+            def load():
+                try:
+                    self._load_db()
+                finally:
+                    done.append(True)
+            self.core._in_background(load)
+            reactor = self.core.reactor
+            end = reactor.monotonic() + timeout
+            while not done and reactor.monotonic() < end:
+                reactor.pause(reactor.monotonic() + .1)
+            return
+        left = set(s for s in spool_ids if s and not isinstance(s, str))
         if not left or not self._spoolman_on():
             return
 
@@ -538,6 +722,10 @@ class PressureAdvance(object):
         end = reactor.monotonic() + timeout
         while left and reactor.monotonic() < end:
             reactor.pause(reactor.monotonic() + .1)
+
+    def refresh_heads(self, heads, timeout=8.):
+        """refresh() for the values of heads (their spools, or the printer DB)."""
+        self.refresh([self._source(head)[0] for head in heads], timeout)
 
     def calibrate_heads(self, text):
         """HEAD=ALL, 2 or 0,2 -> the heads; ValueError for any other."""
@@ -569,8 +757,7 @@ class PressureAdvance(object):
         except ValueError as exc:
             raise gcmd.error("NFC: %s" % exc)
         missing = gcmd.get_int("MISSING", 1, minval=0, maxval=1)
-        if not self._spoolman_on():
-            raise gcmd.error("NFC: PA calibration saves to Spoolman, which is off ([lanetag_klipper] spoolman)")
+        moonraker = self.store == "moonraker"
         if self.calibration["running"]:
             raise gcmd.error("NFC: a PA calibration is already running")
         script = "NFC_PA_CALIBRATE HEAD=%s MISSING=%d" % (",".join(map(str, heads)), missing)
@@ -594,24 +781,30 @@ class PressureAdvance(object):
             self.calibration["message"] = msg
             respond(msg)
         gcmd = _Responder(gcmd, say)
-        self.calibration = {"running": True, "message": "PA calibration: reading Spoolman"}
-        spools = dict((head, platform.pa_head_spool(head)) for head in heads)
-        self.refresh(spools.values())
+        self.calibration = {"running": True, "message": "PA calibration: reading %s"
+                            % ("the printer DB" if moonraker else "Spoolman")}
+        sources = dict((head, self._source(head)) for head in heads)
+        self.refresh([key for key, _ in sources.values()])
         tried, saved = [], []
         try:
             for head in heads:
-                spool = spools[head]
-                if not spool:
-                    gcmd.respond_info("PA T%d: skipped, no Spoolman spool on this head" % head)
+                key, why = sources[head]
+                if not key:
+                    gcmd.respond_info("PA T%d: skipped, %s" % (
+                        head, why + " (print once to set it)" if moonraker
+                        else "no Spoolman spool on this head"))
                     continue
-                entry = self._cache.get(spool)
-                title = (entry or {}).get("title") or ""
-                label = "spool %d" % spool
-                if title and title.lower() != label:
-                    label += " " + title
+                entry = self._cache.get(key)
+                if moonraker:
+                    label = self.describe(key)
+                else:
+                    title = (entry or {}).get("title") or ""
+                    label = "spool %d" % key
+                    if title and title.lower() != label:
+                        label += " " + title
                 stored = self.value_for(entry, head)
                 if missing and stored is not None:
-                    gcmd.respond_info("PA T%d: skipped, %s has %s = %s" % (head, label, self.field_for(head), stored))
+                    gcmd.respond_info("PA T%d: skipped, %s has %s = %s" % (head, label, self._value_name(head), stored))
                     continue
                 gcmd.respond_info("PA T%d: measuring %s" % (head, label))
                 tried.append(head)
@@ -625,10 +818,12 @@ class PressureAdvance(object):
                 if not valid_value(value):
                     gcmd.respond_info("PA T%d: no value measured" % head)
                     continue
-                self.record(head, value, spool, force=True)
+                self.record(head, value, platform.pa_head_spool(head), force=True)
                 saved.append(head)
-                gcmd.respond_info("PA T%d: %s, saving %s on %s" % (head, round(float(value), 6),
-                                                                   self.field_for(head), label))
+                gcmd.respond_info("PA T%d: %s, saving %s on %s" % (
+                    head, round(float(value), 6),
+                    "nozzle %s in the printer DB" % nozzle_label(*self.nozzle(head)) if moonraker
+                    else self.field_for(head), label))
         finally:
             self.calibration["running"] = False
             done = getattr(platform, "pa_calibrate_done", None)
@@ -736,11 +931,13 @@ class PressureAdvance(object):
                                                         self.auto_calibrate)
         if self.has_print_setup():
             text += ", print setup %s" % ("on" if self.print_setup else "off")
+        if self.store_setting != "auto" or self.store == "moonraker":
+            text += ", values in %s" % ("the printer DB" if self.store == "moonraker" else "Spoolman")
         return text
 
     def cmd_NFC_PA_SETUP(self, gcmd):
         """NFC_PA_SETUP [OVERRIDE=0|1] [RECORD=0|1] [AUTO=off|missing|always] [PRINT_SETUP=0|1]
-        [FIELDS=1|0] [RESET=1]"""
+        [STORE=auto|spoolman|moonraker] [FIELDS=1|0] [RESET=1]"""
         changes = {}
         reset = gcmd.get_int("RESET", 0, minval=0, maxval=1) == 1
         if reset:
@@ -754,6 +951,11 @@ class PressureAdvance(object):
                 auto = auto.strip().lower()
                 if auto not in AUTO_CALIBRATE:
                     raise gcmd.error("NFC: AUTO must be one of: %s" % ", ".join(AUTO_CALIBRATE))
+            store = gcmd.get("STORE", None)
+            if store is not None:
+                store = store.strip().lower()
+                if store not in STORES:
+                    raise gcmd.error("NFC: STORE must be one of: %s" % ", ".join(STORES))
             if (record or auto not in (None, "off")) and not self.measures():
                 raise gcmd.error("NFC: this printer measures no pressure advance itself, so RECORD"
                                  " and AUTO do nothing here (Creator 5 and Snapmaker U1 only)")
@@ -768,6 +970,8 @@ class PressureAdvance(object):
                 changes["pa_auto_calibrate"] = auto
             if print_setup is not None:
                 changes["print_setup"] = bool(print_setup)
+            if store is not None:
+                changes["pa_store"] = store
             values = dict(self._config_values, **dict(self.saved, **changes))
         if changes or reset:
             before = self.saved
@@ -788,7 +992,7 @@ class PressureAdvance(object):
             gcmd.respond_info("NFC: pressure advance %s%s" % (
                 self.setup_summary(), " (set by NFC_PA_SETUP)" if self.saved else ""))
         if gcmd.get_int("FIELDS", 1, minval=0, maxval=1) and (self.override or self.record_enabled) \
-                and self.core.spoolman is not None and self.core.use_spoolman:
+                and self.store == "spoolman" and self.core.spoolman is not None and self.core.use_spoolman:
             created = self.core._wait_background(self.ensure_fields)
             fields = sorted(set(self.field_for(h) for h in self._heads()))
             gcmd.respond_info("NFC: Spoolman field%s %s %s" % (
@@ -807,7 +1011,10 @@ class PressureAdvance(object):
         return self.core.spoolman is not None and self.core.use_spoolman
 
     def prefetch(self, spool_id):
-        """Look spool_id's value up in the background (cache)."""
+        """Look spool_id's value up in the background (cache); a preset key reads the printer DB."""
+        if isinstance(spool_id, str):
+            self.prefetch_db()
+            return
         if not spool_id or spool_id in self._fetching or not self._spoolman_on():
             return
         self._fetching.add(spool_id)
@@ -823,6 +1030,14 @@ class PressureAdvance(object):
 
         self.core._in_background(run)
 
+    def _print_file(self):
+        sdcard = self.core.printer.lookup_object("virtual_sdcard", None)
+        file_path = getattr(sdcard, "file_path", None)
+        try:
+            return file_path() if callable(file_path) else None
+        except Exception:
+            return None
+
     def _print_state_now(self, eventtime):
         stats = self.core.printer.lookup_object("print_stats", None)
         try:
@@ -835,6 +1050,13 @@ class PressureAdvance(object):
         state = self._print_state_now(eventtime)
         if state == "printing" and self._print_state not in ("printing", "paused"):
             # A new print: values may have changed in Spoolman since they were cached.
+            if self.store == "moonraker":
+                path = self._print_file()
+                done = self._preset_file
+                if path and (not done or os.path.realpath(path) != os.path.realpath(done)):
+                    # no platform hook named the presets
+                    self.set_print(path, guess=getattr(platform, "pa_guess_tools", True))
+                self.prefetch_db()
             for spool_id in set(self._spools.values()):
                 self.prefetch(spool_id)
             self._said = {}
@@ -846,7 +1068,7 @@ class PressureAdvance(object):
         except Exception:
             heads = []
         for head in heads:
-            spool = platform.pa_head_spool(head)
+            spool = self._source(head)[0]
             if spool != self._spools.get(head):
                 known = head in self._spools
                 self._spools[head] = spool
@@ -864,7 +1086,7 @@ class PressureAdvance(object):
 
     def _apply_now(self, head):
         """After a swap in a pause: give head its new spool's value, else the slicer's."""
-        spool = self.core.platform.pa_head_spool(head)
+        spool, why = self._source(head)
         entry = self._cache.get(spool) if spool else None
         if spool and entry is None:
             return              # still looking it up: the next watch tries again
@@ -872,12 +1094,12 @@ class PressureAdvance(object):
         value = self.value_for(entry, head)
         gcode = self.core.gcode
         if value is not None:
-            source = "Spoolman %s (spool %d %s)" % (self.field_for(head), spool, entry["title"])
+            source = self.where(head, spool, entry)
         elif head in self._slicer:
             value = self._slicer[head]
             source = "slicer value (%s)" % (
-                "spool %d %s has no %s" % (spool, entry["title"], self.field_for(head)) if spool
-                else "no spool known for T%d" % head)
+                "%s has no %s" % (self.describe(spool, entry), self._value_name(head)) if spool
+                else why)
         else:
             gcode.respond_info("PA T%d: swapped spool has no %s and the slicer sent no value yet;"
                                " keeping the current value" % (head, self.field_for(head)))
@@ -903,20 +1125,20 @@ class PressureAdvance(object):
         auto = None if head in self._swapped else self.core.platform.pa_auto_value(head)
         if auto is not None:
             return auto, "Auto PA (measured this print)"
-        spool = self.core.platform.pa_head_spool(head)
+        spool, why = self._source(head)
         if not spool:
-            return slicer, "slicer value (no spool known for T%d)" % head
+            return slicer, "slicer value (%s)" % why
         entry = self._cache.get(spool)
         if entry is None:
             self.prefetch(spool)
-            return slicer, "slicer value (spool %d not looked up yet)" % spool
-        value, field = self.value_for(entry, head), self.field_for(head)
+            return slicer, "slicer value (%s not looked up yet)" % self.describe(spool)
+        value, field = self.value_for(entry, head), self._value_name(head)
         if value is None:
             if head in self._swapped and self.core.platform.pa_auto_value(head) is not None:
                 return slicer, ("file value, Auto PA's for the spool before the swap"
-                                " (spool %d %s has no %s)" % (spool, entry["title"], field))
-            return slicer, "slicer value (spool %d %s has no %s)" % (spool, entry["title"], field)
-        return value, "Spoolman %s (spool %d %s)" % (field, spool, entry["title"])
+                                " (%s has no %s)" % (self.describe(spool, entry), field))
+            return slicer, "slicer value (%s has no %s)" % (self.describe(spool, entry), field)
+        return value, self.where(head, spool, entry)
 
     def _active_head(self):
         """The head the platform says is printing now (Creator 5), else None."""
@@ -997,7 +1219,11 @@ class PressureAdvance(object):
         for head in self._heads():
             if self.field_for(head) not in fields:
                 fields.append(self.field_for(head))
-        parts = ["Pressure advance: %s (%s)" % (", ".join(fields), self.name)]
+        if self.store == "moonraker":
+            parts = ["Pressure advance: printer DB %s per OrcaSlicer preset (%s)" % (
+                ", ".join(sorted(set(nozzle_label(*self.nozzle(h)) for h in self._heads()))), self.name)]
+        else:
+            parts = ["Pressure advance: %s (%s)" % (", ".join(fields), self.name)]
         parts.append("record " + ("on" if self.record_enabled else "off"))
         parts.append("apply on load " + ("on" if self.apply_on_load else "off"))
         parts.append("override " + ("on" if self.override else "off"))
@@ -1044,5 +1270,12 @@ class PressureAdvance(object):
             "print_setup_enabled": self.print_setup,
             # head -> {"value", "source", "slicer"} of its last SET_PRESSURE_ADVANCE
             "used": {str(h): dict(u) for h, u in self.used.items()},
+            # where values live: "spoolman" or "moonraker" (namespace lanetag_pa), the setting
+            # (auto/spoolman/moonraker) and, for the DB, each head's preset in the last print
+            "store": self.store,
+            "store_setting": self.store_setting,
+            "namespace": "lanetag_pa",
+            "nozzle_keys": {str(h): nozzle_suffix(*self.nozzle(h)) for h in self._heads()},
+            "presets": {str(h): p for h, p in self.head_presets.items()},
             "last": dict(last) if last is not None else None,
         }

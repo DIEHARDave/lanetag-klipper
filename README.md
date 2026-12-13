@@ -778,6 +778,41 @@ the console line shows which spool it used.
 Values are read from Spoolman in the background, when a head's spool
 changes and when a print starts; a value not read yet leaves the slicer's.
 
+#### Without Spoolman: values in the printer's Moonraker database (`pa_store`)
+
+With no Spoolman, the values go into Moonraker's own database on the
+printer (namespace `lanetag_pa`). There is no spool to hang a value on, so
+a value belongs to the **OrcaSlicer filament preset** the head printed
+with, read from the print file's config block (`filament_settings_id`), and
+is still kept per nozzle. Recording, `pa_override`, `pa_auto_calibrate:
+missing` and `NFC_PA_CALIBRATE` work the same way on it; `pa_apply_on_load`
+needs Spoolman.
+
+```ini
+[lanetag_klipper]
+pa_store: auto    # auto (default): Spoolman when Moonraker has it, else the printer DB
+                  # spoolman / moonraker: always that one
+```
+
+`NFC_PA_SETUP STORE=auto|spoolman|moonraker` changes it while Klipper runs
+(LaneTag OrcaSync's migrate does). Which preset each head has:
+
+* **Creator 5:** the tool map of the print (LaneTag OrcaSync's export window,
+  or the slots a sender passed). When Zmod picks the slots itself, only a
+  file whose tools all use one preset names it.
+* **Snapmaker U1:** the U1's own tool-to-head table.
+* **Other printers:** tool n is head n; a one-head printer only when the
+  file has one preset.
+
+A head whose preset isn't known prints with the slicer's value. A filament
+swap mid-print keeps the file's preset value. LaneTag OrcaSync reads and
+writes the same database, so a value measured on the printer reaches the
+preset, and a preset's value reaches the printer.
+
+```
+PA T0: 0.031 from printer DB 0.4 (preset "Sunlu PLA+ @C5"); slicer 0.04
+```
+
 #### Measure only what's missing: `pa_auto_calibrate` (Snapmaker U1, Creator 5)
 
 ```ini
@@ -1127,7 +1162,7 @@ the Spoolman lookup and the slot prompt.
 | `NFC_SCREEN CLIENT=<name> LEASE=<s>` | For a printer screen that draws its own slot picker, such as [LaneTag for HelixScreen](https://github.com/DIEHARDave/lanetag-helixscreen). While the lease lasts, no slot prompt goes to Mainsail or Fluidd. The screen renews it; when it runs out, the prompt goes to the web UI again, also for a tag already waiting. `LEASE=0` ends it. Screens renew through the `lanetag_klipper/screen` endpoint instead ([docs/remote-api.md](docs/remote-api.md)), so the renewals stay out of the console. |
 | `NFC_WRITE SPOOL=<id>` / `MATERIAL= COLOR= BRAND= NAME= [NOZZLE_TEMP= BED_TEMP= WEIGHT=]` `[FORMAT=auto\|openspool\|openprinttag] [TIMEOUT=60]` | Write a Spoolman spool, or the given filament, to the next tag on the reader. NTAG gets OpenSpool; an ISO 15693 tag (ICODE SLIX2) gets OpenPrintTag unless `FORMAT=openspool`. The same images LaneTag Station Wi-Fi writes. Only blank, OpenSpool, OpenPrintTag and Spoolman tags are overwritten; vendor (Bambu, Creality, ...), locked and unformatted tags are refused, and the write waits for another tag. Not on the Snapmaker U1's slot readers. |
 | `NFC_WRITE_CANCEL` | Stop waiting for a tag to write. |
-| `NFC_PA_SETUP [OVERRIDE=0\|1] [RECORD=0\|1] [AUTO=off\|missing\|always] [FIELDS=1\|0] [RESET=1]` | Pressure advance per spool, without editing the config: turns `pa_override`, `pa_record` and `pa_auto_calibrate` on or off at once, keeps the choice in `lanetag_pa_settings.json` next to `printer.cfg` (it wins over the config file; `RESET=1` deletes it) and creates the printer's Spoolman fields. `RECORD` and `AUTO` only on printers that measure (Creator 5, U1). No options: shows the current state. LaneTag OrcaSync's **Set up this printer** sends it. See [docs/pressure-advance.md](docs/pressure-advance.md). |
+| `NFC_PA_SETUP [OVERRIDE=0\|1] [RECORD=0\|1] [AUTO=off\|missing\|always] [STORE=auto\|spoolman\|moonraker] [FIELDS=1\|0] [RESET=1]` | Pressure advance per spool, without editing the config: turns `pa_override`, `pa_record` and `pa_auto_calibrate` on or off at once, keeps the choice in `lanetag_pa_settings.json` next to `printer.cfg` (it wins over the config file; `RESET=1` deletes it) and creates the printer's Spoolman fields. `RECORD` and `AUTO` only on printers that measure (Creator 5, U1); `STORE` picks Spoolman or the printer's Moonraker database for the values. No options: shows the current state. LaneTag OrcaSync's **Set up this printer** sends it. See [docs/pressure-advance.md](docs/pressure-advance.md). |
 | `NFC_PA_CALIBRATE [HEAD=ALL\|<n>[,<n>]] [MISSING=1\|0]` | Snapmaker U1 and Creator 5, between prints: measure pressure advance for the loaded spools and save it in Spoolman (the `PA_CALIBRATE` macro runs this). See [Measuring between prints](#measuring-between-prints-nfc_pa_calibrate-snapmaker-u1-creator-5). |
 
 `printer.lanetag_klipper` reports `state`, `reader`, `error`, `pending`,
