@@ -149,6 +149,14 @@ class C5DbTest(Folder):
         self.assertEqual(pa.head_value(0), 0.031)
         self.assertEqual(pa.choose(1, 0.05), (0.05, "slicer value (no OrcaSlicer filament preset known for T1)"))
 
+    def test_value_removed_from_db_is_dropped(self):
+        _, _, _, pa = c5_on_db(filaments={"Sunlu PLA+ @C5": {"04": {"value": 0.031}}})
+        pa.set_print(self.gcode(), tool_heads={0: 0})
+        pa.refresh_heads([0])
+        pa.db.data["filaments"] = {}
+        pa.refresh_heads([0])
+        self.assertIsNone(pa.head_value(0))
+
     def test_other_nozzle_value_is_not_used(self):
         _, _, _, pa = c5_on_db(filaments={"Sunlu PLA+ @C5": {"06_hf": {"value": 0.02}}})
         pa.set_print(self.gcode(), tool_heads={0: 0})

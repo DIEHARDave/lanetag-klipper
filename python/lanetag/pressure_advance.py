@@ -487,7 +487,12 @@ class PressureAdvance(object):
 
     def _load_db(self):
         try:
-            self._db_cache(self.db.filaments())
+            filaments = self.db.filaments()
+            # a preset whose values were removed from the DB must not keep them here
+            for key in [k for k in self._cache if isinstance(k, str) and k.startswith(PRESET_PREFIX)]:
+                if key[len(PRESET_PREFIX):] not in filaments:
+                    self._cache[key] = {"extra": {}, "title": key[len(PRESET_PREFIX):]}
+            self._db_cache(filaments)
         except Exception as exc:
             LOGGER.info("lanetag_klipper: pressure advance not read from Moonraker: %s", exc)
             # a preset with no answer counts as looked up: the slicer's value runs
