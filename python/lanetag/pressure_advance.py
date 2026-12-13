@@ -1195,6 +1195,9 @@ class PressureAdvance(object):
             return self._set_pa(self.core.gcode.create_gcode_command("SET_PRESSURE_ADVANCE", line, params))
         if not self.override:            # turned off with NFC_PA_SETUP: as sent
             return self._set_pa(gcmd)
+        testing = getattr(self.core.platform, "pa_testing", None)
+        if testing is not None and testing():
+            return self._set_pa(gcmd)       # the printer's own Auto PA test sweep: as sent
         try:
             slicer = float(params["ADVANCE"])
         except (KeyError, ValueError):

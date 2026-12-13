@@ -682,6 +682,20 @@ class OverrideTest(unittest.TestCase):
         gcode.commands["SET_PRESSURE_ADVANCE"](PaGcmd(gcode, ADVANCE=0.04))
         self.assertEqual(len([i for i in gcode.info if i.startswith("PA T1")]), 1)
 
+    def test_auto_pa_test_sweep_goes_through(self):
+        """Zmod's _T_TEST_PA sweeps test values with SET_PRESSURE_ADVANCE EXTRUDER=extruder before
+        the head is picked: they go through unchanged, with no "PA T0" line and no slicer value kept."""
+        plugin, pa, gcode, sent, _ = make_override({"afc_spool_lane2": 38}, {38: c5_spool(38, 36, 0.0333)})
+        pa._watch(0.)
+        plugin.platform._testing = True
+        gcode.commands["SET_PRESSURE_ADVANCE"](PaGcmd(gcode, EXTRUDER="extruder", ADVANCE=0.015))
+        self.assertEqual(sent, [{"EXTRUDER": "extruder", "ADVANCE": "0.015"}])
+        self.assertFalse([i for i in gcode.info if i.startswith("PA T")])
+        self.assertEqual(pa._slicer, {})
+        plugin.platform._testing = False
+        gcode.commands["SET_PRESSURE_ADVANCE"](PaGcmd(gcode, ADVANCE=0.04))
+        self.assertEqual(sent[-1]["ADVANCE"], "0.0333")
+
     def test_extruder_parameter_picks_the_head(self):
         plugin, pa, gcode, sent, _ = make_override({"afc_spool_lane4": 5}, {5: c5_spool(5, 50, 0.05)})
         pa._watch(0.)

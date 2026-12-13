@@ -156,6 +156,7 @@ class ZmodPlatform(object):
         self._t_test_pa = None
         self._passing = False        # our own rebuilt print start runs the original
         self._calibrating = False    # NFC_PA_CALIBRATE runs _T_TEST_PA
+        self._testing = False        # inside _T_TEST_PA: its sweep sets test values
         self._auto_pa = None         # "missing": this print's Auto PA skips stored heads
         self._t_prepare = None
         self._purge_heads = []       # heads whose Auto PA was skipped, purged before the start head
@@ -658,7 +659,17 @@ class ZmodPlatform(object):
                     self._purge_heads.append(head)  # the purge Zmod does with Auto PA off
                 return
             gcmd.respond_info("PA T%d: auto PA runs (%s)" % (head, measure.get(head, "")))
-        self._t_test_pa(gcmd)
+        self._testing = True
+        try:
+            self._t_test_pa(gcmd)
+        finally:
+            self._testing = False
+
+    def pa_testing(self):
+        """True while Zmod's Auto PA test (_T_TEST_PA) runs: its SET_PRESSURE_ADVANCE lines are
+        test values for the head being measured, before any head is picked, so they go through
+        unchanged (no override, no "PA T0" line, not the slicer value)."""
+        return self._testing
 
     def cmd_T_PREPARE(self, gcmd):
         """The start head's preparation (FULL=0) of a print whose Auto PA LaneTag skipped for
