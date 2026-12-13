@@ -104,6 +104,19 @@ class MoonrakerPaStore(object):
             self._put(FILAMENTS, filaments)
             return filaments
 
+    def wipe(self):
+        """Thread: deletes every key of the namespace (filaments, heads, anything else there);
+        returns the keys deleted."""
+        with self._lock:
+            keys = sorted(self.read())
+            for key in keys:
+                try:
+                    self._request("DELETE", {"namespace": NAMESPACE, "key": key})
+                except urllib.error.HTTPError as exc:
+                    if exc.code != 404:
+                        raise
+            return keys
+
     def set_heads(self, heads):
         """Thread: {head: preset} of the print now starting."""
         with self._lock:

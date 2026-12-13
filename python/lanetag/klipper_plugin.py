@@ -349,6 +349,11 @@ class LaneTagKlipper(object):
                 "NFC_PA_SETUP", self.pressure_advance.cmd_NFC_PA_SETUP,
                 desc="Pressure advance per spool: NFC_PA_SETUP OVERRIDE=0|1 RECORD=0|1"
                      " AUTO=off|missing|always PRINT_SETUP=0|1 (kept over Klipper restarts), RESET=1")
+        if "NFC_PA_DB" not in self.gcode.ready_gcode_handlers:
+            self.gcode.register_command(
+                "NFC_PA_DB", self.pressure_advance.cmd_NFC_PA_DB,
+                desc="Pressure advance values in the printer's Moonraker database: NFC_PA_DB lists"
+                     " them, WIPE=1 deletes them (SETTINGS=1: also NFC_PA_SETUP's choices)")
         self._stop.clear()
         run = self._run_slots if getattr(self.platform, "slot_reader", False) else self._run
         self._thread = threading.Thread(target=run, name="lanetag_klipper reader")

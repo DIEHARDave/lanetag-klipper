@@ -138,6 +138,15 @@ def nozzle_label(diameter, high_flow=False):
     return "%g" % round(float(diameter), 2) + (" HF" if high_flow else "")
 
 
+def nozzle_label_key(suffix):
+    """'04' -> '0.4', '025' -> '0.25', '06_hf' -> '0.6 HF' (a DB entry's nozzle key); else as is."""
+    digits, _, kind = str(suffix).partition("_")
+    if not digits.isdigit() or kind not in ("", "hf"):
+        return str(suffix)
+    return nozzle_label(float(digits[0] + "." + digits[1:]) if len(digits) > 1 else float(digits),
+                        kind == "hf")
+
+
 def valid_key(key):
     return bool(KEY_RE.match(key or ""))
 
@@ -954,6 +963,45 @@ class PressureAdvance(object):
         if self.store_setting != "auto" or self.store == "moonraker":
             text += ", values in %s" % ("the printer DB" if self.store == "moonraker" else "Spoolman")
         return text
+
+    def cmd_NFC_PA_DB(self, gcmd):
+        """NFC_PA_DB lists the pressure advance values in the printer's Moonraker database
+        (namespace lanetag_pa). NFC_PA_DB WIPE=1 deletes them all, for a fresh start or before
+        removing LaneTag for Klipper; SETTINGS=1 also forgets NFC_PA_SETUP's choices (as
+        NFC_PA_SETUP RESET=1)."""
+        wipe = gcmd.get_int("WIPE", 0, minval=0, maxval=1) == 1
+        settings = gcmd.get_int("SETTINGS", 0, minval=0, maxval=1) == 1
+        if settings and not wipe:
+            raise gcmd.error("NFC: SETTINGS=1 goes with WIPE=1")
+        if not wipe:
+            filaments = self.core._wait_background(self.db.filaments)
+            if not filaments:
+                gcmd.respond_info("Printer DB (lanetag_pa): no pressure advance values")
+                return
+            lines = []
+            for name in sorted(filaments, key=lambda n: n.lower()):
+                values = filaments[name] if isinstance(filaments[name], dict) else {}
+                parts = []
+                for nozzle in sorted(values):
+                    value = entry_value(values[nozzle])
+                    if value is not None:
+                        source = values[nozzle].get("source") if isinstance(values[nozzle], dict) else None
+                        parts.append("%s %s%s" % (nozzle_label_key(nozzle), value,
+                                                  " (%s)" % source if source else ""))
+                lines.append('"%s": %s' % (name, ", ".join(parts) or "no value"))
+            gcmd.respond_info("Printer DB (lanetag_pa): %d filament preset(s)\n%s\n"
+                              "NFC_PA_DB WIPE=1 deletes them all" % (len(filaments), "\n".join(lines)))
+            return
+        keys = self.core._wait_background(self.db.wipe)
+        for key in [k for k in self._cache if isinstance(k, str) and k.startswith(PRESET_PREFIX)]:
+            del self._cache[key]
+        self.head_presets = {}
+        gcmd.respond_info("Printer DB (lanetag_pa): wiped (%s)" % (", ".join(keys) or "it was empty"))
+        if settings:
+            if "NFC_PA_SETUP" in self.core.gcode.ready_gcode_handlers:
+                self.core.gcode.run_script_from_command("NFC_PA_SETUP RESET=1")
+            else:
+                gcmd.respond_info("NFC: no NFC_PA_SETUP choices on this printer")
 
     def cmd_NFC_PA_SETUP(self, gcmd):
         """NFC_PA_SETUP [OVERRIDE=0|1] [RECORD=0|1] [AUTO=off|missing|always] [PRINT_SETUP=0|1]

@@ -39,6 +39,11 @@ class FakeDb(object):
     def heads(self):
         return dict((int(h), p) for h, p in (self.saved_heads or {}).items())
 
+    def wipe(self):
+        keys = sorted(k for k, v in self.data.items() if v) + (["heads"] if self.saved_heads else [])
+        self.data, self.saved_heads = {"filaments": {}}, None
+        return keys
+
 
 class Folder(unittest.TestCase):
     def setUp(self):
@@ -84,6 +89,7 @@ def c5_on_db(variables=None, filaments=None):
     pa.db = FakeDb(filaments)
     plugin._in_background = lambda fn, *args: fn(*args)
     plugin._post = lambda fn, *args: fn(*args)
+    plugin._wait_background = lambda fn, *args: fn(*args)
     return plugin, gcode, stock, pa
 
 
@@ -124,6 +130,29 @@ class SetPrintTest(Folder):
     def test_guess_tool_is_head(self):
         _, _, _, pa = c5_on_db()
         self.assertEqual(pa.set_print(self.gcode()), {0: "Sunlu PLA+ @C5", 1: "Generic PETG 0.4"})
+
+
+class DbCommandTest(Folder):
+    def test_list_and_wipe(self):
+        _, gcode, _, pa = c5_on_db(filaments={"Sunlu PLA+ @C5": {"04": {"value": 0.031, "source": "measured"},
+                                                                 "06_hf": {"value": 0.02}}})
+        pa.set_print(self.gcode(), tool_heads={0: 0})
+        pa.refresh_heads([0])
+        self.assertEqual(pa.head_value(0), 0.031)
+        pa.cmd_NFC_PA_DB(SetupGcmd(gcode))
+        self.assertIn('"Sunlu PLA+ @C5": 0.4 0.031 (measured), 0.6 HF 0.02', gcode.info[-1])
+        pa.cmd_NFC_PA_DB(SetupGcmd(gcode, WIPE=1))
+        self.assertIn("wiped (filaments, heads)", gcode.info[-1])
+        self.assertEqual(pa.db.data["filaments"], {})
+        self.assertEqual(pa.head_presets, {})
+        self.assertIsNone(pa.head_value(0))
+        pa.cmd_NFC_PA_DB(SetupGcmd(gcode))
+        self.assertIn("no pressure advance values", gcode.info[-1])
+
+    def test_settings_needs_wipe(self):
+        _, gcode, _, pa = c5_on_db()
+        with self.assertRaises(Exception):
+            pa.cmd_NFC_PA_DB(SetupGcmd(gcode, SETTINGS=1))
 
 
 class C5DbTest(Folder):
