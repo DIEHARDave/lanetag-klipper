@@ -5,8 +5,8 @@ install to [lanetag_klipper] (flsun/lanetag_klipper.py).
 
 The T1's mainboard is a CH340 USB serial chip (1a86:7523, no serial
 number) on an internal USB port. Its port is never probed: the one at
-MAINBOARD_PATH, and the one the mainboard's by-id name points to. If this
-printer has no port at MAINBOARD_PATH, no CH340 port is probed unless
+MAINBOARD_PATHS, and the by-id name when it points to the mainboard. If this
+printer has no port at MAINBOARD_PATHS, no CH340 port is probed unless
 [lanetag_klipper] names one with device:. A CH340 reader gets the same by-id
 name as the mainboard; flsun/install.sh's udev rule (61-lanetag-klipper-mcu.rules)
 keeps that name on the mainboard."""

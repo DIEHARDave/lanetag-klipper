@@ -19,26 +19,37 @@ def make_plugin(options=None):
 
 
 class FlsunPlatformTest(unittest.TestCase):
-    def fake_ports(self, mainboard_present):
-        originals = (platform.usb_serial_ports, platform.os.path.exists)
+    def fake_ports(self, links):
+        """links: the /dev/serial names that exist, each to the device it
+        resolves to."""
+        originals = (platform.usb_serial_ports, platform.os.path.exists, platform.os.path.realpath)
         platform.usb_serial_ports = lambda: [("/dev/ttyUSB0", "1a86", "7523", "USB Serial"),
                                              ("/dev/ttyUSB1", "1a86", "7523", "USB Serial"),
                                              ("/dev/ttyUSB2", "10c4", "ea60", "CP2102")]
-        platform.os.path.exists = lambda path: mainboard_present
+        platform.os.path.exists = lambda path: path in links
+        platform.os.path.realpath = lambda path: links.get(path, path)
 
         def restore():
-            platform.usb_serial_ports, platform.os.path.exists = originals
+            platform.usb_serial_ports, platform.os.path.exists, platform.os.path.realpath = originals
         self.addCleanup(restore)
 
     def test_only_the_mainboard_port_is_excluded(self):
+        # T1: the udev rule keeps the shared by-id name on the mainboard.
+        t1 = platform.MAINBOARD_PATHS[0]
         plugin, _, _ = make_plugin()
-        self.fake_ports(True)
-        self.assertEqual(list(plugin.excluded_ports),
-                         [platform.MAINBOARD_PATH, platform.MAINBOARD_ID])
+        self.fake_ports({t1: "/dev/ttyUSB0", platform.MAINBOARD_ID: "/dev/ttyUSB0"})
+        self.assertEqual(list(plugin.excluded_ports), [t1, platform.MAINBOARD_ID])
+
+    def test_reader_holding_the_by_id_name_stays(self):
+        # V400: no udev rule, so a CH340 reader can take the by-id name.
+        v400 = platform.MAINBOARD_PATHS[1]
+        plugin, _, _ = make_plugin()
+        self.fake_ports({v400: "/dev/ttyUSB0", platform.MAINBOARD_ID: "/dev/ttyUSB1"})
+        self.assertEqual(list(plugin.excluded_ports), [v400])
 
     def test_unknown_layout_excludes_every_ch340(self):
         plugin, _, _ = make_plugin()
-        self.fake_ports(False)
+        self.fake_ports({})
         self.assertEqual(list(plugin.excluded_ports), ["/dev/ttyUSB0", "/dev/ttyUSB1"])
 
     def test_named_device_is_not_excluded(self):
