@@ -49,6 +49,20 @@ def blank_ntag(pages=135):
     return type2_tag(user=b"\x03\x00\xfe", pages=pages)
 
 
+def elegoo_ntag():
+    """An NTAG213 with Elegoo's filament block at 0x40: PLA, red, 190-230 C."""
+    tag = blank_ntag(pages=45)
+    memory = bytearray(tag.memory)
+    block = bytearray(0x29)
+    block[1:5] = b"\xee\xee\xee\xee"
+    block[0x0C], block[0x0D] = 0, 0
+    block[0x10:0x14] = b"\xff\x00\x00\xff"
+    block[0x14:0x18] = b"\x00\xbe\x00\xe6"
+    memory[0x40:0x69] = block
+    tag.memory = bytes(memory)
+    return tag
+
+
 def blank_slix2():
     return Tag(b"\xe0\x04\x01\x08\x11\x22\x33\x44", "iso15693", "type5", bytes(320), block_size=4)
 
@@ -153,6 +167,32 @@ class RefusalTest(unittest.TestCase):
         self.assertIsNone(tag_writer.refusal(blank_ntag(), "OpenSpool"))
         self.assertIsNone(tag_writer.refusal(blank_ntag(), None))
 
+    def test_force_vendor_data(self):
+        tag = elegoo_ntag()
+        self.assertEqual(decoders.decode(tag)[0].fmt, "Elegoo")
+        self.assertIn("FORCE=1", tag_writer.refusal(tag, "Elegoo"))
+        self.assertIsNone(tag_writer.refusal(tag, "Elegoo", force=True))
+        # Force does not open MIFARE Classic or Type 4 tags.
+        self.assertIsNotNone(tag_writer.refusal(
+            Tag(b"\x01\x02\x03\x04", "iso14443a", "mifare_classic"), "Bambu", force=True))
+        self.assertIsNotNone(tag_writer.refusal(
+            Tag(b"\x01\x02\x03\x04", "iso14443a", "type4"), None, force=True))
+
+    def test_wipe_clears_vendor_data(self):
+        tag = elegoo_ntag()
+        plan = tag_writer.plan(tag, self.spool(), wipe=True)
+        session = FakeSession(tag)
+        tag_writer.write_tag(session, tag, plan)
+        written = session.written()
+        end = 16 + plan.data.index(b"\xfe") + 1      # after the NDEF terminator TLV
+        self.assertEqual(written.memory[end:], bytes(len(tag.memory) - end))
+        self.assertNotIn(b"\xee\xee\xee\xee", written.memory)
+        self.assertEqual(written.memory[:16], tag.memory[:16])   # UID, lock bytes, CC kept
+        self.assertEqual(len(written.memory), len(tag.memory))
+        filament, _ = decoders.decode(written)
+        self.assertEqual((filament.fmt, filament.color), ("OpenSpool", "FF0000"))
+        self.assertFalse(decoders.decode(written, disabled=("OpenSpool",))[0])
+
     def test_failed_write(self):
         tag = blank_ntag()
         plan = tag_writer.plan(tag, self.spool())
@@ -192,6 +232,28 @@ class CommandTest(unittest.TestCase):
         status = plugin.get_status(0)["write"]
         self.assertEqual(status["state"], "waiting")
         self.assertIn("Hold another tag", status["message"])
+
+    def test_vendor_tag_needs_force(self):
+        plugin, gcode = self.plugin()
+        gcode.commands["NFC_WRITE"](FakeGcmd(gcode, MATERIAL="PLA"))
+        tag = elegoo_ntag()
+        result = plugin._tag_writer(FakeSession(tag), tag)
+        self.assertIn("FORCE=1", result["refused"])
+
+    def test_forced_write_over_elegoo(self):
+        plugin, gcode = self.plugin()
+        gcode.commands["NFC_WRITE"](FakeGcmd(gcode, MATERIAL="PETG", COLOR="00FF00", FORCE="1"))
+        self.assertTrue(plugin.get_status(0)["write"]["force"])
+        tag = elegoo_ntag()
+        session = FakeSession(tag)
+        result = plugin._tag_writer(session, tag)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["replaced"], "Elegoo")
+        plugin._write_done(result)
+        status = plugin.get_status(0)["write"]
+        self.assertEqual(status["state"], "done")
+        self.assertIn("over the tag's Elegoo data", status["message"])
+        self.assertNotIn(b"\xee\xee\xee\xee", session.written().memory)
 
     def test_cancel_and_needs_reader(self):
         plugin, gcode = self.plugin()

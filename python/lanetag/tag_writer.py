@@ -326,9 +326,11 @@ def openprinttag_payload(spool, capacity, area_start, block_size):
 
 # Tags ----------------------------------------------------------------------------
 
-def refusal(tag, decoded_format):
+def refusal(tag, decoded_format, force=False):
     """Why this tag must not be overwritten, or None. decoded_format is the
-    format a decoder found on it (None for blank or unknown data)."""
+    format a decoder found on it (None for blank or unknown data). force lets
+    vendor data on an NTAG or ISO 15693 tag (Elegoo, Anycubic, TigerTag, ...)
+    be overwritten; other tag kinds are still refused."""
     if tag.kind == KIND_MIFARE_CLASSIC:
         return ("This is a MIFARE Classic tag (Bambu Lab, Creality and Snapmaker spools use"
                 " these); it is not written")
@@ -336,10 +338,17 @@ def refusal(tag, decoded_format):
         return "This is an ISO-DEP (Type 4) tag; it is not written"
     if tag.kind not in (KIND_TYPE2, KIND_TYPE5):
         return "This kind of tag cannot be written"
-    if decoded_format and decoded_format not in OVERWRITABLE:
+    if decoded_format and decoded_format not in OVERWRITABLE and not force:
         return ("This tag holds %s data; only blank, OpenSpool and OpenPrintTag tags are"
-                " overwritten" % decoded_format)
+                " overwritten. Write with FORCE=1 to replace it (the %s data is lost)"
+                % (decoded_format, decoded_format))
     return None
+
+
+def replaces_vendor_data(decoded_format):
+    """True when writing over decoded_format destroys vendor data: a forced
+    write, which also clears the rest of the tag (see plan's wipe)."""
+    return bool(decoded_format) and decoded_format not in OVERWRITABLE
 
 
 class Plan(object):
@@ -354,16 +363,22 @@ class Plan(object):
         self.note = note             # fields left out, or ""
 
 
-def plan(tag, spool, fmt=FORMAT_AUTO):
-    """A Plan for this tag, or raise WriteRefused."""
+def plan(tag, spool, fmt=FORMAT_AUTO, wipe=False):
+    """A Plan for this tag, or raise WriteRefused. wipe zero-fills the rest of
+    the data area after the NDEF message, so old vendor data (an Elegoo
+    tag's, at page 16) is not left on the tag for its printer to read."""
     if tag.kind == KIND_TYPE2:
-        return _plan_type2(tag, spool, fmt)
+        return _plan_type2(tag, spool, fmt, wipe)
     if tag.kind == KIND_TYPE5:
-        return _plan_type5(tag, spool, fmt)
+        return _plan_type5(tag, spool, fmt, wipe)
     raise WriteRefused("This kind of tag cannot be written")
 
 
-def _plan_type2(tag, spool, fmt):
+def _wiped(area, capacity):
+    return area + b"\x00" * max(0, capacity - len(area))
+
+
+def _plan_type2(tag, spool, fmt, wipe=False):
     m = tag.memory
     if len(m) < 16 or m[12] != 0xE1:
         raise WriteRefused(
@@ -382,6 +397,8 @@ def _plan_type2(tag, spool, fmt):
         raise WriteRefused("%s does not fit this tag's %d bytes, even without the optional"
                            " fields; use an NTAG215 or NTAG216" % (spool.title(), capacity))
     area = tlv_area(ndef_mime_message(OPENSPOOL_MIME, data), capacity)
+    if wipe:
+        area = _wiped(area, min(capacity, len(m) - 16))
     return Plan(4, area, 4, "OpenSpool", ", ".join(skipped))
 
 
@@ -389,7 +406,7 @@ def _type5_cc(memory):
     return bytes([0xE1, 0x40, memory // 8, 0x01])
 
 
-def _plan_type5(tag, spool, fmt):
+def _plan_type5(tag, spool, fmt, wipe=False):
     m = tag.memory
     block = tag.block_size or 4
     if len(m) < 8 or block not in (4, 8):
@@ -426,6 +443,8 @@ def _plan_type5(tag, spool, fmt):
         message = ndef_mime_message(OPENSPOOL_MIME, data)
         written = "OpenSpool"
     area = tlv_area(message, capacity)
+    if wipe:
+        area = _wiped(area, capacity)
     first = 0
     if has_cc and cc_len % block == 0:
         # A capability container already there stays (its block may be locked).

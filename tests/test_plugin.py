@@ -81,7 +81,7 @@ class FakeGcmd(object):
     def get(self, name, default=None):
         return self.params.get(name, default)
 
-    def get_int(self, name, default=None, minval=None):
+    def get_int(self, name, default=None, minval=None, maxval=None):
         return int(self.params.get(name, default))
 
     def get_float(self, name, default=None, minval=None, maxval=None):

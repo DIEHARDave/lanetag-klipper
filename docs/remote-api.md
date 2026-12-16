@@ -224,6 +224,7 @@ Either `{"spool": 12}` (a Spoolman spool) or the filament's fields:
 | `nozzle_temp`, `bed_temp`, `weight` | Whole numbers. |
 | `format` | `auto` (default), `openspool` or `openprinttag`. |
 | `timeout` | Seconds to wait for a tag, 5 to 600 (default 60). |
+| `force` | `true` overwrites vendor data on an NTAG or ISO 15693 tag (Elegoo, Anycubic, ...), like `FORCE=1`. Default `false`. |
 
 The progress shows in the `lanetag_klipper` object's `write` field.
 

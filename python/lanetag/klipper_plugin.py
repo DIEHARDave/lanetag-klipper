@@ -526,12 +526,15 @@ class LaneTagKlipper(object):
             return None
         filament, _records = decoders.decode(tag, self.settings)
         result = {"job": job, "ok": False, "uid": tag.uid_hex}
-        reason = tag_writer.refusal(tag, filament.fmt if filament is not None else None)
+        old_format = filament.fmt if filament is not None else None
+        force = job.get("force", False)
+        reason = tag_writer.refusal(tag, old_format, force)
         if reason:
             result["refused"] = reason
             return result
+        replaced = old_format if force and tag_writer.replaces_vendor_data(old_format) else None
         try:
-            plan = tag_writer.plan(tag, job["data"], job["format"])
+            plan = tag_writer.plan(tag, job["data"], job["format"], wipe=replaced is not None)
         except tag_writer.WriteRefused as exc:
             result["refused"] = str(exc)
             return result
@@ -542,7 +545,7 @@ class LaneTagKlipper(object):
             return result
         LOGGER.info("lanetag_klipper: wrote %s (%s, %d bytes) to %s", job["data"].title(), plan.written,
                     size, tag.describe())
-        result.update(ok=True, written=plan.written, note=plan.note, bytes=size)
+        result.update(ok=True, written=plan.written, note=plan.note, bytes=size, replaced=replaced)
         return result
 
     # Slot readers ---------------------------------------------------------
@@ -1380,13 +1383,15 @@ class LaneTagKlipper(object):
              "bed_temp": gcmd.get_int("BED_TEMP", 0, minval=0),
              "weight": gcmd.get_int("WEIGHT", 0, minval=0)},
             gcmd.get("FORMAT", tag_writer.FORMAT_AUTO),
-            gcmd.get_float("TIMEOUT", 60., minval=5., maxval=600.))
+            gcmd.get_float("TIMEOUT", 60., minval=5., maxval=600.),
+            bool(gcmd.get_int("FORCE", 0, minval=0, maxval=1)))
         gcmd.respond_info(message)
 
-    def _start_write(self, spool_id, fields, fmt, timeout):
+    def _start_write(self, spool_id, fields, fmt, timeout, force=False):
         """NFC_WRITE and the write endpoint: write a Spoolman spool (spool_id) or the
         given fields (material, color, brand, name, nozzle_temp, bed_temp, weight)
-        onto the next tag held to the reader. Returns the message to show."""
+        onto the next tag held to the reader. force overwrites vendor data on an
+        NTAG or ISO 15693 tag (Elegoo, Anycubic, ...). Returns the message to show."""
         error = self.printer.command_error
         if getattr(self.platform, "slot_reader", False):
             raise error("NFC: this printer's slot readers do not write tags")
@@ -1412,9 +1417,9 @@ class LaneTagKlipper(object):
                 bed_temp=fields.get("bed_temp") or 0,
                 weight=fields.get("weight") or 0)
         self._end_write(None)
-        self._write_job = {"data": data, "format": fmt, "spool": spool}
+        self._write_job = {"data": data, "format": fmt, "spool": spool, "force": force}
         self._write = {"state": "waiting", "title": data.title(), "format": fmt,
-                       "spool": spool_id or None, "timeout": timeout,
+                       "spool": spool_id or None, "timeout": timeout, "force": force,
                        "message": "Hold a tag to the reader"}
         self._write_timer = self.reactor.register_timer(
             self._write_timeout, self.reactor.monotonic() + timeout)
@@ -1452,6 +1457,8 @@ class LaneTagKlipper(object):
             return
         if result.get("ok"):
             message = "Wrote %s" % result["written"]
+            if result.get("replaced"):
+                message += " over the tag's %s data" % result["replaced"]
             if result.get("note"):
                 message += " (left out: %s)" % result["note"]
             self._end_write("done", message)
@@ -1666,8 +1673,11 @@ class LaneTagKlipper(object):
                   "bed_temp": param("bed_temp", int, minval=0),
                   "weight": param("weight", int, minval=0)}
         timeout = param("timeout", float, minval=5., maxval=600.)
+        force = web_request.params.get("force", False)
+        if force not in (True, False, 0, 1):
+            raise self.printer.command_error("NFC: force must be true or false")
         message = self._start_write(param("spool", int, minval=0), fields, param("format", str),
-                                    60. if timeout is None else timeout)
+                                    60. if timeout is None else timeout, bool(force))
         return {"message": message, "write": self._write}
 
     def _ep_write_cancel(self, web_request):
