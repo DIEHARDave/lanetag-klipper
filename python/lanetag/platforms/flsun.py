@@ -18,7 +18,14 @@ from ..transport.serial_port import usb_serial_ports
 from .klipper import OPTIONS, KlipperPlatform  # noqa: F401 (OPTIONS: same options)
 
 CH340_VID = "1a86"
-MAINBOARD_PATH = "/dev/serial/by-path/platform-xhci-hcd.0.auto-usb-0:1:1.0-port0"
+# The mainboard sits at a fixed USB bus path, which differs per printer:
+# the T1 / T1 Pro mainboard is on an xhci controller, the V400 (Speeder Pad)
+# mainboard is on the Allwinner ehci controller. FLSun's own printer.cfg uses
+# these same by-path names for its [mcu] serial.
+MAINBOARD_PATHS = (
+    "/dev/serial/by-path/platform-xhci-hcd.0.auto-usb-0:1:1.0-port0",       # T1 / T1 Pro
+    "/dev/serial/by-path/platform-5200000.ehci1-controller-usb-0:1.4:1.0-port0",  # V400 (Speeder Pad)
+)
 MAINBOARD_ID = "/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0"
 
 
@@ -29,10 +36,19 @@ class Ch340Excluded(list):
 
     def __iter__(self):
         ports = list(list.__iter__(self))
-        if os.path.exists(MAINBOARD_PATH):
-            ports.append(MAINBOARD_PATH)
+        present = [p for p in MAINBOARD_PATHS if os.path.exists(p)]
+        if present:
+            ports.extend(present)
+            # The shared by-id name is excluded only when it resolves to the
+            # mainboard itself. On the T1 a udev rule pins that name to the
+            # mainboard, so the reader never claims it. The V400 has no such
+            # rule: a CH340 reader can take the by-id name, and excluding it
+            # then would wrongly hide the reader. Compare resolved devices so
+            # the by-id is dropped only when it is genuinely the mainboard.
             if os.path.exists(MAINBOARD_ID):
-                ports.append(MAINBOARD_ID)
+                mainboards = set(os.path.realpath(p) for p in present)
+                if os.path.realpath(MAINBOARD_ID) in mainboards:
+                    ports.append(MAINBOARD_ID)
         else:
             # Unknown USB layout: no CH340 is safe to probe.
             for path, vid, _pid, _product in usb_serial_ports():
