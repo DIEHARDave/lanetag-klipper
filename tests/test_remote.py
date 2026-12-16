@@ -235,7 +235,7 @@ class EndpointTest(unittest.TestCase):
         self.assertEqual(info["contract"], "1.0")
         self.assertEqual([s["lane"] for s in info["slots"]], ["lane1", "lane2", "lane3", "lane4"])
         self.assertEqual(self.plugin.get_status(0)["contract"], "1.0")
-        self.assertFalse(self.plugin.get_status(0)["pressure_advance"]["owner"])
+        self.assertFalse(self.plugin.get_status(0)["pa_override"])
 
     def test_consumed_binds_the_uid_and_leaves_the_lane(self):
         bound = self.spoolman()
@@ -255,6 +255,31 @@ class EndpointTest(unittest.TestCase):
         scan = self.pending_spool()
         reply = self.call("consumed", spool=30)
         self.assertEqual((reply["spool"], bound), (30, [(30, scan.uid)]))
+
+    def test_consumed_takes_a_spool_ref(self):
+        bound = self.spoolman()
+        scan = self.pending_spool()
+        reply = self.call("consumed", spool={"tracker": "spoolman", "id": "31"})
+        self.assertEqual((reply["spool"], bound), (31, [(31, scan.uid)]))
+        self.pending_spool()
+        with self.assertRaises(CommandError):
+            self.call("consumed", spool={"tracker": "lanetag", "id": "4"})
+        self.assertIsNotNone(self.plugin.pending)
+
+    def test_native_lease_wins(self):
+        self.assertEqual(self.call("screen", client="helixscreen-native", lease=300),
+                         {"screen": "helixscreen-native"})
+        # An old plugin without the native check does not take it over...
+        self.assertEqual(self.call("screen", client="helixscreen", lease=300),
+                         {"screen": "helixscreen-native"})
+        self.assertEqual(self.call("screen", client="helixscreen", lease=0),
+                         {"screen": "helixscreen-native"})
+        # ...until the native lease ends.
+        self.call("screen", client="helixscreen-native", lease=0)
+        self.assertEqual(self.call("screen", client="helixscreen", lease=300),
+                         {"screen": "helixscreen"})
+        self.assertEqual(self.call("screen", client="helixscreen-native", lease=300),
+                         {"screen": "helixscreen-native"})
 
     def test_consumed_refuses_a_stale_uid(self):
         self.spoolman()

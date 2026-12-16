@@ -18,7 +18,7 @@ None. `assign` takes LANE= (the producer's lane name) and `cancel` dismisses
 the scan. Every key is there from the first status (section 2.2).
 
 `contract` is the version of what a printer screen may rely on: this object,
-the lanetag_klipper object's `choices`, `screen` and `pressure_advance.owner`,
+the lanetag_klipper object's `choices`, `screen` and `pa_override`,
 the RPC endpoints and the screen lease (docs/contract.md). A change that breaks
 a client bumps the major number; additions bump the minor one."""
 

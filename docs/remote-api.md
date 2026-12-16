@@ -158,7 +158,8 @@ G-code, so the renewals do not fill the Mainsail and Fluidd consoles.
 The client `helixscreen-native` is HelixScreen's own LaneTag support
 (HelixScreen 1.2 and later). While it holds the lease, `lane_data: auto` leaves
 lane_data to HelixScreen. Any other client, like the lanetag-helixscreen
-plugin, only takes over the slot prompt.
+plugin, only takes over the slot prompt. While the native lease lasts, other
+clients' claims are ignored, and the reply says `{"screen": "helixscreen-native"}`.
 
 ## POST /printer/lanetag_klipper/consumed
 
@@ -171,7 +172,7 @@ are not touched.
 | Field | |
 |-------|--|
 | `uid` | Optional. The pending tag's UID (from `lane_tags lanetag_klipper` `pending.uid`). Refused when another tag is waiting by then. |
-| `spool` | Optional. Bind the UID to this Spoolman spool instead of the tag's own. |
+| `spool` | Optional. Bind the UID to this Spoolman spool instead of the tag's own: an id (`12`) or a spool ref (`{"tracker": "spoolman", "id": "12"}`). |
 | `lane` | Optional. The screen's lane name, for the log. |
 
 ```json

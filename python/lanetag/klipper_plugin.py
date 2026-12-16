@@ -1110,6 +1110,12 @@ class LaneTagKlipper(object):
         does not show up in the Mainsail or Fluidd console."""
         client = str(client).strip()[:40] or "screen"
         now = self.reactor.monotonic()
+        if (lease > 0. and client != NATIVE_SCREEN and self._screen == NATIVE_SCREEN
+                and self._screen_active(now)):
+            # HelixScreen's own LaneTag support wins over the lanetag-helixscreen
+            # plugin: an old plugin without the native check gets no lease, so it
+            # draws no second picker. The reply's "screen" tells it who holds it.
+            return
         if lease <= 0.:
             if client == self._screen:
                 self._screen, self._screen_until = "", 0.
@@ -1579,18 +1585,34 @@ class LaneTagKlipper(object):
             raise self.printer.command_error("NFC: %s is out of range" % key)
         return value.strip() if kind is str else value
 
+    def _spool_ref(self, value):
+        """A Spoolman spool id from 12 or {"tracker": "spoolman", "id": "12"}
+        (lane-status-spec section 6), or None."""
+        if value is None:
+            return None
+        if isinstance(value, dict):
+            if value.get("tracker") != "spoolman":
+                raise self.printer.command_error("NFC: spool tracker %r is not supported"
+                                                 % value.get("tracker"))
+            value = value.get("id")
+            if isinstance(value, str) and value.strip().isdigit():
+                value = int(value)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise self.printer.command_error("NFC: spool must be a Spoolman spool id")
+        return value
+
     def _ep_consumed(self, web_request):
         """The screen put the waiting scan into a lane itself (a filament system
         LaneTag for Klipper does not drive): close the scan and bind the tag's UID
         to its spool, without touching the lane or lane_data. uid: the pending
         tag the screen means (refused when another tag is waiting by then);
-        spool: bind to this Spoolman spool instead of the tag's own; lane: the
-        screen's lane name, for the log."""
+        spool: bind to this Spoolman spool instead of the tag's own (an id or a
+        spool ref); lane: the screen's lane name, for the log."""
         scan = self.pending
         if scan is None:
             raise self.printer.command_error("NFC: no scanned tag is waiting for a slot")
         uid = self._param(web_request, "uid", str)
-        spool_id = self._param(web_request, "spool", int, minval=1)
+        spool_id = self._spool_ref(web_request.params.get("spool"))
         lane = self._param(web_request, "lane", str)
         scan_uid = None if scan.is_qr else normalize_uid(scan.uid)
         if uid and normalize_uid(uid) != scan_uid:
@@ -1641,6 +1663,9 @@ class LaneTagKlipper(object):
     def get_status(self, eventtime):
         return {
             "contract": CONTRACT_VERSION,
+            # LaneTag for Klipper sets pressure advance itself (pa_override on and
+            # SET_PRESSURE_ADVANCE wrapped): a printer screen leaves PA alone.
+            "pa_override": self.pressure_advance.owns_pressure_advance(),
             "enabled": self.enabled,
             "remote": self.remote_result,
             "reader": self.reader_name,

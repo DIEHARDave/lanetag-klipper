@@ -33,7 +33,7 @@ or null), `assign` and `cancel`.
 | `write` | The tag write in progress: `state` `waiting`, `done` or `failed`, plus `title`, `format`, `spool`, `timeout`, `message`. |
 | `slot_reader` | The printer has a reader per slot (Snapmaker U1): no picker, no writing. |
 | `qr_scanning`, `qr_error` | A camera QR scan is running; why the last one found nothing. |
-| `pressure_advance.owner` | LaneTag for Klipper sets pressure advance itself (`pa_override` on, `SET_PRESSURE_ADVANCE` wrapped). A screen leaves pressure advance alone while it is true. |
+| `pa_override` | LaneTag for Klipper sets pressure advance itself (the `pa_override` setting on and `SET_PRESSURE_ADVANCE` wrapped). A screen leaves pressure advance alone while it is true. |
 
 `lane` is the producer's name for a slot, the one `NFC_ASSIGN LANE=` takes:
 AFC's lane name, `E0`.. with zmod_afclite, otherwise `lane<n>`. It stays the
@@ -66,3 +66,8 @@ The client id `helixscreen-native` is HelixScreen's own LaneTag support.
 While that client holds the lease, `lane_data: auto` treats HelixScreen as the
 lane_data writer and LaneTag for Klipper writes no lane_data. Any other client
 (the lanetag-helixscreen plugin) only takes over the prompt.
+
+While `helixscreen-native` holds the lease, a claim from any other client is
+ignored and the reply names `helixscreen-native` as the holder. So an old
+lanetag-helixscreen without the native check doesn't get the lease and draws
+no second picker. Once the native lease ends, other clients can claim it again.

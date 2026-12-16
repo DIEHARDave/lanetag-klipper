@@ -1330,9 +1330,6 @@ class PressureAdvance(object):
             "record": self.record_enabled,
             "apply_on_load": self.apply_on_load,
             "override": self.override,
-            # LaneTag for Klipper sets pressure advance itself now (pa_override on and
-            # SET_PRESSURE_ADVANCE wrapped): a printer screen leaves PA alone (contract 1.0)
-            "owner": self.owns_pressure_advance(),
             "auto_calibrate": self.auto_calibrate,
             # NFC_PA_CALIBRATE: available here, and how far a run is
             "calibrate": self.enabled and self.can_calibrate(),
