@@ -13,6 +13,16 @@ API and websocket, so there is no extra port or server on the printer:
 | `lanetag_klipper/cancel` | `POST http://<printer>:7125/printer/lanetag_klipper/cancel` |
 | `lanetag_klipper/info` | `GET http://<printer>:7125/printer/lanetag_klipper/info` |
 | `lanetag_klipper/screen` | `POST http://<printer>:7125/printer/lanetag_klipper/screen` |
+| `lanetag_klipper/consumed` | `POST http://<printer>:7125/printer/lanetag_klipper/consumed` |
+| `lanetag_klipper/rescan` | `POST http://<printer>:7125/printer/lanetag_klipper/rescan` |
+| `lanetag_klipper/prompt` | `POST http://<printer>:7125/printer/lanetag_klipper/prompt` |
+| `lanetag_klipper/create_spool` | `POST http://<printer>:7125/printer/lanetag_klipper/create_spool` |
+| `lanetag_klipper/write` | `POST http://<printer>:7125/printer/lanetag_klipper/write` |
+| `lanetag_klipper/write_cancel` | `POST http://<printer>:7125/printer/lanetag_klipper/write_cancel` |
+
+The last six are for a printer screen. They do what the `NFC_*` commands do,
+take JSON parameters and print nothing in the console. They are part of the
+screen contract ([contract.md](contract.md)).
 
 Over the websocket the same endpoints are JSON-RPC methods `printer.lanetag_klipper.scan`
 and so on. Up to v0.11 the plugin's name was `ff_nfc` (on the FLSUN T1
@@ -99,15 +109,19 @@ scan's outcome:
 
 ```json
 {"result": {
-  "plugin": "lanetag_klipper", "object": "lanetag_klipper", "api": 1,
+  "plugin": "lanetag_klipper", "object": "lanetag_klipper", "api": 1, "contract": "1.0",
   "enabled": true, "printing": false,
   "pending": null, "remote": null,
   "toolchanger": false, "current": 1,
   "slots": [
-    {"slot": 1, "label": "Slot 1", "material": "PLA", "color": "FFFFFF", "loaded": true}
+    {"slot": 1, "label": "Slot 1", "lane": "lane1", "material": "PLA", "color": "FFFFFF", "loaded": true}
   ]
 }}
 ```
+
+`lane` is the producer's name for the slot, the one `NFC_ASSIGN LANE=` takes:
+AFC's lane name (`lane1`, or the name in the AFC config), `E0`.. with
+zmod_afclite, otherwise `lane<n>`. It does not change when the label does.
 
 A 404 from Moonraker means LaneTag for Klipper is not installed, is older than this
 API, or Klipper is not running. Before LaneTag for Klipper (ff_nfc, then
@@ -140,3 +154,84 @@ G-code, so the renewals do not fill the Mainsail and Fluidd consoles.
 ```json
 {"result": {"screen": "helixscreen"}}
 ```
+
+The client `helixscreen-native` is HelixScreen's own LaneTag support
+(HelixScreen 1.2 and later). While it holds the lease, `lane_data: auto` leaves
+lane_data to HelixScreen. Any other client, like the lanetag-helixscreen
+plugin, only takes over the slot prompt.
+
+## POST /printer/lanetag_klipper/consumed
+
+The screen put the waiting scan into a lane itself, on a filament system
+LaneTag for Klipper does not drive (Happy Hare, CFS, ACE). The scan is closed
+and the tag's UID is bound to its Spoolman spool (`card_uids` and Spoolman's
+tag list), as `bind_card_uid` does on an assignment. The lane and lane_data
+are not touched.
+
+| Field | |
+|-------|--|
+| `uid` | Optional. The pending tag's UID (from `lane_tags lanetag_klipper` `pending.uid`). Refused when another tag is waiting by then. |
+| `spool` | Optional. Bind the UID to this Spoolman spool instead of the tag's own. |
+| `lane` | Optional. The screen's lane name, for the log. |
+
+```json
+{"result": {"uid": "04A1B2C3D4E5F6", "spool": 12, "bind": true}}
+```
+
+`bind` is false when there is nothing to bind: a QR label, no spool, Spoolman
+not set up, or `bind_card_uid: False`.
+
+## POST /printer/lanetag_klipper/rescan
+
+The same as `NFC_RESCAN`: read the tag on the reader again. `{"slot": 2}`
+reads one slot's reader on printers with a reader per slot (Snapmaker U1);
+without it, all of them.
+
+```json
+{"result": {"message": "NFC: reading the tag on the reader again"}}
+```
+
+## POST /printer/lanetag_klipper/prompt
+
+The same as `NFC_PROMPT`: the last scan waits for a slot again. Fails when
+nothing was scanned yet.
+
+```json
+{"result": {"pending": {"uid": "...", "material": "PLA", "spool_id": null}}}
+```
+
+## POST /printer/lanetag_klipper/create_spool
+
+The same as `NFC_CREATE_SPOOL`: add the waiting (or last) scan's filament to
+Spoolman as a new spool, then offer the slots again with it. Waits for
+Spoolman.
+
+```json
+{"result": {"spool": 77, "scan": {}}}
+```
+
+## POST /printer/lanetag_klipper/write
+
+The same as `NFC_WRITE`: write a spool onto the next tag held to the reader.
+Either `{"spool": 12}` (a Spoolman spool) or the filament's fields:
+
+| Field | |
+|-------|--|
+| `spool` | A Spoolman spool id. |
+| `material`, `color`, `brand`, `name` | Strings; `material` is needed without `spool`. `color` is hex. |
+| `nozzle_temp`, `bed_temp`, `weight` | Whole numbers. |
+| `format` | `auto` (default), `openspool` or `openprinttag`. |
+| `timeout` | Seconds to wait for a tag, 5 to 600 (default 60). |
+
+The progress shows in the `lanetag_klipper` object's `write` field.
+
+```json
+{"result": {"message": "NFC: hold a tag to the reader to write PETG (60s)",
+            "write": {"state": "waiting", "title": "PETG", "format": "auto", "spool": null,
+                      "timeout": 60.0, "message": "Hold a tag to the reader"}}}
+```
+
+## POST /printer/lanetag_klipper/write_cancel
+
+Stop waiting for a tag to write. `{"cancelled": false}` when nothing was
+waiting.

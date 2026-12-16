@@ -93,6 +93,7 @@ class TagFromJsonTest(unittest.TestCase):
 class EndpointTest(unittest.TestCase):
     def setUp(self):
         self.plugin, self.gcode, objects = make_plugin()
+        self.objects = objects
         self.endpoints = objects["webhooks"].endpoints
 
     def call(self, name, **params):
@@ -112,14 +113,10 @@ class EndpointTest(unittest.TestCase):
 
     def test_endpoints_are_registered(self):
         # The old prefix stays for LaneTag Station firmware from before the rename.
-        self.assertEqual(sorted(self.endpoints), ["ff_nfc/assign", "ff_nfc/cancel",
-                                                  "ff_nfc/info", "ff_nfc/scan",
-                                                  "ff_nfc/screen",
-                                                  "lanetag_klipper/assign",
-                                                  "lanetag_klipper/cancel",
-                                                  "lanetag_klipper/info",
-                                                  "lanetag_klipper/scan",
-                                                  "lanetag_klipper/screen"])
+        names = ["assign", "cancel", "consumed", "create_spool", "info", "prompt", "rescan",
+                 "scan", "screen", "write", "write_cancel"]
+        self.assertEqual(sorted(self.endpoints),
+                         ["ff_nfc/" + n for n in names] + ["lanetag_klipper/" + n for n in names])
         self.assertIs(self.endpoints["ff_nfc/scan"].__code__,
                       self.endpoints["lanetag_klipper/scan"].__code__)
 
@@ -194,6 +191,149 @@ class EndpointTest(unittest.TestCase):
         self.assertIsNotNone(self.call("info")["pending"])
         self.call("cancel")
         self.assertIsNone(self.plugin.pending)
+
+    # A printer screen's endpoints (contract 1.0) ------------------------------
+
+    def spoolman(self, bound=None):
+        """A fake Spoolman; bound collects (spool id, uid) bindings."""
+        bound = [] if bound is None else bound
+        self.objects["webhooks"]._remote_methods["spoolman_set_active_spool"] = True
+
+        class FakeSpoolman(object):
+            def find_spool_by_uid(self, uid):
+                return None
+
+            def find_spools_by_filament(self, *args, **kwargs):
+                return []
+
+            def bind_uid(self, spool, uid, fmt=None):
+                bound.append((spool["id"], uid))
+
+            def get_spool(self, spool_id):
+                return {"id": spool_id, "extra": {}, "tags": [],
+                        "filament": {"material": "PLA", "color_hex": "FFFFFF"}}
+
+            def create_spool(self, filament, uid, fmt):
+                return {"id": 77, "extra": {}, "tags": [],
+                        "filament": {"material": filament.material}}
+
+        self.plugin.spoolman = FakeSpoolman()
+        self.plugin._in_background = lambda fn, *args: fn(*args)
+        self.plugin._wait_background = lambda fn, *args: fn(*args)
+        return bound
+
+    def pending_spool(self, spool_id=12):
+        result = self.scan(type2_tag(text_record("PLA:112233")))
+        self.assertEqual(result["outcome"], "prompt")
+        scan = self.plugin.pending
+        scan.spool = {"id": spool_id, "extra": {}, "tags": [],
+                      "filament": {"material": "PLA", "color_hex": "112233"}}
+        return scan
+
+    def test_contract_and_lane_names(self):
+        info = self.call("info")
+        self.assertEqual(info["contract"], "1.0")
+        self.assertEqual([s["lane"] for s in info["slots"]], ["lane1", "lane2", "lane3", "lane4"])
+        self.assertEqual(self.plugin.get_status(0)["contract"], "1.0")
+        self.assertFalse(self.plugin.get_status(0)["pressure_advance"]["owner"])
+
+    def test_consumed_binds_the_uid_and_leaves_the_lane(self):
+        bound = self.spoolman()
+        scan = self.pending_spool()
+        self.gcode.raw[:] = []
+        reply = self.call("consumed", uid=scan.uid.lower(), lane="Gate 3")
+        self.assertEqual(reply, {"uid": scan.uid, "spool": 12, "bind": True})
+        self.assertEqual(bound, [(12, scan.uid)])
+        self.assertIsNone(self.plugin.pending)
+        self.assertEqual(self.gcode.scripts, [])        # no slot was touched
+        self.assertEqual(self.gcode.info, [])           # nothing in the console
+        with self.assertRaises(CommandError):
+            self.call("consumed")                       # nothing waits any more
+
+    def test_consumed_to_another_spool(self):
+        bound = self.spoolman()
+        scan = self.pending_spool()
+        reply = self.call("consumed", spool=30)
+        self.assertEqual((reply["spool"], bound), (30, [(30, scan.uid)]))
+
+    def test_consumed_refuses_a_stale_uid(self):
+        self.spoolman()
+        self.pending_spool()
+        with self.assertRaises(CommandError):
+            self.call("consumed", uid="04AABBCCDDEEFF")
+        self.assertIsNotNone(self.plugin.pending)
+        with self.assertRaises(CommandError):
+            self.call("consumed", spool="12")
+
+    def test_consumed_without_spoolman_binds_nothing(self):
+        self.scan(type2_tag(text_record("PLA:112233")))
+        reply = self.call("consumed")
+        self.assertEqual((reply["spool"], reply["bind"]), (None, False))
+        self.assertIsNone(self.plugin.pending)
+
+    def test_rescan_and_prompt(self):
+        self.assertIn("reading the tag", self.call("rescan")["message"])
+        self.assertTrue(self.plugin._rescan.is_set())
+        with self.assertRaises(CommandError):
+            self.call("prompt")                         # nothing scanned yet
+        self.scan(type2_tag(text_record("ABS:112233")))
+        self.call("cancel")
+        self.assertEqual(self.call("prompt")["pending"]["material"], "ABS")
+        self.assertIsNotNone(self.plugin.pending)
+        with self.assertRaises(CommandError):
+            self.call("rescan", slot=0)
+
+    def test_create_spool(self):
+        self.spoolman()
+        self.scan(type2_tag(text_record("PETG:00FF00")))
+        reply = self.call("create_spool")
+        self.assertEqual(reply["spool"], 77)
+        self.assertEqual(self.plugin.pending.spool["id"], 77)
+        self.assertEqual(self.gcode.info, [])
+        with self.assertRaises(CommandError):
+            self.call("create_spool")                   # it is a spool now
+
+    def test_write_and_cancel(self):
+        with self.assertRaises(CommandError):
+            self.call("write", material="PLA")          # no reader
+        self.plugin.reader_state = "connected"
+        reply = self.call("write", material="PETG", color="00FF00", nozzle_temp=230,
+                          timeout=30, format="openspool")
+        self.assertEqual(reply["write"]["state"], "waiting")
+        self.assertEqual((reply["write"]["format"], reply["write"]["timeout"]), ("openspool", 30.))
+        self.assertEqual(self.plugin._write_job["data"].nozzle_temp, 230)
+        self.assertEqual(self.call("write_cancel"), {"cancelled": True})
+        self.assertEqual(self.plugin.get_status(0)["write"]["state"], "failed")
+        self.assertEqual(self.call("write_cancel"), {"cancelled": False})
+        for bad in ({"material": "PLA", "nozzle_temp": "230"}, {"material": "PLA", "timeout": 1},
+                    {"material": "PLA", "format": "nfc"}, {}, {"material": 5}):
+            with self.assertRaises(CommandError, msg=bad):
+                self.call("write", **bad)
+        self.assertEqual(self.gcode.info, [])
+
+    def test_native_screen_writes_lane_data(self):
+        written = []
+
+        class FakeLaneData(object):
+            def write_later(self, slot, info):
+                written.append(slot)
+
+        self.plugin.lane_data = FakeLaneData()
+        self.plugin.lane_data_mode = "auto"
+        self.plugin.lane_data_producer = lambda: None
+        self.plugin._write_lane_data(1, {})
+        # The lanetag-helixscreen plugin's lease leaves lane_data to LaneTag for Klipper...
+        self.call("screen", client="helixscreen", lease=300)
+        self.plugin._write_lane_data(2, {})
+        # ...HelixScreen's own LaneTag support writes it itself.
+        self.call("screen", client="helixscreen-native", lease=300)
+        self.plugin._write_lane_data(3, {})
+        self.assertEqual(written, [1, 2])
+        self.gcode.commands["NFC_STATUS"](FakeGcmd(self.gcode))
+        self.assertIn("lane_data: written by HelixScreen", self.gcode.info[-1])
+        self.call("screen", client="helixscreen-native", lease=0)
+        self.plugin._write_lane_data(4, {})
+        self.assertEqual(written, [1, 2, 4])
 
 
 class OrcaFilamentIdTest(unittest.TestCase):

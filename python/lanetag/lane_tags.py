@@ -3,7 +3,7 @@
 lanes. LaneTag for Klipper is a tag reader, not the producer of the lanes, so it
 publishes the spec's `tags` object in an object of its own.
 
-    {"spec_version": "0.1", "version": "<LaneTag for Klipper>",
+    {"spec_version": "0.1", "contract": "1.0", "version": "<LaneTag for Klipper>",
      "tags": {"readers": {"lanetag_klipper": {"type", "alive", "lanes", "port"}},
               "lanes": {},
               "pending": {"uid", "spool"} or None},
@@ -15,13 +15,19 @@ went to a lane is that lane's record's business (section 6). `pending` is
 a scan still waiting for a lane: the tag's UID (None for a QR label) and
 its Spoolman spool ({"tracker": "spoolman", "id": "<id>"}, section 6) or
 None. `assign` takes LANE= (the producer's lane name) and `cancel` dismisses
-the scan. Every key is there from the first status (section 2.2)."""
+the scan. Every key is there from the first status (section 2.2).
+
+`contract` is the version of what a printer screen may rely on: this object,
+the lanetag_klipper object's `choices`, `screen` and `pressure_advance.owner`,
+the RPC endpoints and the screen lease (docs/contract.md). A change that breaks
+a client bumps the major number; additions bump the minor one."""
 
 from . import __version__
 from .names import NAME
 
 OBJECT_NAME = "lane_tags " + NAME
 SPEC_VERSION = "0.1"
+CONTRACT_VERSION = "1.0"
 READER_NAME = NAME
 
 
@@ -75,6 +81,7 @@ class LaneTags(object):
         # from the one it sent last.
         return {
             "spec_version": SPEC_VERSION,
+            "contract": CONTRACT_VERSION,
             "version": __version__,
             "tags": {"readers": {READER_NAME: reader},
                      "lanes": {},

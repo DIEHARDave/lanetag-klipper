@@ -1,0 +1,68 @@
+# Screen contract
+
+What a printer screen can rely on when it drives LaneTag for Klipper itself.
+HelixScreen 1.2 and later does this natively. The contract has a version,
+`"contract": "1.0"`, in the `lane_tags lanetag_klipper` object, the
+`lanetag_klipper` object and the `info` endpoint.
+
+- A change that breaks a client bumps the major number (2.0). A screen only
+  uses the native path on the major version it knows, and leaves older or
+  newer ones to the lanetag-helixscreen plugin.
+- Additions (a new field, a new endpoint) bump the minor number (1.1).
+- 1.0 is the first version. LaneTag for Klipper releases before it have no
+  `contract` field.
+
+The lane-status spec carries the same contract, so it is documented outside
+this repo too.
+
+## Objects
+
+**`lane_tags lanetag_klipper`** (lane-status-spec section 2.4): `contract`,
+`spec_version`, `version`, `tags.readers`, `tags.pending` (`{"uid", "spool"}`
+or null), `assign` and `cancel`.
+
+**`lanetag_klipper`**, these fields:
+
+| Field | |
+|-------|--|
+| `contract` | `"1.0"`. |
+| `pending` | A scan is waiting for a slot. |
+| `last` | The last scan's summary, or null. |
+| `screen` | The client holding the screen lease, or `""`. |
+| `choices` | While a scan waits: `{"hint", "create_spool", "slots"}`. Each slot is `{"slot", "label", "lane", "material", "color", "loaded"}`. |
+| `write` | The tag write in progress: `state` `waiting`, `done` or `failed`, plus `title`, `format`, `spool`, `timeout`, `message`. |
+| `slot_reader` | The printer has a reader per slot (Snapmaker U1): no picker, no writing. |
+| `qr_scanning`, `qr_error` | A camera QR scan is running; why the last one found nothing. |
+| `pressure_advance.owner` | LaneTag for Klipper sets pressure advance itself (`pa_override` on, `SET_PRESSURE_ADVANCE` wrapped). A screen leaves pressure advance alone while it is true. |
+
+`lane` is the producer's name for a slot, the one `NFC_ASSIGN LANE=` takes:
+AFC's lane name, `E0`.. with zmod_afclite, otherwise `lane<n>`. It stays the
+same when the label changes.
+
+## Endpoints
+
+All under `printer.lanetag_klipper.*` (JSON-RPC) or `/printer/lanetag_klipper/*`.
+See [remote-api.md](remote-api.md) for parameters and replies.
+
+| Endpoint | |
+|----------|--|
+| `info` | Slots (with `lane`), pending scan, `contract`. |
+| `screen` | Take, renew or end the screen lease. |
+| `assign` | Put the waiting scan into a slot. |
+| `cancel` | Dismiss the waiting scan. |
+| `consumed` | The screen put the scan into a lane itself: close it and bind the UID, no lane change, no lane_data. |
+| `rescan` | Read the tag on the reader again (`slot` on slot readers). |
+| `prompt` | The last scan waits for a slot again. |
+| `create_spool` | Add the scan's filament to Spoolman. |
+| `write`, `write_cancel` | Write a spool onto the next tag; stop waiting. |
+
+## Screen lease
+
+A screen that draws its own slot picker holds a lease through the `screen`
+endpoint and renews it before it runs out. While the lease lasts, no slot
+prompt goes to Mainsail or Fluidd. When it ends, the web prompt comes back.
+
+The client id `helixscreen-native` is HelixScreen's own LaneTag support.
+While that client holds the lease, `lane_data: auto` treats HelixScreen as the
+lane_data writer and LaneTag for Klipper writes no lane_data. Any other client
+(the lanetag-helixscreen plugin) only takes over the prompt.

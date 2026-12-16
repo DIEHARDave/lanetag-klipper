@@ -860,6 +860,10 @@ class PressureAdvance(object):
 
     # Override -------------------------------------------------------------
 
+    def owns_pressure_advance(self):
+        """pa_override is on and SET_PRESSURE_ADVANCE goes through LaneTag for Klipper."""
+        return bool(self.enabled and self.override and self._set_pa is not None)
+
     def start_override(self):
         """klippy:ready: wrap SET_PRESSURE_ADVANCE (pa_override) and watch the heads'
         spools (pa_override, pa_auto_calibrate: both read the cache it fills)."""
@@ -1326,6 +1330,9 @@ class PressureAdvance(object):
             "record": self.record_enabled,
             "apply_on_load": self.apply_on_load,
             "override": self.override,
+            # LaneTag for Klipper sets pressure advance itself now (pa_override on and
+            # SET_PRESSURE_ADVANCE wrapped): a printer screen leaves PA alone (contract 1.0)
+            "owner": self.owns_pressure_advance(),
             "auto_calibrate": self.auto_calibrate,
             # NFC_PA_CALIBRATE: available here, and how far a run is
             "calibrate": self.enabled and self.can_calibrate(),

@@ -247,6 +247,13 @@ class ZmodPlatform(object):
     def slot_word(self, slots):
         return "toolhead" if slots["toolchanger"] else "IFS slot"
 
+    def lane_name(self, slots, n):
+        """zmod_afclite names its lanes E0..; Zmod's AFC panel, full AFC and
+        zmod_color lane1.."""
+        if self.printer.lookup_object("zmod_afclite", None) is not None:
+            return "E%d" % (n - 1)
+        return "lane%d" % n
+
     def assign(self, scan, slot_number, slots, label, respond, run_gcode):
         core = self.core
         # Zmod's own color popup for this slot's next insert is skipped.

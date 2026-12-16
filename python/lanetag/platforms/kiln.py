@@ -312,6 +312,11 @@ class KilnPlatform(object):
     def slot_word(self, slots):
         return "IFS slot"
 
+    def lane_name(self, slots, n):
+        """The AFC lane on the slot (KILN_AFC), else kiln_lanes' lane<n>."""
+        lane = self.afc_lane(n)
+        return getattr(lane, "name", None) or "lane%d" % n
+
     def afc_unit_lane(self, slot_number):
         """(AFC_IFS unit, AFC lane) on this IFS slot when KILN_AFC (AFC with
         an AFC_IFS unit) runs, else (None, None)."""

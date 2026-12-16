@@ -218,6 +218,8 @@ class KlipperPlatformTest(unittest.TestCase):
         self.assertTrue(slots["presence"])
         self.assertEqual(slots["slots"][1], {"material": "PLA", "color": "FF0000", "loaded": True})
         self.assertEqual(plugin.platform.slot_label(slots, 3), "Lane lane3")
+        self.assertEqual([s["lane"] for s in plugin._slots_summary()["slots"]],
+                         ["lane1", "lane2", "lane3"])
 
     def test_afc_scan_asks_for_a_lane(self):
         plugin, gcode, webhooks, _, written = self.make_afc_plugin()

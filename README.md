@@ -966,7 +966,7 @@ of the [lane-status-spec](https://github.com/prestonbrown/lane-status-spec)
 whether the reader answers and offer the lanes for a scanned tag:
 
 ```json
-{"spec_version": "0.1", "version": "0.5.0",
+{"spec_version": "0.1", "contract": "1.0", "version": "0.14.0",
  "tags": {"readers": {"lanetag_klipper": {"type": "pn532", "alive": true, "lanes": [],
                                  "port": "/dev/ttyUSB0"}},
           "lanes": {},
@@ -982,6 +982,9 @@ whether the reader answers and offer the lanes for a scanned tag:
 * `pending` is the scan waiting for a lane: its tag UID (`null` for a QR
   label) and Spoolman spool (`null` without one), or `null`.
 * `assign` with `LANE=` settles it, `cancel` dismisses it.
+* `contract` is the version of what a printer screen that drives LaneTag for
+  Klipper itself can rely on (HelixScreen 1.2 does). It's described in
+  [docs/contract.md](docs/contract.md).
 
 ## Network readers
 

@@ -474,6 +474,11 @@ class KlipperPlatform(object):
     def slot_word(self, slots):
         return "AFC lane" if self.afc_lanes() else "toolhead"  # one or several
 
+    def lane_name(self, slots, n):
+        """AFC's lane name; without AFC the lane_data key LaneTag for Klipper writes."""
+        lane = self.afc_lane(n)
+        return lane.name if lane is not None else "lane%d" % n
+
     def assign(self, scan, slot_number, slots, label, respond, run_gcode):
         lane = self.afc_lane(slot_number)
         if lane is not None:

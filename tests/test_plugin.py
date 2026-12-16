@@ -241,8 +241,8 @@ class PluginTest(unittest.TestCase):
         choices = status["choices"]
         self.assertEqual([c["slot"] for c in choices["slots"]], [1, 2, 3, 4])
         self.assertEqual(choices["slots"][1],
-                         {"slot": 2, "label": "Slot 2", "material": "PLA", "color": "FFFFFF",
-                          "loaded": False})
+                         {"slot": 2, "label": "Slot 2", "lane": "lane2", "material": "PLA",
+                          "color": "FFFFFF", "loaded": False})
         self.assertTrue(choices["hint"].startswith("Choose the "))
         gcode.commands["NFC_ASSIGN"](FakeGcmd(gcode, SLOT=2))
         self.assertIsNone(plugin.get_status(plugin.reactor.monotonic())["choices"])

@@ -34,11 +34,12 @@ from . import decoders, tag_writer
 from .beeper import Beeper
 from .decoders.crypto import key_matches
 from .decoders import vendors
-from .lane_tags import OBJECT_NAME as LANE_TAGS_OBJECT, LaneTags, reader_details
+from .lane_tags import (CONTRACT_VERSION, OBJECT_NAME as LANE_TAGS_OBJECT, LaneTags,
+                        reader_details)
 from .names import ENDPOINT_PREFIXES, LEGACY_NAMES, NAME
 from .readers.base import ReaderError
 from .readers.detect import READER_TYPES, open_reader
-from .spoolman import (Spoolman, SpoolmanError, normalize_uid, orca_filament_id, spool_color,
+from .spoolman import (Spoolman, SpoolmanError, is_bound, normalize_uid, orca_filament_id, spool_color,
                        spool_title, tag_format)
 from .camera import DECODERS as QR_DECODERS
 from .decoders.ndef import text_message, type2_image
@@ -60,7 +61,12 @@ QR_FRAMES_DIR = "/tmp/lanetag_klipper_qr"
 SPOOLMAN_REMOTE_METHOD = "spoolman_set_active_spool"
 # Seconds after klippy:ready before an install with the old names moves.
 MIGRATE_DELAY = 10.
-REMOTE_ENDPOINTS = ("scan", "assign", "cancel", "info", "screen")
+REMOTE_ENDPOINTS = ("scan", "assign", "cancel", "info", "screen", "consumed", "rescan",
+                    "prompt", "create_spool", "write", "write_cancel")
+# The screen lease of HelixScreen's own LaneTag support (1.2 and later): while it
+# holds the lease, HelixScreen writes lane_data and lane_data: auto leaves it alone.
+# Other clients (the lanetag-helixscreen plugin) only take over the slot prompt.
+NATIVE_SCREEN = "helixscreen-native"
 # The Klipper object's second name, for consumers from before the rename.
 OLD_OBJECT_NAME = "ff_nfc"
 INSERT_POLL = 1.0
@@ -805,6 +811,12 @@ class LaneTagKlipper(object):
     def _slot_label(self, slots, n):
         return self.platform.slot_label(slots, n)
 
+    def _lane_name(self, slots, n):
+        """The producer's name for slot n (what NFC_ASSIGN LANE= takes): AFC's lane
+        name, zmod_afclite's E<n-1>, else lane<n>."""
+        find = getattr(self.platform, "lane_name", None)
+        return find(slots, n) if find is not None else "lane%d" % n
+
     # Prompt ---------------------------------------------------------------
 
     def _prompt(self, line):
@@ -823,6 +835,7 @@ class LaneTagKlipper(object):
             "create_spool": bool(scan.spool is None and scan.filament is not None
                                  and scan.filament.material and self._spoolman_available()),
             "slots": [{"slot": n, "label": self._slot_label(slots, n),
+                       "lane": self._lane_name(slots, n),
                        "material": slots["slots"][n]["material"]
                        if str(slots["slots"][n]["material"]).upper() not in UNSET_MATERIALS else "",
                        "color": slots["slots"][n]["color"],
@@ -995,11 +1008,16 @@ class LaneTagKlipper(object):
         producer = getattr(self.platform, "lane_data_producer", None)
         return producer() if producer is not None else None
 
+    def _native_writer(self):
+        """HelixScreen while its native LaneTag support holds the screen lease: it
+        writes the lanes' records itself."""
+        return "HelixScreen" if self._screen == NATIVE_SCREEN and self._screen_active() else None
+
     def _write_lane_data(self, slot_number, info):
         if self.lane_data is None:
             return
         if self.lane_data_mode == "auto":
-            producer = self.lane_data_producer()
+            producer = self.lane_data_producer() or self._native_writer()
             if producer is not None:
                 # The spool went to the producer (SET_SPOOL_ID, the slot's
                 # color and material), which writes the record.
@@ -1069,8 +1087,12 @@ class LaneTagKlipper(object):
         self._close_prompt()
 
     def cmd_NFC_PROMPT(self, gcmd):
+        self._prompt_last()
+
+    def _prompt_last(self):
+        """NFC_PROMPT and the prompt endpoint: the last scan waits for a slot again."""
         if self.last is None:
-            raise gcmd.error("NFC: no tag has been scanned yet")
+            raise self.printer.command_error("NFC: no tag has been scanned yet")
         self.pending = self.last
         slots = self._slots()
         self._slots_before = {n: s["loaded"] for n, s in slots["slots"].items()}
@@ -1101,19 +1123,26 @@ class LaneTagKlipper(object):
             self.reactor.update_timer(self._timer, now)
 
     def cmd_NFC_CREATE_SPOOL(self, gcmd):
+        scan = self._create_spool()
+        gcmd.respond_info("NFC: added Spoolman spool %d (%s)" % (scan.spool["id"], scan.title()))
+
+    def _create_spool(self):
+        """NFC_CREATE_SPOOL and the create_spool endpoint: add the waiting (or last)
+        scan's filament to Spoolman as a new spool. Returns the scan."""
+        error = self.printer.command_error
         scan = self.pending or self.last
         if scan is None or scan.filament is None or not scan.filament.material:
-            raise gcmd.error("NFC: the last tag has no filament data to add")
+            raise error("NFC: the last tag has no filament data to add")
         if scan.spool is not None:
-            raise gcmd.error("NFC: the tag is already Spoolman spool %d" % scan.spool["id"])
+            raise error("NFC: the tag is already Spoolman spool %d" % scan.spool["id"])
         if not self._spoolman_available():
-            raise gcmd.error("NFC: Spoolman is not configured in Moonraker")
+            raise error("NFC: Spoolman is not configured in Moonraker")
         scan.spool = self._wait_background(self.spoolman.create_spool, scan.filament, scan.uid,
                                            scan.tag_format)
         scan.spoolman_note = ""
-        gcmd.respond_info("NFC: added Spoolman spool %d (%s)" % (scan.spool["id"], scan.title()))
         if self.pending is scan:
             self._show_prompt(scan)
+        return scan
 
     def cmd_NFC_STATUS(self, gcmd):
         lines = ["NFC reader: %s%s" % (self.reader_name or self.reader_state,
@@ -1129,7 +1158,7 @@ class LaneTagKlipper(object):
         elif self.lane_data_mode == "always":
             lines.append("lane_data: always written by LaneTag for Klipper")
         else:
-            producer = self.lane_data_producer()
+            producer = self.lane_data_producer() or self._native_writer()
             lines.append("lane_data: %s" % ("written by %s; LaneTag for Klipper hands the spool to it" % producer
                                              if producer else "written by LaneTag for Klipper (no producer here)"))
         pa_line = self.pressure_advance.status_line()
@@ -1185,14 +1214,17 @@ class LaneTagKlipper(object):
         gcmd.respond_info("\n".join(lines))
 
     def cmd_NFC_RESCAN(self, gcmd):
+        slot = gcmd.get_int("SLOT", None, minval=1)
+        gcmd.respond_info(self._read_again(slot))
+
+    def _read_again(self, slot=None):
+        """NFC_RESCAN and the rescan endpoint. slot: one slot reader (U1), else all."""
         if getattr(self.platform, "slot_reader", False):
-            slot = gcmd.get_int("SLOT", None, minval=1)
             done = self.platform.rescan(None if slot is None else [slot - 1])
-            gcmd.respond_info("NFC: reading %s again" % (
-                ", ".join("toolhead %d" % (c + 1) for c in done) or "nothing (no toolhead loaded)"))
-            return
+            return "NFC: reading %s again" % (
+                ", ".join("toolhead %d" % (c + 1) for c in done) or "nothing (no toolhead loaded)")
         self._rescan.set()
-        gcmd.respond_info("NFC: reading the tag on the reader again")
+        return "NFC: reading the tag on the reader again"
 
     def cmd_NFC_TEST_SCAN(self, gcmd):
         """Run a made-up tag through decoding, Spoolman lookup and the prompt,
@@ -1321,31 +1353,45 @@ class LaneTagKlipper(object):
         gcmd.respond_info("NFC: stopped looking for a QR label")
 
     def cmd_NFC_WRITE(self, gcmd):
+        message = self._start_write(
+            gcmd.get_int("SPOOL", 0, minval=0),
+            {"material": gcmd.get("MATERIAL", ""), "color": gcmd.get("COLOR", None),
+             "brand": gcmd.get("BRAND", ""), "name": gcmd.get("NAME", ""),
+             "nozzle_temp": gcmd.get_int("NOZZLE_TEMP", 0, minval=0),
+             "bed_temp": gcmd.get_int("BED_TEMP", 0, minval=0),
+             "weight": gcmd.get_int("WEIGHT", 0, minval=0)},
+            gcmd.get("FORMAT", tag_writer.FORMAT_AUTO),
+            gcmd.get_float("TIMEOUT", 60., minval=5., maxval=600.))
+        gcmd.respond_info(message)
+
+    def _start_write(self, spool_id, fields, fmt, timeout):
+        """NFC_WRITE and the write endpoint: write a Spoolman spool (spool_id) or the
+        given fields (material, color, brand, name, nozzle_temp, bed_temp, weight)
+        onto the next tag held to the reader. Returns the message to show."""
+        error = self.printer.command_error
         if getattr(self.platform, "slot_reader", False):
-            raise gcmd.error("NFC: this printer's slot readers do not write tags")
+            raise error("NFC: this printer's slot readers do not write tags")
         if self.reader_state != "connected":
-            raise gcmd.error("NFC: no reader is connected")
-        fmt = gcmd.get("FORMAT", tag_writer.FORMAT_AUTO).strip().lower()
+            raise error("NFC: no reader is connected")
+        fmt = str(fmt or tag_writer.FORMAT_AUTO).strip().lower()
         if fmt not in tag_writer.FORMATS:
-            raise gcmd.error("NFC: FORMAT must be one of %s" % ", ".join(tag_writer.FORMATS))
-        spool_id = gcmd.get_int("SPOOL", 0, minval=0)
+            raise error("NFC: FORMAT must be one of %s" % ", ".join(tag_writer.FORMATS))
         spool = None
         if spool_id:
             if not self._spoolman_available():
-                raise gcmd.error("NFC: Spoolman is not configured in Moonraker")
+                raise error("NFC: Spoolman is not configured in Moonraker")
             spool = self._wait_background(self.spoolman.get_spool, spool_id)
             data = tag_writer.SpoolData.from_spoolman(spool)
         else:
-            material = gcmd.get("MATERIAL", "").strip()
+            material = str(fields.get("material") or "").strip()
             if not material:
-                raise gcmd.error("NFC: give SPOOL=<id> or MATERIAL=")
+                raise error("NFC: give SPOOL=<id> or MATERIAL=")
             data = tag_writer.SpoolData(
-                material=material, color=gcmd.get("COLOR", None),
-                brand=gcmd.get("BRAND", ""), name=gcmd.get("NAME", ""),
-                nozzle_temp=gcmd.get_int("NOZZLE_TEMP", 0, minval=0),
-                bed_temp=gcmd.get_int("BED_TEMP", 0, minval=0),
-                weight=gcmd.get_int("WEIGHT", 0, minval=0))
-        timeout = gcmd.get_float("TIMEOUT", 60., minval=5., maxval=600.)
+                material=material, color=fields.get("color"),
+                brand=fields.get("brand") or "", name=fields.get("name") or "",
+                nozzle_temp=fields.get("nozzle_temp") or 0,
+                bed_temp=fields.get("bed_temp") or 0,
+                weight=fields.get("weight") or 0)
         self._end_write(None)
         self._write_job = {"data": data, "format": fmt, "spool": spool}
         self._write = {"state": "waiting", "title": data.title(), "format": fmt,
@@ -1354,13 +1400,17 @@ class LaneTagKlipper(object):
         self._write_timer = self.reactor.register_timer(
             self._write_timeout, self.reactor.monotonic() + timeout)
         self._rescan.set()           # a tag already on the reader is written too
-        gcmd.respond_info("NFC: hold a tag to the reader to write %s (%ds)"
-                          % (data.title(), timeout))
+        return "NFC: hold a tag to the reader to write %s (%ds)" % (data.title(), timeout)
 
     def cmd_NFC_WRITE_CANCEL(self, gcmd):
-        if self._write_job is not None:
-            self._end_write("failed", "Cancelled")
+        if self._cancel_write():
             gcmd.respond_info("NFC: tag write cancelled")
+
+    def _cancel_write(self):
+        if self._write_job is None:
+            return False
+        self._end_write("failed", "Cancelled")
+        return True
 
     def _end_write(self, state, message=""):
         self._write_job = None
@@ -1413,8 +1463,9 @@ class LaneTagKlipper(object):
     # Klipper webhooks endpoints, which Moonraker publishes as
     # http://<printer>:7125/printer/lanetag_klipper/<name> (and, for network
     # readers from before the rename, /printer/ff_nfc/<name>). Handlers run on the reactor and
-    # must answer at once; an exception other than command_error would shut
-    # Klipper down.
+    # must answer at once, except that create_spool and write SPOOL= wait for Spoolman
+    # with the reactor running (_wait_background), as gcode/script waits for G-code;
+    # an exception other than command_error would shut Klipper down.
 
     def _endpoint(self, name):
         handler = getattr(self, "_ep_" + name)
@@ -1435,12 +1486,14 @@ class LaneTagKlipper(object):
         return {
             "toolchanger": slots["toolchanger"],
             "current": slots["current"],
-            "slots": [dict(slots["slots"][n], slot=n, label=self._slot_label(slots, n))
+            "slots": [dict(slots["slots"][n], slot=n, label=self._slot_label(slots, n),
+                           lane=self._lane_name(slots, n))
                       for n in sorted(slots["slots"])],
         }
 
     def _ep_info(self, web_request):
-        data = {"plugin": NAME, "object": self.name, "api": API_VERSION, "enabled": self.enabled,
+        data = {"plugin": NAME, "object": self.name, "api": API_VERSION,
+                "contract": CONTRACT_VERSION, "enabled": self.enabled,
                 "printing": self._printing(), "remote": self.remote_result,
                 "pending": self.pending.summary() if self.pending is not None else None}
         data.update(self._slots_summary())
@@ -1509,8 +1562,85 @@ class LaneTagKlipper(object):
         self._set_screen(web_request.get_str("client", "screen"), lease)
         return {"screen": self._screen}
 
+    # Endpoints for a printer screen (contract 1.0): what the NFC_* commands do, with
+    # JSON parameters and nothing in the console.
+
+    def _param(self, web_request, key, kind, minval=None, maxval=None):
+        """An optional parameter of type kind (int, float or str), or None."""
+        value = web_request.params.get(key)
+        if value is None:
+            return None
+        if kind is float and isinstance(value, int) and not isinstance(value, bool):
+            value = float(value)
+        if isinstance(value, bool) or not isinstance(value, kind):
+            raise self.printer.command_error("NFC: %s must be a%s" % (
+                key, {int: " whole number", float: " number", str: " string"}[kind]))
+        if (minval is not None and value < minval) or (maxval is not None and value > maxval):
+            raise self.printer.command_error("NFC: %s is out of range" % key)
+        return value.strip() if kind is str else value
+
+    def _ep_consumed(self, web_request):
+        """The screen put the waiting scan into a lane itself (a filament system
+        LaneTag for Klipper does not drive): close the scan and bind the tag's UID
+        to its spool, without touching the lane or lane_data. uid: the pending
+        tag the screen means (refused when another tag is waiting by then);
+        spool: bind to this Spoolman spool instead of the tag's own; lane: the
+        screen's lane name, for the log."""
+        scan = self.pending
+        if scan is None:
+            raise self.printer.command_error("NFC: no scanned tag is waiting for a slot")
+        uid = self._param(web_request, "uid", str)
+        spool_id = self._param(web_request, "spool", int, minval=1)
+        lane = self._param(web_request, "lane", str)
+        scan_uid = None if scan.is_qr else normalize_uid(scan.uid)
+        if uid and normalize_uid(uid) != scan_uid:
+            raise self.printer.command_error("NFC: tag %s is no longer the one waiting" % uid)
+        self._close_prompt()
+        spool = scan.spool
+        bind = bool(scan_uid and self.bind_card_uid and self._spoolman_available()
+                    and (spool_id or spool is not None))
+        if bind:
+            if spool_id and (spool is None or spool.get("id") != spool_id):
+                def bind_other():
+                    self.spoolman.bind_uid(self.spoolman.get_spool(spool_id), scan_uid,
+                                           scan.tag_format)
+                self._in_background(bind_other)
+            elif not is_bound(spool, scan_uid):
+                self._in_background(self.spoolman.bind_uid, spool, scan_uid, scan.tag_format)
+        bound_spool = spool_id or (spool.get("id") if spool is not None else None)
+        LOGGER.info("lanetag_klipper: %s went to %s on the screen (spool %s)",
+                    scan.source(), lane or "a lane", bound_spool)
+        return {"uid": scan_uid, "spool": bound_spool, "bind": bind}
+
+    def _ep_rescan(self, web_request):
+        return {"message": self._read_again(self._param(web_request, "slot", int, minval=1))}
+
+    def _ep_prompt(self, web_request):
+        self._prompt_last()
+        return {"pending": self.pending.summary()}
+
+    def _ep_create_spool(self, web_request):
+        scan = self._create_spool()
+        return {"spool": scan.spool["id"], "scan": scan.summary()}
+
+    def _ep_write(self, web_request):
+        param = lambda key, kind, **kw: self._param(web_request, key, kind, **kw)
+        fields = {"material": param("material", str), "color": param("color", str),
+                  "brand": param("brand", str), "name": param("name", str),
+                  "nozzle_temp": param("nozzle_temp", int, minval=0),
+                  "bed_temp": param("bed_temp", int, minval=0),
+                  "weight": param("weight", int, minval=0)}
+        timeout = param("timeout", float, minval=5., maxval=600.)
+        message = self._start_write(param("spool", int, minval=0), fields, param("format", str),
+                                    60. if timeout is None else timeout)
+        return {"message": message, "write": self._write}
+
+    def _ep_write_cancel(self, web_request):
+        return {"cancelled": self._cancel_write()}
+
     def get_status(self, eventtime):
         return {
+            "contract": CONTRACT_VERSION,
             "enabled": self.enabled,
             "remote": self.remote_result,
             "reader": self.reader_name,

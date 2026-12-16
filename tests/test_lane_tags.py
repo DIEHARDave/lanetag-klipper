@@ -13,7 +13,7 @@ from lanetag.readers.ccid import CcidReader
 from lanetag.readers.pn532 import Pn532Reader
 from lanetag.readers.rc522 import Rc522Reader
 
-KEYS = {"spec_version", "version", "tags", "assign", "cancel"}
+KEYS = {"spec_version", "contract", "version", "tags", "assign", "cancel"}
 
 
 def status(plugin):
@@ -26,6 +26,7 @@ class LaneTagsTest(unittest.TestCase):
         st = status(plugin)
         self.assertEqual(set(st), KEYS)
         self.assertEqual(st["spec_version"], "0.1")
+        self.assertEqual(st["contract"], "1.0")
         self.assertEqual(st["version"], __version__)
         self.assertEqual((st["assign"], st["cancel"]), ("NFC_ASSIGN", "NFC_CANCEL"))
         self.assertEqual(st["tags"], {
