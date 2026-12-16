@@ -9,4 +9,4 @@ kernel driver), so no pyserial, libusb, pcscd or pyscard is needed.
 Firmware specifics live in platforms/.
 """
 
-__version__ = "0.13.1"
+__version__ = "0.14.0"
