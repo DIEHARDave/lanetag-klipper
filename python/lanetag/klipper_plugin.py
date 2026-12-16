@@ -236,8 +236,11 @@ class LaneTagKlipper(object):
         self._choices = None         # the slots offered for the pending scan
         # A printer screen (the HelixScreen plugin) that shows its own slot
         # picker holds a lease; while it lasts, no web prompt is sent.
-        self._screen = ""
-        self._screen_until = 0.
+        # One lease per client id: {client: (until, claim order)}. The holder named in
+        # the status is helixscreen-native while its lease lasts, else the client
+        # that claimed last.
+        self._leases = {}
+        self._lease_count = 0
         self._slots_before = {}
         self._timer = None
         self._thread = None
@@ -825,7 +828,18 @@ class LaneTagKlipper(object):
     def _screen_active(self, eventtime=None):
         if eventtime is None:
             eventtime = self.reactor.monotonic()
-        return bool(self._screen) and eventtime < self._screen_until
+        return bool(self._screen_holder(eventtime))
+
+    def _screen_holder(self, eventtime=None):
+        """The client whose lease is live and that the status names, or ""."""
+        if eventtime is None:
+            eventtime = self.reactor.monotonic()
+        live = dict((c, order) for c, (until, order) in self._leases.items() if eventtime < until)
+        if not live:
+            return ""
+        if NATIVE_SCREEN in live:
+            return NATIVE_SCREEN
+        return max(live, key=live.get)
 
     def _show_prompt(self, scan, slots=None, keep_deadline=False, eventtime=None):
         slots = slots or self._slots()
@@ -1011,7 +1025,7 @@ class LaneTagKlipper(object):
     def _native_writer(self):
         """HelixScreen while its native LaneTag support holds the screen lease: it
         writes the lanes' records itself."""
-        return "HelixScreen" if self._screen == NATIVE_SCREEN and self._screen_active() else None
+        return "HelixScreen" if self._screen_holder() == NATIVE_SCREEN else None
 
     def _write_lane_data(self, slot_number, info):
         if self.lane_data is None:
@@ -1110,17 +1124,16 @@ class LaneTagKlipper(object):
         does not show up in the Mainsail or Fluidd console."""
         client = str(client).strip()[:40] or "screen"
         now = self.reactor.monotonic()
-        if (lease > 0. and client != NATIVE_SCREEN and self._screen == NATIVE_SCREEN
-                and self._screen_active(now)):
-            # HelixScreen's own LaneTag support wins over the lanetag-helixscreen
-            # plugin: an old plugin without the native check gets no lease, so it
-            # draws no second picker. The reply's "screen" tells it who holds it.
-            return
+        # Leases are kept per client, so one client never ends or takes another's.
+        # helixscreen-native wins while it lasts: an old lanetag-helixscreen
+        # without the native check keeps its lease but is not named, so it draws
+        # no second picker.
+        self._leases = dict((c, v) for c, v in self._leases.items() if now < v[0])
         if lease <= 0.:
-            if client == self._screen:
-                self._screen, self._screen_until = "", 0.
+            self._leases.pop(client, None)
         else:
-            self._screen, self._screen_until = client, now + lease
+            self._lease_count += 1
+            self._leases[client] = (now + lease, self._lease_count)
             if self.prompt_open and self.pending is not None:
                 # A web prompt already up moves to the screen.
                 self._prompt("prompt_end")
@@ -1566,7 +1579,7 @@ class LaneTagKlipper(object):
         if not 0. <= lease <= 3600.:
             raise self.printer.command_error("NFC: lease must be 0 to 3600 seconds")
         self._set_screen(web_request.get_str("client", "screen"), lease)
-        return {"screen": self._screen}
+        return {"screen": self._screen_holder()}
 
     # Endpoints for a printer screen (contract 1.0): what the NFC_* commands do, with
     # JSON parameters and nothing in the console.
@@ -1678,7 +1691,7 @@ class LaneTagKlipper(object):
             "qr_error": self._qr_error,
             "last": self.last.summary() if self.last is not None else None,
             # The printer screen holding the slot prompt, and what it offers.
-            "screen": self._screen if self._screen_active(eventtime) else "",
+            "screen": self._screen_holder(eventtime),
             "choices": self._choices if self.pending is not None else None,
             # NFC_WRITE: state waiting|done|failed, title, format, message.
             "write": self._write,

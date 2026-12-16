@@ -266,20 +266,27 @@ class EndpointTest(unittest.TestCase):
             self.call("consumed", spool={"tracker": "lanetag", "id": "4"})
         self.assertIsNotNone(self.plugin.pending)
 
-    def test_native_lease_wins(self):
+    def test_leases_per_client_and_native_wins(self):
         self.assertEqual(self.call("screen", client="helixscreen-native", lease=300),
                          {"screen": "helixscreen-native"})
-        # An old plugin without the native check does not take it over...
+        # An old plugin without the native check keeps a lease of its own, but the
+        # status names the native one, so the plugin draws no picker...
         self.assertEqual(self.call("screen", client="helixscreen", lease=300),
                          {"screen": "helixscreen-native"})
+        # ...and ending its lease does not end the native one.
         self.assertEqual(self.call("screen", client="helixscreen", lease=0),
                          {"screen": "helixscreen-native"})
-        # ...until the native lease ends.
-        self.call("screen", client="helixscreen-native", lease=0)
-        self.assertEqual(self.call("screen", client="helixscreen", lease=300),
+        self.call("screen", client="helixscreen", lease=300)
+        # When the native lease ends, the plugin's still-live lease takes over at once.
+        self.assertEqual(self.call("screen", client="helixscreen-native", lease=0),
                          {"screen": "helixscreen"})
-        self.assertEqual(self.call("screen", client="helixscreen-native", lease=300),
-                         {"screen": "helixscreen-native"})
+        # Other clients: the last claim is named.
+        self.call("screen", client="otherscreen", lease=300)
+        self.assertEqual(self.plugin.get_status(self.plugin.reactor.monotonic())["screen"],
+                         "otherscreen")
+        # A lease that ran out is gone.
+        later = self.plugin.reactor.monotonic() + 400
+        self.assertEqual(self.plugin.get_status(later)["screen"], "")
 
     def test_consumed_refuses_a_stale_uid(self):
         self.spoolman()

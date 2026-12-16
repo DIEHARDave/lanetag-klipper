@@ -158,8 +158,9 @@ G-code, so the renewals do not fill the Mainsail and Fluidd consoles.
 The client `helixscreen-native` is HelixScreen's own LaneTag support
 (HelixScreen 1.2 and later). While it holds the lease, `lane_data: auto` leaves
 lane_data to HelixScreen. Any other client, like the lanetag-helixscreen
-plugin, only takes over the slot prompt. While the native lease lasts, other
-clients' claims are ignored, and the reply says `{"screen": "helixscreen-native"}`.
+plugin, only takes over the slot prompt. Leases are kept per client:
+`lease: 0` ends only the caller's own, and `screen` names `helixscreen-native`
+while its lease lasts, otherwise the client that claimed last.
 
 ## POST /printer/lanetag_klipper/consumed
 

@@ -59,15 +59,21 @@ See [remote-api.md](remote-api.md) for parameters and replies.
 ## Screen lease
 
 A screen that draws its own slot picker holds a lease through the `screen`
-endpoint and renews it before it runs out. While the lease lasts, no slot
-prompt goes to Mainsail or Fluidd. When it ends, the web prompt comes back.
+endpoint and renews it before it runs out. While a lease lasts, no slot
+prompt goes to Mainsail or Fluidd. When the last one ends, the web prompt
+comes back.
+
+Leases are kept per client id, so one client never ends or takes another's.
+`lease: 0` ends only the caller's own. `screen` in the status (and in the
+endpoint's reply) names one holder: `helixscreen-native` while its lease lasts,
+otherwise the client that claimed last.
 
 The client id `helixscreen-native` is HelixScreen's own LaneTag support.
 While that client holds the lease, `lane_data: auto` treats HelixScreen as the
 lane_data writer and LaneTag for Klipper writes no lane_data. Any other client
 (the lanetag-helixscreen plugin) only takes over the prompt.
 
-While `helixscreen-native` holds the lease, a claim from any other client is
-ignored and the reply names `helixscreen-native` as the holder. So an old
-lanetag-helixscreen without the native check doesn't get the lease and draws
-no second picker. Once the native lease ends, other clients can claim it again.
+An old lanetag-helixscreen without the native check still gets a lease of its
+own, but `screen` names `helixscreen-native`, so the plugin draws no second
+picker. If the native lease ends while the plugin's is still live, the plugin
+takes over at once.
