@@ -1835,6 +1835,9 @@ class LaneTagKlipper(object):
             # Readers in the slots (Snapmaker U1): a spool is read as it
             # loads, and NFC_WRITE needs SLOT=.
             "slot_reader": bool(getattr(self.platform, "slot_reader", False)),
+            # NFC_WRITE SLOT= writes a slot reader's tag (older versions
+            # refused writes on slot readers).
+            "slot_write": bool(getattr(self.platform, "slot_reader", False)),
             # Auto pressure advance results: the Spoolman field this printer
             # writes (pressure_advance.py), for LaneTag OrcaSync.
             "pressure_advance": self.pressure_advance.get_status(),

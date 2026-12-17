@@ -533,6 +533,10 @@ class SlotWriteTest(unittest.TestCase):
         while time.time() < deadline and not done():
             time.sleep(0.01)
 
+    def test_status_says_slot_write(self):
+        status = self.plugin.get_status(0)
+        self.assertTrue(status["slot_reader"] and status["slot_write"])
+
     def test_needs_a_slot(self):
         for params in ({}, {"SLOT": 5}):
             with self.assertRaises(CommandError) as ctx:
