@@ -16,6 +16,10 @@ from lanetag.readers import fm175xx  # noqa: E402
 from lanetag.tag import Filament, Tag  # noqa: E402
 from test_klipper_platform import (CommandError, FakeConfig, FakeGcode, FakePrinter,  # noqa: E402
                                    FakeWebhooks, text_tag)
+from helpers import text_record, type2_tag  # noqa: E402
+from lanetag import decoders  # noqa: E402
+from test_plugin import FakeGcmd as PlainGcmd  # noqa: E402
+from test_tag_writer import FakeSession, blank_ntag  # noqa: E402
 
 INFO_STRUCT = {"VENDOR": "NONE", "MAIN_TYPE": "NONE", "SUB_TYPE": "NONE", "HOTEND_MIN_TEMP": 0,
                "HOTEND_MAX_TEMP": 0, "BED_TEMP": 0, "ALPHA": 0xFF, "RGB_1": 0xFFFFFF,
@@ -483,6 +487,111 @@ class SlotWorkerTest(unittest.TestCase):
         self.assertEqual(detect.state[0], 0)
         self.assertIn("reader not working", plugin.platform.last_reads[0])
         self.assertEqual(plugin.reader_state, "searching")
+
+
+class FakeWriteReader(FakeSlotReader):
+    """Slot readers that hand a selected tag to a waiting writer, as
+    Reader.read_card does; sessions keeps each write's card."""
+
+    writer = None
+
+    def __init__(self, tags):
+        FakeSlotReader.__init__(self, tags)
+        self.sessions = []
+
+    def scan_slot(self, slot):
+        tag = FakeSlotReader.scan_slot(self, slot)
+        if tag is not None and self.writer is not None and not tag.incomplete:
+            session = FakeSession(tag)
+            self.sessions.append(session)
+            tag.write_result = self.writer(session, tag)
+        return tag
+
+
+class SlotWriteTest(unittest.TestCase):
+    def setUp(self):
+        self.plugin, self.gcode, self.detect = make_plugin()
+        self.plugin.reader_state = "connected"
+        self.plugin.platform.scan_interval = 0.
+        self.thread = None
+
+    def tearDown(self):
+        self.plugin._stop.set()
+        with self.plugin._slot_cond:
+            self.plugin._slot_cond.notify_all()
+        if self.thread is not None:
+            self.thread.join(3.)
+
+    def write(self, **params):
+        self.gcode.commands["NFC_WRITE"](PlainGcmd(self.gcode, **params))
+
+    def run_until(self, reader, done, wait=3.0):
+        self.plugin.platform.open_reader = lambda keysets: reader
+        self.thread = threading.Thread(target=self.plugin._run_slots)
+        self.thread.start()
+        deadline = time.time() + wait
+        while time.time() < deadline and not done():
+            time.sleep(0.01)
+
+    def test_needs_a_slot(self):
+        for params in ({}, {"SLOT": 5}):
+            with self.assertRaises(CommandError) as ctx:
+                self.write(MATERIAL="PLA", **params)
+            self.assertIn("SLOT=1..4", str(ctx.exception))
+            self.assertIn("toolhead", str(ctx.exception))
+
+    def test_writes_slot_tag_after_misses(self):
+        # Slot 1 (toolhead 2) answers on the third try, as when the spool is turned.
+        reader = FakeWriteReader({1: [None, None, blank_ntag()]})
+        self.write(MATERIAL="PETG", COLOR="00FF00", SLOT=2)
+        status = self.plugin.get_status(0)["write"]
+        self.assertEqual((status["state"], status["slot"]), ("waiting", 2))
+        self.run_until(reader, lambda: self.plugin._write_job is None)
+        status = self.plugin.get_status(0)["write"]
+        self.assertEqual((status["state"], status["written"]), ("done", "OpenSpool"))
+        self.assertEqual(reader.scans, [1, 1, 1])
+        self.assertTrue(any("turn the spool" in m for m in self.gcode.info))
+        filament, _ = decoders.decode(reader.sessions[0].written())
+        self.assertEqual((filament.material, filament.color), ("PETG", "00FF00"))
+        # Toolhead 2 is not loaded: nothing asks for a read.
+        self.assertEqual(self.detect.updates, [])
+
+    def test_loaded_head_reads_the_new_tag(self):
+        reader = FakeWriteReader({0: [blank_ntag()]})
+        self.write(MATERIAL="PLA", SLOT=1)
+        self.run_until(reader, lambda: self.plugin._write_job is None)
+        self.assertEqual(self.plugin.get_status(0)["write"]["state"], "done")
+        self.assertEqual(self.detect.updates, [0])
+
+    def test_refused_tag_ends_the_write(self):
+        reader = FakeWriteReader({2: [type2_tag(text_record("PLA:FF0000"))]})
+        self.write(MATERIAL="PLA", SLOT=3)
+        self.run_until(reader, lambda: self.plugin._write_job is None)
+        status = self.plugin.get_status(0)["write"]
+        self.assertEqual(status["state"], "failed")
+        self.assertNotIn("Hold another tag", status["message"])
+        self.assertEqual(reader.scans, [2])
+
+    def test_reads_go_before_the_write(self):
+        reader = FakeWriteReader({0: [text_tag("PLA:FF0000")], 2: [blank_ntag()]})
+        self.detect.state[0] = 1
+        self.plugin.request_slot_scan(0)
+        self.write(MATERIAL="PLA", SLOT=3)
+        self.run_until(reader, lambda: self.plugin._write_job is None)
+        self.assertEqual(reader.scans[:2], [0, 2])
+        self.assertEqual(self.detect.info[0]["MAIN_TYPE"], "PLA")
+        self.assertEqual(self.plugin.get_status(0)["write"]["state"], "done")
+
+    def test_cancel_stops_trying(self):
+        reader = FakeWriteReader({})
+        self.write(MATERIAL="PLA", SLOT=1)
+        self.run_until(reader, lambda: len(reader.scans) >= 2)
+        self.gcode.commands["NFC_WRITE_CANCEL"](PlainGcmd(self.gcode))
+        time.sleep(0.6)
+        count = len(reader.scans)
+        time.sleep(0.6)
+        self.assertEqual(len(reader.scans), count)
+        self.assertEqual(self.plugin.get_status(0)["write"]["state"], "failed")
 
 
 class FakeLine(object):

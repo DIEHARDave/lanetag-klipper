@@ -213,6 +213,7 @@ class SnapmakerU1Platform(object):
     # The core then runs its per-slot worker (LaneTagKlipper._run_slots) instead of
     # polling one reader.
     slot_reader = True
+    slot_count = CHANNELS
 
     def __init__(self, core, config):
         self.core = core
@@ -423,6 +424,12 @@ class SnapmakerU1Platform(object):
             self._asked.discard(channel)
             self.detect.request_update_filament_info(channel)
         return channels
+
+    def after_write(self, channel):
+        """NFC_WRITE SLOT= wrote the tag at channel: a loaded head reads it
+        again, so the screen and SpoolLink get the new filament."""
+        if self.detect is not None and self.active() and self._loaded(channel):
+            self.rescan([channel])
 
     # Slots (for the prompt of NFC_TEST_SCAN / NFC_QR_SCAN) ------------------
 

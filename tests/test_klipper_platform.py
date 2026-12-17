@@ -28,6 +28,9 @@ class FakeReactor(object):
     def update_timer(self, timer, waketime):
         pass
 
+    def unregister_timer(self, timer):
+        pass
+
     def register_async_callback(self, callback):
         callback(100.)
 

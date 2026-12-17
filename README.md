@@ -1170,7 +1170,7 @@ the Spoolman lookup and the slot prompt.
 | `NFC_QR_CANCEL` | Stop looking for a QR label. |
 | `NFC_ENABLE` / `NFC_DISABLE` | Resume or ignore scans. |
 | `NFC_SCREEN CLIENT=<name> LEASE=<s>` | For a printer screen that draws its own slot picker, such as [LaneTag for HelixScreen](https://github.com/DIEHARDave/lanetag-helixscreen). While the lease lasts, no slot prompt goes to Mainsail or Fluidd. The screen renews it; when it runs out, the prompt goes to the web UI again, also for a tag already waiting. `LEASE=0` ends it. Screens renew through the `lanetag_klipper/screen` endpoint instead ([docs/remote-api.md](docs/remote-api.md)), so the renewals stay out of the console. |
-| `NFC_WRITE SPOOL=<id>` / `MATERIAL= COLOR= BRAND= NAME= [NOZZLE_TEMP= BED_TEMP= WEIGHT=]` `[FORMAT=auto\|openspool\|openprinttag] [TIMEOUT=60] [FORCE=1]` | Write a Spoolman spool, or the given filament, to the next tag on the reader. NTAG gets OpenSpool; an ISO 15693 tag (ICODE SLIX2) gets OpenPrintTag unless `FORMAT=openspool`. The same images LaneTag Station Wi-Fi writes. Only blank, OpenSpool, OpenPrintTag and Spoolman tags are overwritten; vendor (Bambu, Creality, ...), locked and unformatted tags are refused, and the write waits for another tag. `FORCE=1` also overwrites vendor data on an NTAG or ISO 15693 tag (Elegoo, Anycubic, TigerTag, plain text, ...) and clears the rest of the tag, so the vendor's printer no longer reads its old data; that data is lost. MIFARE Classic tags (Bambu, Creality, Snapmaker, Qidi) are never written. Not on the Snapmaker U1's slot readers. |
+| `NFC_WRITE SPOOL=<id>` / `MATERIAL= COLOR= BRAND= NAME= [NOZZLE_TEMP= BED_TEMP= WEIGHT=]` `[FORMAT=auto\|openspool\|openprinttag] [TIMEOUT=60] [FORCE=1]` | Write a Spoolman spool, or the given filament, to the next tag on the reader. NTAG gets OpenSpool; an ISO 15693 tag (ICODE SLIX2) gets OpenPrintTag unless `FORMAT=openspool`. The same images LaneTag Station Wi-Fi writes. Only blank, OpenSpool, OpenPrintTag and Spoolman tags are overwritten; vendor (Bambu, Creality, ...), locked and unformatted tags are refused, and the write waits for another tag. `FORCE=1` also overwrites vendor data on an NTAG or ISO 15693 tag (Elegoo, Anycubic, TigerTag, plain text, ...) and clears the rest of the tag, so the vendor's printer no longer reads its old data; that data is lost. MIFARE Classic tags (Bambu, Creality, Snapmaker, Qidi) are never written. On the Snapmaker U1, add `SLOT=1..4`: it writes the tag on that toolhead's spool, trying again until `TIMEOUT` while you turn the spool so its tag faces the reader; a loaded toolhead then reads the new tag. Not while printing. |
 | `NFC_WRITE_CANCEL` | Stop waiting for a tag to write. |
 | `NFC_PA_SETUP [OVERRIDE=0\|1] [RECORD=0\|1] [AUTO=off\|missing\|always] [STORE=auto\|spoolman\|moonraker] [FIELDS=1\|0] [RESET=1]` | Pressure advance per spool, without editing the config: turns `pa_override`, `pa_record` and `pa_auto_calibrate` on or off at once, keeps the choice in `lanetag_pa_settings.json` next to `printer.cfg` (it wins over the config file; `RESET=1` deletes it) and creates the printer's Spoolman fields. `RECORD` and `AUTO` only on printers that measure (Creator 5, U1); `STORE` picks Spoolman or the printer's Moonraker database for the values. No options: shows the current state. LaneTag OrcaSync's **Set up this printer** sends it. See [docs/pressure-advance.md](docs/pressure-advance.md). |
 | `NFC_PA_DB [WIPE=1] [SETTINGS=1]` | Pressure advance values in the printer's Moonraker database (namespace `lanetag_pa`). No options: lists them per filament preset and nozzle. `WIPE=1` deletes them all; `SETTINGS=1` with it also forgets NFC_PA_SETUP's choices (as `RESET=1`). See [Without Spoolman](#without-spoolman-values-in-the-printers-moonraker-database-pa_store). |
@@ -1184,10 +1184,11 @@ the slot prompt (empty when none does), and while a tag waits, `choices`
 holds what the prompt offers: `hint`, `create_spool`, and `slots` (each with
 `slot`, `label`, `material`, `color`, `loaded`).
 `write` follows the last `NFC_WRITE`: `state` (`waiting`, `done`,
-`failed`), `title`, `format`, `spool`, `timeout`, `message`, and once done,
-`written` (`OpenSpool` or `OpenPrintTag`).
+`failed`), `title`, `format`, `spool`, `timeout`, `slot`, `message`, and once
+done, `written` (`OpenSpool` or `OpenPrintTag`).
 `slot_reader` is true on a printer with a reader in each slot (Snapmaker
-U1): it reads a spool as it loads, and `NFC_WRITE` is refused there.
+U1): it reads a spool as it loads, and `NFC_WRITE` needs `SLOT=` there (the
+write endpoint takes `"slot"`).
 
 OpenPrintTag needs an ISO 15693 reader (PN5180, ACR1552U). The PN532 and
 ACR122U only see NTAGs, so they write OpenSpool.

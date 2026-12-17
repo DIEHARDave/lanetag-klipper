@@ -259,6 +259,9 @@ class LaneTagKlipper(object):
         self._write_job = None
         self._write = None
         self._write_timer = None
+        # Slot readers: when the slot thread next tries the waiting write
+        # (time.monotonic(); None = no slot write waiting).
+        self._slot_write_at = None
 
         for cmd, desc in (
                 ("NFC_STATUS", "Show the NFC reader state and the last scanned tag"),
@@ -277,7 +280,8 @@ class LaneTagKlipper(object):
                 ("NFC_QR_CANCEL", "Stop looking for a QR label"),
                 ("NFC_WRITE", "Write a spool to the next tag on the reader: NFC_WRITE"
                               " SPOOL=<id> or MATERIAL= COLOR= BRAND= NAME="
-                              " [FORMAT=auto|openspool|openprinttag] [TIMEOUT=<s>]"),
+                              " [FORMAT=auto|openspool|openprinttag] [TIMEOUT=<s>]"
+                              " (Snapmaker U1: SLOT=<n>)"),
                 ("NFC_WRITE_CANCEL", "Stop waiting for a tag to write"),
                 ("NFC_ENABLE", "Resume handling scanned tags"),
                 ("NFC_DISABLE", "Ignore scanned tags until NFC_ENABLE")):
@@ -566,13 +570,28 @@ class LaneTagKlipper(object):
             return slot in self._slot_requests or slot == self._slot_busy
 
     def _next_slot(self, timeout):
+        """The slot thread's next job: ("read", slot) for a read the printer
+        asked for, ("write", slot) for a waiting NFC_WRITE SLOT= that is due,
+        or None after timeout. Reads go first."""
         with self._slot_cond:
             if not self._slot_requests and not self._stop.is_set():
-                self._slot_cond.wait(timeout)
-            if not self._slot_requests or self._stop.is_set():
+                wait = timeout
+                if self._slot_write_at is not None:
+                    wait = max(0., min(wait, self._slot_write_at - time.monotonic()))
+                if wait > 0:
+                    self._slot_cond.wait(wait)
+            if self._stop.is_set():
                 return None
-            self._slot_busy = self._slot_requests.pop(0)
-            return self._slot_busy
+            if self._slot_requests:
+                self._slot_busy = self._slot_requests.pop(0)
+                return "read", self._slot_busy
+            job = self._write_job
+            if (job is not None and job.get("slot") is not None
+                    and self._slot_write_at is not None
+                    and time.monotonic() >= self._slot_write_at):
+                self._slot_write_at = None
+                return "write", job["slot"]
+            return None
 
     def _slot_done(self):
         with self._slot_cond:
@@ -604,8 +623,24 @@ class LaneTagKlipper(object):
                 last_error = None
                 self._post(self._reader_changed, "connected", reader.describe(), "",
                            reader_details(reader))
-            slot = self._next_slot(1.0)
-            if slot is None:
+            work = self._next_slot(1.0)
+            if work is None:
+                continue
+            kind, slot = work
+            if kind == "write":
+                try:
+                    self._write_slot(reader, slot)
+                except ReaderError as exc:
+                    LOGGER.warning("lanetag_klipper: reader lost: %s", exc)
+                    reader.close()
+                    reader = None
+                    self._post(self._reader_changed, "searching", "", str(exc))
+                    self._retry_slot_write()
+                except Exception:
+                    LOGGER.exception("lanetag_klipper: slot write failed")
+                    reader.close()
+                    reader = None
+                    self._retry_slot_write()
                 continue
             try:
                 if not self.enabled:
@@ -642,6 +677,47 @@ class LaneTagKlipper(object):
                 self._slot_done()
         if reader is not None:
             reader.close()
+
+    def _write_slot(self, reader, slot):
+        """Slot thread: one try at the waiting NFC_WRITE SLOT= job. The tag
+        answers only while it faces the slot's coil, so a miss waits for the
+        next try (the spool may be turned meanwhile) until the job times out."""
+        job = self._write_job
+        if job is None or job.get("slot") != slot:
+            return
+        reader.writer = self._tag_writer
+        try:
+            tag = reader.scan_slot(slot)
+        finally:
+            reader.writer = None
+        if tag is not None and tag.write_result is not None:
+            self._post(self._write_done, tag.write_result)
+            if not tag.write_result.get("ok") and not tag.write_result.get("refused"):
+                self._retry_slot_write()
+            return
+        if not job.get("missed"):
+            job["missed"] = True
+            self._post(self._slot_write_missed, job,
+                       "the tag left the reader too soon" if tag is not None else "no tag answers")
+        self._retry_slot_write()
+
+    def _retry_slot_write(self):
+        with self._slot_cond:
+            if self._write_job is not None and self._write_job.get("slot") is not None:
+                self._slot_write_at = time.monotonic() + max(self.platform.scan_interval, 0.5)
+                self._slot_cond.notify()
+
+    def _slot_write_missed(self, job, why):
+        if job is not self._write_job or self._write is None:
+            return
+        message = ("%s at %s yet: turn the spool so its tag faces the reader"
+                   % (why.capitalize(), self._slot_name(job["slot"])))
+        self._write = dict(self._write, message=message)
+        self.gcode.respond_info("NFC: %s" % message)
+
+    def _slot_name(self, slot):
+        label = getattr(self.platform, "slot_label", None)
+        return (label(None, slot + 1) if label is not None else "slot %d" % (slot + 1)).lower()
 
     def _spoolman_available(self):
         methods = getattr(self.webhooks, "_remote_methods", None) or {}
@@ -1384,17 +1460,31 @@ class LaneTagKlipper(object):
              "weight": gcmd.get_int("WEIGHT", 0, minval=0)},
             gcmd.get("FORMAT", tag_writer.FORMAT_AUTO),
             gcmd.get_float("TIMEOUT", 60., minval=5., maxval=600.),
-            bool(gcmd.get_int("FORCE", 0, minval=0, maxval=1)))
+            bool(gcmd.get_int("FORCE", 0, minval=0, maxval=1)),
+            gcmd.get_int("SLOT", 0, minval=0))
         gcmd.respond_info(message)
 
-    def _start_write(self, spool_id, fields, fmt, timeout, force=False):
+    def _start_write(self, spool_id, fields, fmt, timeout, force=False, slot=0):
         """NFC_WRITE and the write endpoint: write a Spoolman spool (spool_id) or the
         given fields (material, color, brand, name, nozzle_temp, bed_temp, weight)
         onto the next tag held to the reader. force overwrites vendor data on an
-        NTAG or ISO 15693 tag (Elegoo, Anycubic, ...). Returns the message to show."""
+        NTAG or ISO 15693 tag (Elegoo, Anycubic, ...). With slot readers (U1)
+        slot (1-based) names the reader whose spool's tag is written. Returns
+        the message to show."""
         error = self.printer.command_error
-        if getattr(self.platform, "slot_reader", False):
-            raise error("NFC: this printer's slot readers do not write tags")
+        slot_reader = getattr(self.platform, "slot_reader", False)
+        if slot_reader:
+            count = getattr(self.platform, "slot_count", 4)
+            if not slot or slot > count:
+                word = getattr(self.platform, "slot_word", None)
+                raise error("NFC: give SLOT=1..%d, the %s whose spool's tag to write"
+                            % (count, word(None) if word is not None else "slot"))
+            if self._printing():
+                raise error("NFC: not while printing")
+            if not self.enabled:
+                raise error("NFC: scanning is disabled (NFC_ENABLE)")
+        elif slot:
+            raise error("NFC: SLOT= is only for printers with a reader in each slot")
         if self.reader_state != "connected":
             raise error("NFC: no reader is connected")
         fmt = str(fmt or tag_writer.FORMAT_AUTO).strip().lower()
@@ -1417,12 +1507,21 @@ class LaneTagKlipper(object):
                 bed_temp=fields.get("bed_temp") or 0,
                 weight=fields.get("weight") or 0)
         self._end_write(None)
-        self._write_job = {"data": data, "format": fmt, "spool": spool, "force": force}
+        self._write_job = {"data": data, "format": fmt, "spool": spool, "force": force,
+                           "slot": slot - 1 if slot_reader else None}
         self._write = {"state": "waiting", "title": data.title(), "format": fmt,
                        "spool": spool_id or None, "timeout": timeout, "force": force,
+                       "slot": slot if slot_reader else None,
                        "message": "Hold a tag to the reader"}
         self._write_timer = self.reactor.register_timer(
             self._write_timeout, self.reactor.monotonic() + timeout)
+        if slot_reader:
+            where = self._slot_name(slot - 1)
+            self._write["message"] = "Writing the tag at %s" % where
+            with self._slot_cond:
+                self._slot_write_at = time.monotonic()
+                self._slot_cond.notify()
+            return "NFC: writing %s to the tag at %s (%ds)" % (data.title(), where, timeout)
         self._rescan.set()           # a tag already on the reader is written too
         return "NFC: hold a tag to the reader to write %s (%ds)" % (data.title(), timeout)
 
@@ -1438,6 +1537,7 @@ class LaneTagKlipper(object):
 
     def _end_write(self, state, message=""):
         self._write_job = None
+        self._slot_write_at = None
         if self._write_timer is not None:
             self.reactor.unregister_timer(self._write_timer)
             self._write_timer = None
@@ -1465,6 +1565,20 @@ class LaneTagKlipper(object):
             self._write["written"] = result["written"]
             self.gcode.respond_info("NFC: %s to tag %s" % (message, result.get("uid", "")))
             self._signal(True)
+            if job.get("slot") is not None:
+                self._after_slot_write(job["slot"])
+            return
+        if job.get("slot") is not None:
+            # A slot holds one spool: a refused tag stays refused.
+            if result.get("refused"):
+                message = "%s." % result["refused"]
+                self._end_write("failed", message)
+            else:
+                message = ("Writing failed: %s. Trying again; keep the spool still"
+                           % result.get("error", "unknown error"))
+                self._write = dict(self._write, message=message)
+            self.gcode.respond_info("NFC: %s" % message)
+            self._signal(False)
             return
         if result.get("refused"):
             message = "%s. Hold another tag to the reader." % result["refused"]
@@ -1474,6 +1588,17 @@ class LaneTagKlipper(object):
         self._write = dict(self._write, message=message)
         self.gcode.respond_info("NFC: %s" % message)
         self._signal(False)
+
+    def _after_slot_write(self, slot):
+        """A slot's tag was written: let a loaded head read it again so it
+        shows the new filament."""
+        after = getattr(self.platform, "after_write", None)
+        if after is None:
+            return
+        try:
+            after(slot)
+        except Exception as exc:
+            self.gcode.respond_info("NFC: reading the new tag failed: %s" % exc)
 
     def cmd_NFC_ENABLE(self, gcmd):
         self.enabled = True
@@ -1677,7 +1802,8 @@ class LaneTagKlipper(object):
         if force not in (True, False, 0, 1):
             raise self.printer.command_error("NFC: force must be true or false")
         message = self._start_write(param("spool", int, minval=0), fields, param("format", str),
-                                    60. if timeout is None else timeout, bool(force))
+                                    60. if timeout is None else timeout, bool(force),
+                                    param("slot", int, minval=0) or 0)
         return {"message": message, "write": self._write}
 
     def _ep_write_cancel(self, web_request):
@@ -1703,10 +1829,11 @@ class LaneTagKlipper(object):
             # The printer screen holding the slot prompt, and what it offers.
             "screen": self._screen_holder(eventtime),
             "choices": self._choices if self.pending is not None else None,
-            # NFC_WRITE: state waiting|done|failed, title, format, message.
+            # NFC_WRITE: state waiting|done|failed, title, format, message,
+            # slot (slot readers: the slot being written, 1-based).
             "write": self._write,
             # Readers in the slots (Snapmaker U1): a spool is read as it
-            # loads, and NFC_WRITE is refused.
+            # loads, and NFC_WRITE needs SLOT=.
             "slot_reader": bool(getattr(self.platform, "slot_reader", False)),
             # Auto pressure advance results: the Spoolman field this printer
             # writes (pressure_advance.py), for LaneTag OrcaSync.
