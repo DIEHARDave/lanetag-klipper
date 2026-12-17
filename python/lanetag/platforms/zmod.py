@@ -213,7 +213,7 @@ class ZmodPlatform(object):
         status = self.zmod_color.get_status(self.core.reactor.monotonic())
         info["toolchanger"] = int(status.get("total_tools", 1) or 1) > 1
         count = max(1, int(status.get("color_limit", SLOTS_PER_IFS) or SLOTS_PER_IFS))
-        if self.printer.lookup_object("ifs_jacker", None) is None:
+        if not self._multi_ifs():
             count = min(count, SLOTS_PER_IFS)
         if info["toolchanger"]:
             info["current"] = max(int(status.get("active_tool_id", -1)), -1) + 1
@@ -240,6 +240,21 @@ class ZmodPlatform(object):
                 "loaded": bool(slot.get("hasFilament")),
             }
         return info
+
+    def _multi_ifs(self):
+        """More than one IFS behind the printer's IFS link: an IFS Jacker
+        (ninjamida's ifs_jacker plugin) or a LaneTag Hub (zmod_afc_full with
+        ifs_port set). Then color_limit can go past 4 slots."""
+        if self.printer.lookup_object("ifs_jacker", None) is not None:
+            return True
+        afc_full = self.printer.lookup_object("zmod_afc_full", None)
+        if afc_full is None:
+            return False
+        try:
+            status = afc_full.get_status(self.core.reactor.monotonic())
+        except Exception:
+            return False
+        return bool(status.get("ifs_port"))
 
     def slot_label(self, slots, n):
         return ("T%d" % (n - 1)) if slots["toolchanger"] else ("Slot %d" % n)

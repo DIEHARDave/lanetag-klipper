@@ -552,6 +552,34 @@ class PluginTest(unittest.TestCase):
         plugin._handle_connect()
         return plugin, gcode, popups
 
+    def test_zmod_slots_past_four_need_a_multi_ifs_link(self):
+        plugin, _, objects = make_plugin()
+        color = objects["zmod_color"].status
+        color["color_limit"] = 8
+        color["slots"] = [{"ID": n, "HEX": "FFFFFF", "Material": "PLA",
+                           "hasFilament": n in (1, 7)} for n in range(1, 9)]
+
+        class AfcFull(object):
+            def __init__(self, port):
+                self.port = port
+
+            def get_status(self, eventtime):
+                return {"mode": "ifs", "ifs_port": self.port}
+
+        # One IFS: color_limit alone does not add slots.
+        self.assertEqual(sorted(plugin._slots()["slots"]), [1, 2, 3, 4])
+        objects["zmod_afc_full"] = AfcFull(None)
+        self.assertEqual(sorted(plugin._slots()["slots"]), [1, 2, 3, 4])
+        # LaneTag Hub: zmod_afc_full with ifs_port.
+        objects["zmod_afc_full"] = AfcFull("/dev/ttyS4")
+        slots = plugin._slots()["slots"]
+        self.assertEqual(sorted(slots), list(range(1, 9)))
+        self.assertTrue(slots[7]["loaded"])
+        # IFS Jacker.
+        del objects["zmod_afc_full"]
+        objects["ifs_jacker"] = object()
+        self.assertEqual(sorted(plugin._slots()["slots"]), list(range(1, 9)))
+
     def test_zmod_popup_skipped_after_assignment(self):
         plugin, gcode, popups = self._with_zmod_popup()
         self.scan(plugin, "PLA:112233")
