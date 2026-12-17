@@ -96,6 +96,14 @@ class ContractVectorTest(unittest.TestCase):
                           "filament": {"material": "PLA", "color_hex": "112233"}}
         endpoints = objects["webhooks"].endpoints
         for call in vector["calls"]:
+            if "advance" in call:
+                # A clock step, not a request: no real wait.
+                plugin.reactor.time += call["advance"]
+                if "status" in call:
+                    now = plugin.get_status(plugin.reactor.monotonic())
+                    self.assert_holds(now, call["status"]["lanetag_klipper"],
+                                      "advance %s" % call["advance"])
+                continue
             self.assertTrue(call["method"].startswith(PREFIX), call["method"])
             name = "lanetag_klipper/" + call["method"][len(PREFIX):]
             request = FakeWebRequest(name, dict(call.get("params", {})))
