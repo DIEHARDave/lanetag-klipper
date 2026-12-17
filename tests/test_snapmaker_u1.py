@@ -563,7 +563,8 @@ class SlotWriteTest(unittest.TestCase):
     def test_loaded_head_reads_the_new_tag(self):
         reader = FakeWriteReader({0: [blank_ntag()]})
         self.write(MATERIAL="PLA", SLOT=1)
-        self.run_until(reader, lambda: self.plugin._write_job is None)
+        # The write ends before the re-read is asked for: wait for both.
+        self.run_until(reader, lambda: self.plugin._write_job is None and self.detect.updates)
         self.assertEqual(self.plugin.get_status(0)["write"]["state"], "done")
         self.assertEqual(self.detect.updates, [0])
 
