@@ -49,7 +49,7 @@ from .registry import LocalRegistry, RegistryError, plan_measure, view as local_
 from .runout import BackupLanes
 from .scale import SAVE_KINDS, ScaleSync, plan_save
 from .remote import API_VERSION, RemoteError, tag_from_json
-from .tag import KIND_QR, KIND_TYPE2, TECH_CAMERA, TECH_ISO14443A, Tag
+from .tag import KIND_QR, KIND_TYPE2, TECH_CAMERA, TECH_ISO14443A, Tag, normalize_color
 
 LOGGER = logging.getLogger(NAME)
 LANE_DATA_MODES = ("auto", "always", "off")
@@ -1999,6 +1999,9 @@ class LaneTagKlipper(object):
             material = str(fields.get("material") or "").strip()
             if not material:
                 raise error("NFC: give SPOOL=<id> or MATERIAL=")
+            if fields.get("color") and normalize_color(fields["color"]) is None:
+                # Written without it, the tag would say less than asked.
+                raise error("NFC: color must be RRGGBB (or #RGB), not %r" % fields["color"])
             data = tag_writer.SpoolData(
                 material=material, color=fields.get("color"),
                 brand=fields.get("brand") or "", name=fields.get("name") or "",

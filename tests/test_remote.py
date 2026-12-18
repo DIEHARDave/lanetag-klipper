@@ -338,7 +338,8 @@ class EndpointTest(unittest.TestCase):
         self.assertEqual(self.plugin.get_status(0)["write"]["state"], "failed")
         self.assertEqual(self.call("write_cancel"), {"cancelled": False})
         for bad in ({"material": "PLA", "nozzle_temp": "230"}, {"material": "PLA", "timeout": 1},
-                    {"material": "PLA", "format": "nfc"}, {}, {"material": 5}):
+                    {"material": "PLA", "format": "nfc"}, {}, {"material": 5},
+                    {"material": "PLA", "color": "ZZZ"}):
             with self.assertRaises(CommandError, msg=bad):
                 self.call("write", **bad)
         self.assertEqual(self.gcode.info, [])
