@@ -210,6 +210,22 @@ class PluginScaleTest(unittest.TestCase):
         self.assertIn("NFC: weighed 765 g: 544 g left of SUNLU PLA Grass Green (#50)", gcode.info)
         self.assertEqual(plugin.get_status(0)["scale"]["sent"]["spool_id"], 50)
 
+    def test_missed_status_reads_keep_the_scale(self):
+        plugin, _, _ = make_plugin()
+        reader = FakeScaleReader(status(765))
+        plugin._scale_tick(reader)
+        reader.scale = None
+        for _ in range(plugin.SCALE_MISSES):
+            plugin._scale_tick(reader)
+            self.assertEqual(plugin.scale.weight()[0], 765)
+        plugin._scale_tick(reader)
+        self.assertIsNone(plugin.scale.status)
+        reader.scale = status(700)
+        plugin._scale_tick(reader)
+        reader.scale = None
+        plugin._scale_tick(reader)
+        self.assertEqual(plugin.scale.weight()[0], 700)
+
     def test_spoolman_error_is_not_retried(self):
         plugin, gcode, _ = make_plugin()
         plugin.spoolman = FakeSpoolman(fail=True)

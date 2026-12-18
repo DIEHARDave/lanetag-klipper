@@ -579,6 +579,10 @@ class LaneTagKlipper(object):
     # How often the reader thread asks a Bluetooth bridge for the scales it
     # sees while none is connected (the scale page lists them).
     NEARBY_EVERY = 5.
+    # Scale status reads the bridge may miss in a row before the scale counts
+    # as gone.
+    SCALE_MISSES = 3
+    _scale_misses = 0
 
     def _bridge_opened(self, reader):
         """Reader thread, reader just opened: what the bridge is and its
@@ -601,6 +605,7 @@ class LaneTagKlipper(object):
 
     def _bridge_closed(self):
         self.scale.update(None)
+        self._scale_misses = 0
         self.bridge_info = None
         self.bridge_settings = None
         self.scale_nearby = []
@@ -611,6 +616,14 @@ class LaneTagKlipper(object):
         status = None
         if self.use_scale and getattr(reader, "scale_status", None) is not None:
             status = reader.scale_status()
+            # A bridge busy with its Bluetooth scale sometimes misses one
+            # answer: keep the last status through a few misses, so the
+            # scale page doesn't blink "no scale".
+            if status is None and self.scale.status is not None and self._scale_misses < self.SCALE_MISSES:
+                self._scale_misses += 1
+                status = self.scale.status
+            elif status is not None:
+                self._scale_misses = 0
         self.scale.update(status)
         now = time.monotonic()
         if (status is not None and status.get("source") == "bluetooth"
