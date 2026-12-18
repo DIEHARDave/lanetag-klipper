@@ -1,6 +1,6 @@
 #!/bin/bash
 # LaneTag for Klipper (lanetag-klipper) installer for the FLSun T1 / T1 Pro (formerly FLSUN_NFC).
-# FLSUN_Updater runs it (plugin lanetag-klipper); by hand, as the pi user:
+# DeltaKit Updater runs it (plugin lanetag-klipper); by hand, as the pi user:
 #
 #   cd ~ && git clone https://github.com/DIEHARDave/lanetag-klipper.git
 #   ~/lanetag-klipper/flsun/install.sh
@@ -95,7 +95,7 @@ done
 
 msg "Adding the Moonraker update manager entry"
 # Up to v0.9.0 the entry was [update_manager lanetag-nfc] in lanetag-nfc.conf
-# (FLSUN_Updater: plugin lanetag-nfc, now lanetag-klipper). A hand install
+# (DeltaKit Updater: plugin lanetag-nfc, now lanetag-klipper). A hand install
 # keeps that file's settings under the new name.
 if [ -f "${CONFIG_DIR}/lanetag-nfc.conf" ]; then
     if [ ! -f "${CONFIG_DIR}/lanetag-klipper.conf" ]; then

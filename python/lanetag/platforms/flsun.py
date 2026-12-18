@@ -1,5 +1,5 @@
 """FLSUN T1 / T1 Pro: the "klipper" platform (one toolhead, or AFC lanes
-with FLSUN_AFC) plus a guard for the T1's mainboard. Formerly FLSUN_NFC,
+with DeltaKit AFC) plus a guard for the T1's mainboard. Formerly FLSUN_NFC,
 whose section name [flsun_nfc] stayed up to v0.11; migrate_name moves an
 install to [lanetag_klipper] (flsun/lanetag_klipper.py).
 

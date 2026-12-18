@@ -14,7 +14,7 @@ AFC lane's backup is wiped (RUNOUT=NONE), so a choice made for one print
 never carries over to the next. A Klipper restart before the wipe still
 wipes: the pending wipe is kept in save_variables.
 
-Only real AFC takes backup lanes (zmod_afc_full, afc-kiln, FLSUN_AFC,
+Only real AFC takes backup lanes (zmod_afc_full, afc-kiln, DeltaKit AFC,
 U1_AFC). Zmod's own AFC panel without full AFC has a SET_RUNOUT that only
 says the backup is picked by type and color, and Kiln's IFS and the stock
 U1 match by type and color themselves: there the status says "available":

@@ -24,7 +24,7 @@ as one plugin:
 * **[Kiln OS](https://github.com/djvalic/kiln-os)** on the **Flashforge
   AD5X**.
 * **FLSUN T1 / T1 Pro** (formerly FLSUN_NFC), through
-  [FLSUN_Updater](https://github.com/DIEHARDave/deltakit-updater).
+  [DeltaKit Updater](https://github.com/DIEHARDave/deltakit-updater).
 * **[OpenCreator](https://opencreatorcfw.github.io/)** on the **Flashforge
   Creator 5 / 5 Pro**, as an `oc-plugin` plugin (AFC tool lanes). See
   [OpenCreator](#opencreator-creator-5--5-pro). New; not yet run on
@@ -214,9 +214,9 @@ To remove the plugin: `REMOVE_PLUGIN NAME=lanetag_klipper`, or
 
 ### FLSUN T1 / T1 Pro
 
-Turn on `lanetag-klipper` in FLSUN_Updater's PLUGINS window (or set
-`lanetag-klipper: yes` in `flsun_plugins.cfg`). It was FLSUN_NFC, then
-`lanetag-nfc`: where either is on, FLSUN_Updater's next run swaps it for
+Turn on `lanetag-klipper` in DeltaKit Updater's PLUGINS window (or set
+`lanetag-klipper: yes` in `deltakit_plugins.cfg`). It was FLSUN_NFC, then
+`lanetag-nfc`: where either is on, DeltaKit Updater's next run swaps it for
 lanetag-klipper by itself. Your own settings go in a `[lanetag_klipper]`
 section in `lanetag_klipper_user.cfg` next to `printer.cfg` (up to v0.11
 `[flsun_nfc]` in `flsun_nfc_user.cfg`, which the plugin renames). By hand,
@@ -424,7 +424,7 @@ its config changed):
 * **FLSUN T1:** `[include flsun_nfc.cfg]` becomes
   `[include lanetag_klipper.cfg]`, `flsun_nfc_user*.cfg` becomes
   `lanetag_klipper_user*.cfg` with `[lanetag_klipper]`, and both Klippers'
-  module links follow. `flsun/install.sh` (FLSUN_Updater runs it) does the
+  module links follow. `flsun/install.sh` (DeltaKit Updater runs it) does the
   same and renames the udev rules.
 * **Other Klipper printers:** `[include ff_nfc.cfg]` and `[ff_nfc]` in the
   config folder's `.cfg` files, the config link and the module link.
@@ -461,7 +461,7 @@ v0.9.1 it is `lanetag-klipper` everywhere. What changes by itself:
   `lanetag-klipper`, broke `ENABLE_PLUGIN name=ff_nfc` ("not found") and
   the install step after updates. v0.11 named it back `ff_nfc`; from
   v0.12.0 entry and folder are both `lanetag_klipper` (see above).
-* **FLSUN T1:** FLSUN_Updater swaps the `lanetag-nfc` plugin for
+* **FLSUN T1:** DeltaKit Updater swaps the `lanetag-nfc` plugin for
   `lanetag-klipper` at its next run, with your settings.
 * **Other Klipper printers:** run `klipper/install.sh` again after the
   update. It renames `lanetag-nfc.conf` to `lanetag-klipper.conf` and the
@@ -899,7 +899,7 @@ something changes them again, as its own color window does.
 
 #### Backup lanes for one print (full AFC)
 
-On a printer with full AFC (zmod_afc_full, KILN_AFC, FLSUN_AFC, U1_AFC), the
+On a printer with full AFC (zmod_afc_full, KILN_AFC, DeltaKit AFC, U1_AFC), the
 export window can also pick a backup lane for each lane the print uses. It
 writes AFC lane names:
 
