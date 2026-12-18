@@ -46,6 +46,7 @@ from .decoders.ndef import text_message, type2_image
 from .platforms import make_platform, option_default
 from .pressure_advance import PressureAdvance
 from .runout import BackupLanes
+from .scale import ScaleSync
 from .remote import API_VERSION, RemoteError, tag_from_json
 from .tag import KIND_QR, KIND_TYPE2, TECH_CAMERA, TECH_ISO14443A, Tag
 
@@ -92,6 +93,10 @@ class Scan(object):
         self.spool = None            # Spoolman spool dict
         self.spoolman_note = ""      # why there is no spool, for the prompt
         self.time = time.time()
+        # What the printer did with the scan (_handle_scan's outcome), None
+        # until then. A scale weight goes to Spoolman on its own only for a
+        # scan that was taken ("prompt" or "assigned").
+        self.outcome = None
 
     @property
     def uid(self):
@@ -205,6 +210,17 @@ class LaneTagKlipper(object):
                                                   minval=100, maxval=10000)
         self.beep_error_duration = config.getfloat("beep_error_duration", 0.6,
                                                    minval=0.05, maxval=2.)
+        # A LaneTag Bridge with a scale (lanetag-bridge): a scanned spool's
+        # weight goes to Spoolman (scale.py).
+        self.use_scale = config.getboolean("scale", True)
+        self.scale = ScaleSync(
+            auto_send=config.getboolean("scale_auto_send", True),
+            min_weight=config.getint("scale_min_weight", 50, minval=1),
+            window=config.getfloat("scale_send_window", 120., minval=5.))
+        # NFC_SCALE_TARE / _CALIBRATE / NFC_WEIGH for the reader thread,
+        # which owns the serial port: [(kind, arg, completion)].
+        self._scale_jobs = []
+        self._scale_lock = threading.Lock()
         self.scan_gcode = config.get("scan_gcode", "").strip()
         self.scan_error_gcode = config.get("scan_error_gcode", "").strip()
         moonraker_url = config.get("moonraker_url", "http://127.0.0.1:7125")
@@ -283,6 +299,11 @@ class LaneTagKlipper(object):
                               " [FORMAT=auto|openspool|openprinttag] [TIMEOUT=<s>]"
                               " (Snapmaker U1: SLOT=<n>)"),
                 ("NFC_WRITE_CANCEL", "Stop waiting for a tag to write"),
+                ("NFC_WEIGH", "Send the weight on the reader's scale to Spoolman for the"
+                              " last scanned spool"),
+                ("NFC_SCALE_TARE", "Zero the reader's scale (empty pan)"),
+                ("NFC_SCALE_CALIBRATE", "Calibrate the reader's load cell: put a known weight"
+                                        " on it, then NFC_SCALE_CALIBRATE GRAMS=<weight>"),
                 ("NFC_ENABLE", "Resume handling scanned tags"),
                 ("NFC_DISABLE", "Ignore scanned tags until NFC_ENABLE")):
             self.gcode.register_command(cmd, getattr(self, "cmd_" + cmd), desc=desc)
@@ -499,6 +520,7 @@ class LaneTagKlipper(object):
                 LOGGER.warning("lanetag_klipper: reader lost: %s", exc)
                 reader.close()
                 reader = None
+                self.scale.update(None)
                 self._post(self._reader_changed, "searching", "", str(exc))
                 continue
             except Exception:
@@ -519,9 +541,99 @@ class LaneTagKlipper(object):
             elif tag is not None:
                 scan = self._process(tag)
                 self._post(self._handle_scan, scan)
+            try:
+                self._scale_tick(reader)
+            except ReaderError as exc:
+                LOGGER.warning("lanetag_klipper: reader lost: %s", exc)
+                reader.close()
+                reader = None
+                self.scale.update(None)
+                self._post(self._reader_changed, "searching", "", str(exc))
+                continue
             self._rescan.wait(self.poll_interval)
+        self.scale.update(None)
+        self._fail_scale_jobs("the reader is gone")
         if reader is not None:
             reader.close()
+
+    # Scale (reader thread) --------------------------------------------------
+
+    def _scale_tick(self, reader):
+        """Reader thread, after each poll: read the bridge's scale, run the
+        scale commands waiting, and send a scanned spool's weight."""
+        status = None
+        if self.use_scale and getattr(reader, "scale_status", None) is not None:
+            status = reader.scale_status()
+        self.scale.update(status)
+        with self._scale_lock:
+            jobs, self._scale_jobs = self._scale_jobs, []
+        for kind, arg, completion in jobs:
+            if kind == "weigh":
+                result = self._weigh(self.last, manual=True)
+            elif status is None:
+                result = "the reader has no scale"
+            else:
+                result = reader.scale_command({"tare": True} if kind == "tare" else {"calibrate": arg})
+            self.reactor.async_complete(completion, result)
+        if jobs:
+            return
+        scan = self.last
+        if scan is not None and scan.outcome in ("prompt", "assigned") and self.scale.due(scan) is not None:
+            self._weigh(scan)
+
+    def _weigh(self, scan, manual=False):
+        """Reader thread: send the settled weight on the pan to Spoolman as
+        scan's spool. Returns "" or why not (NFC_WEIGH)."""
+        if manual:
+            grams, why = self.scale.manual(scan)
+            if grams is None:
+                return why
+        else:
+            grams = self.scale.due(scan)
+            if grams is None:
+                return ""
+        spool_id = scan.spool["id"]
+        try:
+            spool = self.spoolman.measure_spool(spool_id, grams)
+        except SpoolmanError as exc:
+            message = "weight not sent: %s" % exc
+            self.scale.record(scan, grams, False, message, spool_id)
+            if manual:
+                return message      # NFC_WEIGH reports it
+            self._post(self._weighed, message, False)
+            return ""
+        scan.spool = spool
+        left = spool.get("remaining_weight")
+        message = "weighed %d g: %s left of %s (#%d)" % (
+            grams, "%d g" % round(left) if isinstance(left, (int, float)) else "?",
+            spool_title(spool), spool_id)
+        self.scale.record(scan, grams, True, message, spool_id)
+        self._post(self._weighed, message, True)
+        return ""
+
+    def _weighed(self, message, ok):
+        self.gcode.respond_info("NFC: %s" % message)
+        self._signal(ok)
+
+    def _fail_scale_jobs(self, why):
+        with self._scale_lock:
+            jobs, self._scale_jobs = self._scale_jobs, []
+        for kind, arg, completion in jobs:
+            self.reactor.async_complete(completion, why)
+
+    def _scale_job(self, kind, arg=None):
+        """G-code: have the reader thread run a scale command and wait for
+        it while the reactor keeps running."""
+        if self._thread is None or self.reader_state != "connected":
+            raise self.printer.command_error("NFC: no reader connected")
+        if self.scale.status is None and kind != "weigh":
+            raise self.printer.command_error("NFC: the reader has no scale")
+        completion = self.reactor.completion()
+        with self._scale_lock:
+            self._scale_jobs.append((kind, arg, completion))
+        error = completion.wait(self.reactor.monotonic() + 15., "the reader did not answer")
+        if error:
+            raise self.printer.command_error("NFC: %s" % error)
 
     def _tag_writer(self, session, tag):
         """Reader thread, card selected: write the waiting job onto it."""
@@ -824,6 +936,7 @@ class LaneTagKlipper(object):
         "error"; messages collects what a direct assignment reported.
         Beeps (or runs scan_gcode / scan_error_gcode) on the outcome."""
         outcome = self._route_scan(scan, run_gcode, slot, messages)
+        scan.outcome = outcome
         if outcome != "disabled":
             self._signal(outcome in ("prompt", "assigned"), run_gcode)
         return outcome
@@ -1265,6 +1378,9 @@ class LaneTagKlipper(object):
                 pa_line += ("\n  This printer has no pressure advance calibration"
                             " LaneTag for Klipper can read")
             lines.append(pa_line)
+        scale_line = self.scale.describe()
+        if scale_line:
+            lines.append(scale_line)
         if self.last is not None:
             age = time.time() - self.last.time
             lines.append("Last scan (%s), %ds ago: %s" % (self.last.source(), age, self.last.title()))
@@ -1600,6 +1716,18 @@ class LaneTagKlipper(object):
         except Exception as exc:
             self.gcode.respond_info("NFC: reading the new tag failed: %s" % exc)
 
+    def cmd_NFC_WEIGH(self, gcmd):
+        self._scale_job("weigh")
+
+    def cmd_NFC_SCALE_TARE(self, gcmd):
+        self._scale_job("tare")
+        gcmd.respond_info("NFC: scale zeroed")
+
+    def cmd_NFC_SCALE_CALIBRATE(self, gcmd):
+        grams = gcmd.get_float("GRAMS", above=0.)
+        self._scale_job("calibrate", grams)
+        gcmd.respond_info("NFC: scale calibrated with %g g" % grams)
+
     def cmd_NFC_ENABLE(self, gcmd):
         self.enabled = True
         gcmd.respond_info("NFC: scanning enabled")
@@ -1844,6 +1972,10 @@ class LaneTagKlipper(object):
             # AFC backup lanes (runout.py): whether the export window may
             # offer them, and each lane's current backup.
             "backup_lanes": self.backup_lanes.get_status(),
+            # The reader's scale (a LaneTag Bridge with one), None without:
+            # source, state, device, grams, settled, sent (the last weight
+            # sent to Spoolman: grams, ok, message, spool_id, time).
+            "scale": self.scale.summary(),
         }
 
 

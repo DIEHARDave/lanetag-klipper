@@ -1,0 +1,198 @@
+"""The scale on a LaneTag Bridge: when a scanned spool's weight goes to
+Spoolman (scale.py), the bridge's scale commands (readers/pn532.py), and the
+plugin's reader-thread side."""
+
+import json
+import unittest
+
+from helpers import text_record, type2_tag
+
+from lanetag.readers import pn532
+from lanetag.scale import ScaleSync
+from lanetag.spoolman import SpoolmanError
+
+from test_plugin import make_plugin
+from test_readers import FakePort, pn532_frame
+
+
+class FakeScan(object):
+    def __init__(self, spool_id=50, at=1000.):
+        self.spool = {"id": spool_id} if spool_id else None
+        self.spoolman_note = "not in Spoolman"
+        self.time = at
+
+
+def status(grams, settled=True, moves=0, state="connected"):
+    return {"source": "hx711", "state": state, "device": "HX711", "grams": grams,
+            "settled": settled, "moves": moves}
+
+
+class ScaleSyncTest(unittest.TestCase):
+    def test_first_settled_weight_after_a_scan(self):
+        sync = ScaleSync()
+        scan = FakeScan()
+        sync.update(status(765, settled=False))
+        self.assertIsNone(sync.due(scan, 1001.))
+        sync.update(status(30))                               # a hand, not a spool
+        self.assertIsNone(sync.due(scan, 1001.))
+        sync.update(status(765))
+        self.assertEqual(sync.due(scan, 1001.), 765)
+        self.assertIsNone(sync.due(scan, 1200.))              # after the window
+
+    def test_sent_once_then_again_on_change(self):
+        sync = ScaleSync()
+        scan = FakeScan()
+        sync.update(status(765, moves=4))
+        sync.record(scan, 765, True, "ok", 50)
+        sync.update(status(766, moves=4))
+        self.assertIsNone(sync.due(scan, 1001.))
+        sync.update(status(740, moves=6))
+        self.assertEqual(sync.due(scan, 1001.), 740)
+
+    def test_spool_left_on_the_pan_is_not_the_next_scan(self):
+        sync = ScaleSync()
+        first, second = FakeScan(50), FakeScan(51, at=1010.)
+        sync.update(status(765, moves=4))
+        sync.record(first, 765, True, "ok", 50)
+        self.assertIsNone(sync.due(second, 1011.))
+        sync.update(status(812, moves=7))                     # lifted and swapped
+        self.assertEqual(sync.due(second, 1011.), 812)
+
+    def test_no_spool_or_auto_send_off(self):
+        sync = ScaleSync()
+        sync.update(status(765))
+        self.assertIsNone(sync.due(FakeScan(None), 1001.))
+        self.assertIsNone(ScaleSync(auto_send=False).due(FakeScan(), 1001.))
+
+    def test_manual_reasons(self):
+        sync = ScaleSync()
+        self.assertEqual(sync.manual(None)[1], "scan a spool's tag first")
+        self.assertIn("no Spoolman spool", sync.manual(FakeScan(None))[1])
+        self.assertEqual(sync.manual(FakeScan())[1], "the reader has no scale")
+        sync.update({"source": "bluetooth", "state": "searching", "moves": 0})
+        self.assertEqual(sync.manual(FakeScan())[1], "the scale is searching")
+        sync.update({"source": "bluetooth", "state": "connected", "needs_zero": True, "moves": 0})
+        self.assertIn("NFC_SCALE_TARE", sync.manual(FakeScan())[1])
+        sync.update(status(765, settled=False))
+        self.assertEqual(sync.manual(FakeScan())[1], "the weight has not settled yet")
+        sync.update(status(765))
+        self.assertEqual(sync.manual(FakeScan()), (765, ""))
+
+    def test_summary(self):
+        sync = ScaleSync()
+        self.assertIsNone(sync.summary())
+        sync.update({"source": "off", "state": "off"})
+        self.assertIsNone(sync.summary())
+        sync.update(status(765, moves=3))
+        sync.record(FakeScan(), 765, True, "weighed 765 g", 50, now=5.)
+        self.assertEqual(sync.summary(), {
+            "source": "hx711", "state": "connected", "device": "HX711", "grams": 765, "settled": True,
+            "sent": {"grams": 765, "ok": True, "message": "weighed 765 g", "spool_id": 50, "time": 5.}})
+        self.assertIn("765 g", sync.describe())
+
+
+def bridge_info(protocol=2, flags=0x02, text="firmware=0.2.0;board=esp32c3;reader=PN532 v1.6 (I2C);scale=hx711"):
+    return pn532_frame(b"\xf1RFIDNFC2USB" + bytes([protocol, 1, flags]) + text.encode())
+
+
+class BridgeReaderTest(unittest.TestCase):
+    def reader(self, replies):
+        reader = pn532.Pn532Reader("/dev/ttyACM0")
+        reader.chip = pn532.Pn532(FakePort([pn532._ACK + r for r in replies]))
+        return reader
+
+    def test_bridge_with_scale(self):
+        weight = json.dumps(status(765)).encode()
+        reader = self.reader([bridge_info(), pn532_frame(b"\xfd" + weight), pn532_frame(b"\xff\x00"),
+                              pn532_frame(b"\xff\x01wait a second for the readings")])
+        reader.bridge = reader._bridge_info()
+        self.assertEqual(reader.bridge["protocol"], 2)
+        self.assertEqual(reader.bridge["scale"], "hx711")
+        self.assertTrue(reader.has_scale())
+        self.assertEqual(reader.scale_status()["grams"], 765)
+        self.assertEqual(reader.scale_command({"tare": True}), "")
+        self.assertEqual(reader.scale_command({"calibrate": 500}), "wait a second for the readings")
+        self.assertEqual(reader.chip.port.written[-1][7:-2], b'{"calibrate": 500}')
+
+    def test_bridge_without_scale_or_old_firmware(self):
+        reader = self.reader([bridge_info(flags=0)])
+        reader.bridge = reader._bridge_info()
+        self.assertFalse(reader.has_scale())
+        self.assertIsNone(reader.scale_status())
+        reader = self.reader([bridge_info(protocol=1, flags=0x02)])
+        reader.bridge = reader._bridge_info()
+        self.assertFalse(reader.has_scale())
+
+    def test_plain_pn532(self):
+        reader = self.reader([b"\x00\x00\xff\x01\xff\x7f\x81\x00"])   # syntax error
+        self.assertIsNone(reader._bridge_info())
+        self.assertIsNone(reader.scale_status())
+
+
+class FakeScaleReader(object):
+    def __init__(self, scale):
+        self.scale = scale
+        self.commands = []
+
+    def scale_status(self):
+        return self.scale
+
+    def scale_command(self, command):
+        self.commands.append(command)
+        return ""
+
+
+class FakeSpoolman(object):
+    def __init__(self, fail=False):
+        self.measured = []
+        self.fail = fail
+
+    def measure_spool(self, spool_id, grams):
+        if self.fail:
+            raise SpoolmanError("Spoolman: HTTP 404")
+        self.measured.append((spool_id, grams))
+        return {"id": spool_id, "remaining_weight": grams - 221.,
+                "filament": {"name": "Grass Green", "material": "PLA", "vendor": {"name": "SUNLU"}}}
+
+
+class PluginScaleTest(unittest.TestCase):
+    def scan(self, plugin, spool_id=50):
+        scan = plugin._process(type2_tag(text_record("PLA:00FF00")))
+        scan.spool = {"id": spool_id}
+        plugin._handle_scan(scan)
+        return scan
+
+    def test_scanned_spool_weighed(self):
+        plugin, gcode, _ = make_plugin()
+        plugin.spoolman = FakeSpoolman()
+        reader = FakeScaleReader(status(765, settled=False))
+        plugin._scale_tick(reader)
+        scan = self.scan(plugin)
+        self.assertIn(scan.outcome, ("prompt", "assigned"))
+        plugin._scale_tick(reader)
+        self.assertEqual(plugin.spoolman.measured, [])
+        reader.scale = status(765)
+        plugin._scale_tick(reader)
+        plugin._scale_tick(reader)
+        self.assertEqual(plugin.spoolman.measured, [(50, 765)])
+        self.assertIn("NFC: weighed 765 g: 544 g left of SUNLU PLA Grass Green (#50)", gcode.info)
+        self.assertEqual(plugin.get_status(0)["scale"]["sent"]["spool_id"], 50)
+
+    def test_spoolman_error_is_not_retried(self):
+        plugin, gcode, _ = make_plugin()
+        plugin.spoolman = FakeSpoolman(fail=True)
+        reader = FakeScaleReader(status(765))
+        self.scan(plugin)
+        plugin._scale_tick(reader)
+        plugin._scale_tick(reader)
+        self.assertEqual([m for m in gcode.info if "weight not sent" in m],
+                         ["NFC: weight not sent: Spoolman: HTTP 404"])
+
+    def test_no_scale(self):
+        plugin, _, _ = make_plugin()
+        plugin._scale_tick(object())
+        self.assertIsNone(plugin.get_status(0)["scale"])
+
+
+if __name__ == "__main__":
+    unittest.main()

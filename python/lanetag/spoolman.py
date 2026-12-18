@@ -178,6 +178,15 @@ class Spoolman(object):
             raise SpoolmanError("Spoolman has no spool %s" % spool_id)
         return spool
 
+    def measure_spool(self, spool_id, grams):
+        """Tell Spoolman the spool weighs grams with its empty spool (what a
+        scale shows); Spoolman takes the empty spool's weight off and keeps
+        the rest as the remaining filament. Returns the updated spool."""
+        spool = self.request("PUT", "/v1/spool/%d/measure" % int(spool_id), body={"weight": grams})
+        if not isinstance(spool, dict) or "id" not in spool:
+            raise SpoolmanError("Spoolman did not take the weight of spool %s" % spool_id)
+        return spool
+
     def find_spool_by_uid(self, uid):
         uid = normalize_uid(uid)
         spools = self.request("GET", "/v1/spool", {"allow_archived": "false"}) or []

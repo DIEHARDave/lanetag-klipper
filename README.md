@@ -1038,6 +1038,48 @@ an AD5X with Zmod, and on a PC this driver decoded an OpenSpool NTAG216
 through it. The RC522 and PN5180 through the bridge have not been run on
 hardware yet.
 
+### Scale on the USB bridge
+
+A LaneTag Bridge (firmware 0.2.0 or later) can also read a scale next to
+the reader: a load cell through an HX711, or a Bluetooth kitchen scale on
+an ESP32 board with Bluetooth. Set the scale up on the bridge with its
+`bridgectl.py` (see the bridge's README); LaneTag for Klipper finds it
+through the reader, with nothing to configure.
+
+Scan a spool's tag, then set the spool on the scale. The first settled
+weight within two minutes of the scan goes to Spoolman as that spool's
+weight with its empty spool (`PUT /spool/{id}/measure`); Spoolman takes
+the empty spool's weight off and keeps the rest as the filament left. The
+console says so (`NFC: weighed 765 g: 544 g left of SUNLU PLA Grass Green
+(#50)`) and the printer beeps. Rules, as on LaneTag Station Wi-Fi:
+
+- Only a scan the printer took (a slot prompt or an assignment), with a
+  Spoolman spool. Under 50 g is a hand, not a spool.
+- The weight is sent again when it changes by 2 g or more (the spool set
+  down again).
+- A spool left on the scale from the last weighing isn't taken for the
+  next scanned one: lift it off first.
+- Nothing goes to Spoolman on its own while printing, unless
+  `scan_while_printing` is on.
+
+The reader needs no Wi-Fi; the printer reaches Spoolman through Moonraker
+as for every other Spoolman call.
+
+| Option | Default | |
+|---|---|---|
+| `scale` | `True` | Use the bridge's scale. |
+| `scale_auto_send` | `True` | Send the weight on its own; `False`: only with `NFC_WEIGH`. |
+| `scale_min_weight` | `50` | Grams; less is not a spool. |
+| `scale_send_window` | `120` | Seconds after a scan in which a weight is sent on its own. |
+
+Commands: `NFC_WEIGH` (send the weight now), `NFC_SCALE_TARE` (empty pan),
+`NFC_SCALE_CALIBRATE GRAMS=<weight>` (HX711, with that weight on the pan).
+`NFC_STATUS` shows the scale and the last weight sent; the status object
+has it under `scale`.
+
+**Status:** tested against a fake bridge and a fake Spoolman only. Not yet
+run with a real scale on a bridge.
+
 (The thin SPI bridge protocol in [docs/pn5180-bridge.md](docs/pn5180-bridge.md),
 where LaneTag for Klipper's own PN5180 and RC522 drivers do the chip work, has no
 firmware. LaneTag Bridge covers the same chips.)
@@ -1169,6 +1211,8 @@ the Spoolman lookup and the slot prompt.
 | `NFC_QR_SCAN [TIME=<s>]` | Read a Spoolman QR label with the printer camera (the `SCAN_QR_LABEL` macro runs this). |
 | `NFC_QR_CANCEL` | Stop looking for a QR label. |
 | `NFC_ENABLE` / `NFC_DISABLE` | Resume or ignore scans. |
+| `NFC_WEIGH` | Send the weight on the reader's scale to Spoolman for the last scanned spool ([Scale on the USB bridge](#scale-on-the-usb-bridge)). |
+| `NFC_SCALE_TARE` / `NFC_SCALE_CALIBRATE GRAMS=<weight>` | Zero the reader's scale (pan empty); calibrate a load cell with a known weight on it. |
 | `NFC_SCREEN CLIENT=<name> LEASE=<s>` | For a printer screen that draws its own slot picker, such as [LaneTag for HelixScreen](https://github.com/DIEHARDave/lanetag-helixscreen). While the lease lasts, no slot prompt goes to Mainsail or Fluidd. The screen renews it; when it runs out, the prompt goes to the web UI again, also for a tag already waiting. `LEASE=0` ends it. Screens renew through the `lanetag_klipper/screen` endpoint instead ([docs/remote-api.md](docs/remote-api.md)), so the renewals stay out of the console. |
 | `NFC_WRITE SPOOL=<id>` / `MATERIAL= COLOR= BRAND= NAME= [NOZZLE_TEMP= BED_TEMP= WEIGHT=]` `[FORMAT=auto\|openspool\|openprinttag] [TIMEOUT=60] [FORCE=1]` | Write a Spoolman spool, or the given filament, to the next tag on the reader. NTAG gets OpenSpool; an ISO 15693 tag (ICODE SLIX2) gets OpenPrintTag unless `FORMAT=openspool`. The same images LaneTag Station Wi-Fi writes. Only blank, OpenSpool, OpenPrintTag and Spoolman tags are overwritten; vendor (Bambu, Creality, ...), locked and unformatted tags are refused, and the write waits for another tag. `FORCE=1` also overwrites vendor data on an NTAG or ISO 15693 tag (Elegoo, Anycubic, TigerTag, plain text, ...) and clears the rest of the tag, so the vendor's printer no longer reads its old data; that data is lost. MIFARE Classic tags (Bambu, Creality, Snapmaker, Qidi) are never written. On the Snapmaker U1, add `SLOT=1..4`: it writes the tag on that toolhead's spool, trying again until `TIMEOUT` while you turn the spool so its tag faces the reader; a loaded toolhead then reads the new tag. Not while printing. |
 | `NFC_WRITE_CANCEL` | Stop waiting for a tag to write. |

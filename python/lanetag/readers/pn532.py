@@ -6,6 +6,7 @@ ISO 15693 (OpenPrintTag) tags; use a PN5180 or an ACR1552U for those.
 PN532 boards must be switched to HSU/UART mode (both DIP switches off on
 the common red and blue boards)."""
 
+import json
 import logging
 import time
 
@@ -28,6 +29,15 @@ CMD_IN_DATA_EXCHANGE = 0x40
 CMD_IN_COMMUNICATE_THRU = 0x42
 CMD_IN_LIST_PASSIVE_TARGET = 0x4A
 CMD_IN_RELEASE = 0x52
+
+# LaneTag Bridge (lanetag-bridge) commands: a real PN532 answers them with a
+# syntax error. The bridge's docs/protocol.md describes them.
+CMD_BRIDGE_INFO = 0xF0
+CMD_SCALE_STATUS = 0xFC
+CMD_SCALE_CONTROL = 0xFE
+BRIDGE_MAGIC = b"RFIDNFC2USB"
+# BridgeInfo flag: a scale is set up on the bridge (protocol 2 and later).
+BRIDGE_HAS_SCALE = 0x02
 
 MIFARE_READ = 0x30
 NTAG_WRITE = 0xA2
@@ -174,6 +184,8 @@ class Pn532Reader(Reader):
         self._present = None
         self._misses = 0
         self._failures = 0
+        # A LaneTag Bridge: its BridgeInfo fields, None for a plain PN532.
+        self.bridge = None
 
     def open(self):
         self.port = make_port(self.path, self.baud)
@@ -192,6 +204,60 @@ class Pn532Reader(Reader):
             self.close()
             raise Pn532LinkError(str(exc))
         self.name = "PN532 v%s on %s" % (self.firmware, self.path)
+        self.bridge = self._bridge_info()
+        if self.bridge is not None:
+            self.name = "LaneTag Bridge %s (%s) on %s" % (
+                self.bridge.get("firmware", "?"), self.bridge.get("reader") or "no reader chip", self.path)
+
+    def _bridge_info(self):
+        """The LaneTag Bridge's BridgeInfo as a dict ("protocol", "flags",
+        "firmware", "board", "reader", "scale", ...), or None for a PN532."""
+        try:
+            data = self.chip.command(CMD_BRIDGE_INFO, timeout=0.3)
+        except Pn532Error:
+            return None
+        if not data.startswith(BRIDGE_MAGIC) or len(data) < len(BRIDGE_MAGIC) + 3:
+            return None
+        rest = data[len(BRIDGE_MAGIC):]
+        info = {}
+        for item in rest[3:].decode("ascii", "replace").split(";"):
+            if "=" in item:
+                key, value = item.split("=", 1)
+                info[key] = value
+        info["protocol"] = bytearray(rest)[0]
+        info["flags"] = bytearray(rest)[2]
+        return info
+
+    def has_scale(self):
+        """The bridge has a scale set up (an HX711 or a Bluetooth scale)."""
+        return bool(self.bridge and self.bridge.get("protocol", 0) >= 2
+                    and self.bridge.get("flags", 0) & BRIDGE_HAS_SCALE)
+
+    def scale_status(self):
+        """The bridge's scale: {"state", "grams", "settled", "moves", ...}
+        (lanetag-bridge docs/protocol.md, FC), or None without a scale."""
+        if not self.has_scale():
+            return None
+        try:
+            return json.loads(self.chip.command(CMD_SCALE_STATUS, timeout=0.5).decode("utf-8"))
+        except Pn532Error as exc:
+            LOGGER.debug("lanetag_klipper: scale status: %s", exc)
+            return None
+        except ValueError:
+            return None
+
+    def scale_command(self, command):
+        """Tare ({"tare": True}) or calibrate ({"calibrate": grams}) the
+        bridge's scale. Returns "" or the bridge's reason for refusing."""
+        if not self.has_scale():
+            return "the reader has no scale"
+        try:
+            resp = self.chip.command(CMD_SCALE_CONTROL, json.dumps(command).encode("utf-8"), timeout=3.0)
+        except Pn532Error as exc:
+            return str(exc)
+        if not resp:
+            return "no answer from the bridge"
+        return "" if bytearray(resp)[0] == 0 else resp[1:].decode("utf-8", "replace")
 
     def close(self):
         if self.port is not None:
