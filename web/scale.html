@@ -44,6 +44,8 @@ td:last-child { text-align:right; }
 .warn { color:#ffb74d; }
 .hidden { display:none !important; }
 label { display:inline-flex; gap:6px; align-items:center; }
+footer { max-width:860px; margin:0 auto; padding:4px 16px 24px; color:var(--dim); font-size:13px; text-align:center; }
+footer a { color:var(--accent); }
 </style>
 </head>
 <body>
@@ -119,6 +121,10 @@ label { display:inline-flex; gap:6px; align-items:center; }
     <p class="hint" id="options"></p>
   </section>
 </main>
+<footer>
+  Made by DIEHARDave &middot;
+  <a href="https://projects.die-hard.net/lanetag" target="_blank" rel="noopener">LaneTag on DIEHARDave's Workshop</a>
+</footer>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
