@@ -7,6 +7,8 @@ set -e
 CONFIG_DIR="${HOME}/printer_data/config"
 PRINTER_CFG="${CONFIG_DIR}/printer.cfg"
 MOONRAKER_CONF="${CONFIG_DIR}/moonraker.conf"
+MOONRAKER_DIR="${HOME}/moonraker"
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 msg() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 
@@ -32,6 +34,10 @@ msg "Removing the Moonraker settings"
 # lanetag-nfc.conf: the name up to v0.9.0.
 sed -i -e '/^\[include lanetag-klipper\.conf\]/d' -e '/^\[include lanetag-nfc\.conf\]/d' "$MOONRAKER_CONF"
 rm -f "${CONFIG_DIR}/lanetag-klipper.conf" "${CONFIG_DIR}/lanetag-nfc.conf"
+
+msg "Removing the scale page from Moonraker"
+sh "${REPO_DIR}/moonraker/link.sh" remove "$MOONRAKER_DIR" "$MOONRAKER_CONF" lanetag-web.conf "$CONFIG_DIR" || true
+rm -f "${CONFIG_DIR}/lanetag-web.conf"
 
 msg "Restarting Moonraker and Klipper"
 sudo systemctl restart moonraker

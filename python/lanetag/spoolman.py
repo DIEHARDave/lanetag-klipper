@@ -187,6 +187,18 @@ class Spoolman(object):
             raise SpoolmanError("Spoolman did not take the weight of spool %s" % spool_id)
         return spool
 
+    def patch_spool(self, spool_id, fields):
+        spool = self.request("PATCH", "/v1/spool/%d" % int(spool_id), body=fields)
+        if not isinstance(spool, dict) or "id" not in spool:
+            raise SpoolmanError("Spoolman did not update spool %s" % spool_id)
+        return spool
+
+    def patch_filament(self, filament_id, fields):
+        filament = self.request("PATCH", "/v1/filament/%d" % int(filament_id), body=fields)
+        if not isinstance(filament, dict) or "id" not in filament:
+            raise SpoolmanError("Spoolman did not update filament %s" % filament_id)
+        return filament
+
     def find_spool_by_uid(self, uid):
         uid = normalize_uid(uid)
         spools = self.request("GET", "/v1/spool", {"allow_archived": "false"}) or []

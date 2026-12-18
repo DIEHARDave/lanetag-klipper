@@ -10,13 +10,14 @@
 # rule and the service restarts. Running it again is safe.
 #
 # Environment: PRINTER_DATA (default ~/printer_data), KLIPPER_DIR (default
-# ~/klipper).
+# ~/klipper), MOONRAKER_DIR (default ~/moonraker).
 
 set -e
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PRINTER_DATA="${PRINTER_DATA:-${HOME}/printer_data}"
 KLIPPER_DIR="${KLIPPER_DIR:-${HOME}/klipper}"
+MOONRAKER_DIR="${MOONRAKER_DIR:-${HOME}/moonraker}"
 CONFIG_DIR="${PRINTER_DATA}/config"
 PRINTER_CFG="${CONFIG_DIR}/printer.cfg"
 MOONRAKER_CONF="${CONFIG_DIR}/moonraker.conf"
@@ -101,6 +102,12 @@ if ! grep -q '^\[include lanetag-klipper\.conf\]' "$MOONRAKER_CONF"; then
     printf '\n[include lanetag-klipper.conf]\n' >> "$MOONRAKER_CONF"
 fi
 
+msg "Adding the scale page to Moonraker (/server/lanetag/scale)"
+ln -sfn "${REPO_DIR}/moonraker/lanetag-web.conf" "${CONFIG_DIR}/lanetag-web.conf"
+[ -f "${MOONRAKER_CONF}.lanetag_klipper.bak" ] || cp "$MOONRAKER_CONF" "${MOONRAKER_CONF}.lanetag_klipper.bak"
+sh "${REPO_DIR}/moonraker/link.sh" install "$MOONRAKER_DIR" "$MOONRAKER_CONF" lanetag-web.conf \
+    || warn "the scale page was not added (tags work without it); set MOONRAKER_DIR and run install.sh again"
+
 # The screen plugin, once, if HelixScreen is here (see install-screen.sh).
 sh "${REPO_DIR}/install-screen.sh" "$CONFIG_DIR" || true
 
@@ -114,4 +121,5 @@ case "$state" in
 esac
 
 msg "Done. Plug in a reader and run NFC_STATUS in the console."
+echo "    The scale page (LaneTag Bridge with a scale): http://<printer>/server/lanetag/scale"
 echo "    A new group membership (dialout, plugdev) needs a reboot before Klipper has it."

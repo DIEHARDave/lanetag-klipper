@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LaneTag scale</title>
+<!-- LaneTag for Klipper's scale page, served by Moonraker's lanetag_web
+     component at /server/lanetag/scale. It talks to LaneTag for Klipper
+     through Moonraker: POST /printer/lanetag_klipper/scale (README:
+     "Scale page"). While it is open, weights go to Spoolman only when a
+     button here asks (hold). -->
+<style>
+:root { color-scheme: dark; --bg:#121212; --card:#1e1e1e; --line:#2e2e2e; --text:#e6e6e6;
+  --dim:#9a9a9a; --accent:#f57c00; --ok:#43a047; --bad:#e53935; }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 system-ui, sans-serif; }
+header { padding:16px 20px; border-bottom:1px solid var(--line); display:flex; gap:12px; align-items:baseline; flex-wrap:wrap; }
+header h1 { margin:0; font-size:20px; }
+header .sub { color:var(--dim); font-size:13px; }
+main { max-width:860px; margin:0 auto; padding:16px; display:grid; gap:16px; }
+section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; }
+section h2 { margin:0 0 10px; font-size:16px; }
+.weight { font-size:56px; font-weight:600; letter-spacing:-1px; }
+.weight small { font-size:20px; color:var(--dim); font-weight:400; }
+.state { color:var(--dim); }
+.row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:10px; }
+button { background:#2c2c2c; color:var(--text); border:1px solid #444; border-radius:8px; padding:9px 14px; font:inherit; cursor:pointer; }
+button:hover:not(:disabled) { border-color:var(--accent); }
+button.main { background:var(--accent); border-color:var(--accent); color:#111; font-weight:600; }
+button:disabled { opacity:.45; cursor:default; }
+input, select { background:#151515; color:var(--text); border:1px solid #444; border-radius:6px; padding:7px 9px; font:inherit; }
+input[type=number] { width:96px; }
+table { border-collapse:collapse; width:100%; }
+td { padding:5px 0; border-bottom:1px solid var(--line); }
+td:last-child { text-align:right; }
+.hint { color:var(--dim); font-size:13px; margin:6px 0 0; }
+.msg { margin-top:10px; padding:8px 10px; border-radius:6px; display:none; }
+.msg.ok { display:block; background:#1b3a1e; }
+.msg.bad { display:block; background:#4a1d1d; }
+.msg.run { display:block; background:#2a2a2a; }
+.saves { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:10px; margin-top:12px; }
+.saves div { border:1px solid var(--line); border-radius:8px; padding:10px; }
+.saves p { margin:6px 0 0; color:var(--dim); font-size:13px; }
+.warn { color:#ffb74d; }
+.hidden { display:none !important; }
+label { display:inline-flex; gap:6px; align-items:center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>LaneTag scale</h1>
+  <span class="sub" id="reader">Connecting…</span>
+</header>
+<main>
+  <section id="noBridge" class="hidden">
+    <h2>No scale on this reader</h2>
+    <p id="noBridgeText"></p>
+  </section>
+
+  <section id="scaleCard" class="hidden">
+    <h2>Scale</h2>
+    <div class="weight" id="weight">–</div>
+    <div class="state" id="scaleState"></div>
+    <div class="row">
+      <button id="tare">Zero (empty pan)</button>
+      <span id="calRow" class="hidden">
+        <input type="number" id="calGrams" min="1" step="1" placeholder="grams">
+        <button id="calibrate">Calibrate with this weight</button>
+      </span>
+    </div>
+    <p class="hint" id="holdHint">While this page is open, weights go to Spoolman only when you press a button below.</p>
+  </section>
+
+  <section id="spoolCard" class="hidden">
+    <h2>Last scanned spool</h2>
+    <div id="spoolTitle"></div>
+    <table id="spoolTable"></table>
+    <div class="saves">
+      <div><button id="saveEmpty">Save as empty spool</button>
+        <p>The empty spool on the scale: Spoolman's empty spool weight for this spool, and for its filament if that has none.</p></div>
+      <div><button id="saveFull">Save as full spool</button>
+        <p>A new full spool on the scale: the filament on it (scale less the empty spool) is the spool's starting weight, none used yet; also the filament's weight if it has none.</p></div>
+      <div><button id="saveCurrent" class="main">Save current weight</button>
+        <p>The spool as it is now: Spoolman works out what is left.</p></div>
+    </div>
+  </section>
+
+  <div class="msg" id="msg"></div>
+
+  <section id="setupCard" class="hidden">
+    <h2>Scale setup</h2>
+    <div class="row">
+      <label>Scale <select id="source">
+        <option value="off">None</option>
+        <option value="hx711">Load cell (HX711)</option>
+        <option value="bluetooth">Bluetooth kitchen scale</option>
+      </select></label>
+      <label>Reader chip <select id="chip">
+        <option value="auto">auto (probe all)</option>
+        <option value="pn532_i2c">PN532 on I2C</option>
+        <option value="pn532_uart">PN532 on UART</option>
+        <option value="rc522">RC522</option>
+        <option value="pn5180">PN5180</option>
+      </select></label>
+    </div>
+    <div class="row" id="hxRow">
+      <label>HX711 DOUT GPIO <input type="number" id="hxDout" min="-1" max="48"></label>
+      <label>SCK GPIO <input type="number" id="hxSck" min="-1" max="48"></label>
+    </div>
+    <p class="hint" id="hxHint">The HX711 pins can't be pins the reader uses. With the reader chip on "auto" the bridge probes every bus, so pick your reader chip too.</p>
+    <div class="row" id="btRow">
+      <label>Scale name or address <input id="btName" size="22"></label>
+    </div>
+    <table id="nearby" class="hidden"></table>
+    <div class="row">
+      <button id="saveSetup" class="main">Save setup</button>
+      <span class="hint">The reader restarts with it (about 10 seconds).</span>
+    </div>
+    <p class="hint" id="options"></p>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const HOLD = 15;                 // seconds; renewed with every poll
+let view = null, setupTouched = false, waitingFor = 0, busy = false;
+
+async function call(params) {
+  const r = await fetch("/printer/lanetag_klipper/scale", {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(Object.assign({hold: HOLD}, params || {}))});
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok || body.error) {
+    const e = body.error || {};
+    throw new Error(e.message || ("HTTP " + r.status));
+  }
+  return body.result;
+}
+
+// Bluetooth names and Spoolman notes are text from elsewhere: never markup.
+function esc(t) { return String(t).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]); }
+function show(id, on) { $(id).classList.toggle("hidden", !on); }
+function grams(v) { return (v === null || v === undefined || v === "") ? "–" : Math.round(v) + " g"; }
+function message(kind, text) { const m = $("msg"); m.className = "msg " + kind; m.textContent = text; }
+
+function render(v) {
+  view = v;
+  const bridge = v.bridge, scale = v.scale;
+  $("reader").textContent = v.reader.state === "connected"
+    ? v.reader.name + (bridge ? " · bridge " + bridge.firmware + " on " + bridge.board : "")
+    : "Reader " + v.reader.state;
+  const capable = bridge && bridge.scale_capable;
+  show("noBridge", !capable);
+  if (!capable) {
+    $("noBridgeText").textContent = v.reader.state !== "connected"
+      ? "The NFC reader isn't connected."
+      : !bridge ? "The reader isn't a LaneTag Bridge. The scale works with a LaneTag Bridge (lanetag-bridge firmware 0.2.0 or later)."
+      : "The bridge runs firmware " + bridge.firmware + ", which has no scale yet: update it to 0.2.0 or later.";
+  }
+  show("setupCard", !!capable);
+  show("scaleCard", !!scale);
+  show("spoolCard", !!scale);
+  if (scale) {
+    $("weight").innerHTML = scale.grams === null ? "–" : scale.grams + " <small>g" + (scale.settled ? "" : " · moving") + "</small>";
+    let state = (scale.device || scale.source) + ": " + scale.state;
+    if (scale.needs_zero) state += " · empty the pan and press Zero";
+    if (scale.calibrated === false) state += " · not calibrated: Zero, then put a known weight on and Calibrate";
+    if (scale.error) state += " · " + scale.error;
+    $("scaleState").textContent = state;
+    show("calRow", scale.source === "hx711");
+    $("holdHint").classList.toggle("warn", !v.options.auto_send);
+  }
+  renderSpool(v);
+  if (capable && !setupTouched) fillSetup(v);
+  renderNearby(v);
+  const o = v.options;
+  $("options").textContent = !o.enabled ? "The scale is turned off in LaneTag for Klipper's settings (scale: False)."
+    : "When this page is closed: " + (o.auto_send
+      ? "the first settled weight of " + o.min_weight + " g or more within " + Math.round(o.window) + " s of a scan goes to Spoolman on its own."
+      : "weights go to Spoolman only with NFC_WEIGH (scale_auto_send: False).");
+  const a = v.action;
+  if (a && a.id === waitingFor) {
+    if (a.state === "running") message("run", label(a.action) + "…");
+    else {
+      message(a.state === "done" ? "ok" : "bad", label(a.action) + (a.state === "done" ? ": done" : ": " + a.message));
+      waitingFor = 0;
+      busy = false;
+    }
+  }
+  const ready = scale && scale.state === "connected" && scale.grams !== null && scale.settled && !busy;
+  const spool = v.last && v.last.spool_id;
+  $("saveEmpty").disabled = $("saveFull").disabled = $("saveCurrent").disabled = !(ready && spool);
+  $("tare").disabled = busy || !scale || scale.state !== "connected";
+  $("calibrate").disabled = busy || !(scale && scale.grams !== null);
+  $("saveSetup").disabled = busy || v.printing;
+}
+
+function label(action) {
+  return {tare: "Zero", calibrate: "Calibrate", empty: "Save as empty spool", full: "Save as full spool",
+          current: "Save current weight", settings: "Save setup"}[action] || action;
+}
+
+function renderSpool(v) {
+  const last = v.last;
+  if (!last) {
+    $("spoolTitle").textContent = "Scan a spool's tag on the reader first.";
+    $("spoolTable").innerHTML = "";
+    return;
+  }
+  const ago = Math.max(0, Math.round(Date.now() / 1000 - last.time));
+  $("spoolTitle").textContent = last.title + (last.spool_id ? " (#" + last.spool_id + ")" : "") +
+    " · scanned " + (ago < 120 ? ago + " s" : Math.round(ago / 60) + " min") + " ago";
+  if (!last.spool_id) {
+    $("spoolTable").innerHTML = "<tr><td>Not in Spoolman (" + esc(last.spoolman_note || "no spool") +
+      "): add it first (NFC_CREATE_SPOOL).</td><td></td></tr>";
+    return;
+  }
+  const s = last.spool || {}, f = last.filament || {};
+  const rows = [
+    ["Empty spool", grams(s.spool_weight) + (s.spool_weight ? "" : f.spool_weight ? " (filament: " + grams(f.spool_weight) + ")" : "")],
+    ["Filament when full", grams(s.initial_weight) + (s.initial_weight ? "" : f.weight ? " (filament: " + grams(f.weight) + ")" : "")],
+    ["Used", grams(s.used_weight)],
+    ["Left", grams(s.remaining_weight)],
+  ];
+  $("spoolTable").innerHTML = rows.map(r => "<tr><td>" + r[0] + "</td><td>" + r[1] + "</td></tr>").join("");
+}
+
+function fillSetup(v) {
+  const s = v.settings || {};
+  $("source").value = s.scale || "off";
+  $("chip").value = s.chip || "auto";
+  $("hxDout").value = s.hx_dout !== undefined ? s.hx_dout : -1;
+  $("hxSck").value = s.hx_sck !== undefined ? s.hx_sck : -1;
+  $("btName").value = s.scale_name || "ES-SNG01";
+  $("source").querySelector("option[value=bluetooth]").disabled = !(v.bridge && v.bridge.bluetooth);
+  setupRows();
+}
+
+function setupRows() {
+  const src = $("source").value;
+  show("hxRow", src === "hx711");
+  show("hxHint", src === "hx711");
+  show("btRow", src === "bluetooth");
+}
+
+function renderNearby(v) {
+  const list = (v.nearby || []);
+  show("nearby", list.length > 0 && $("source").value === "bluetooth");
+  $("nearby").innerHTML = list.map((s, i) =>
+    "<tr><td>" + esc(s.name || "(no name)") + " · " + esc(s.address) + " · " + esc(s.rssi) + " dBm · " + esc(s.why || "") +
+    "</td><td><button data-i='" + i + "'>Use</button></td></tr>").join("");
+  $("nearby").querySelectorAll("button").forEach(b => b.onclick = () => {
+    const s = list[+b.dataset.i];
+    $("btName").value = s.name || s.address;
+    setupTouched = true;
+  });
+}
+
+async function act(params) {
+  busy = true;
+  message("run", label(params.action) + "…");
+  try {
+    const v = await call(params);
+    waitingFor = v.action ? v.action.id : 0;
+    if (!waitingFor) busy = false;
+    render(v);
+  } catch (e) {
+    busy = false;
+    message("bad", label(params.action) + ": " + e.message);
+  }
+}
+
+$("tare").onclick = () => act({action: "tare"});
+$("calibrate").onclick = () => {
+  const g = parseFloat($("calGrams").value);
+  if (!(g > 0)) { message("bad", "Put a known weight on the scale and type its grams."); return; }
+  act({action: "calibrate", grams: g});
+};
+$("saveEmpty").onclick = () => act({action: "empty"});
+$("saveFull").onclick = () => act({action: "full"});
+$("saveCurrent").onclick = () => act({action: "current"});
+["source", "chip", "hxDout", "hxSck", "btName"].forEach(id => $(id).addEventListener("input", () => {
+  setupTouched = true; setupRows(); if (view) renderNearby(view);
+}));
+$("saveSetup").onclick = () => {
+  const src = $("source").value;
+  const settings = {scale: src, chip: $("chip").value};
+  if (src === "hx711") {
+    settings.hx_dout = parseInt($("hxDout").value, 10);
+    settings.hx_sck = parseInt($("hxSck").value, 10);
+  }
+  if (src === "bluetooth") settings.scale_name = $("btName").value.trim();
+  setupTouched = false;
+  act({action: "settings", settings: settings});
+};
+
+async function poll() {
+  try { render(await call()); }
+  catch (e) { $("reader").textContent = "LaneTag for Klipper didn't answer: " + e.message; }
+  setTimeout(poll, 1000);
+}
+poll();
+</script>
+</body>
+</html>

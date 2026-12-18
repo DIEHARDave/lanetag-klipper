@@ -3,7 +3,7 @@
 #
 # Zmod: DISABLE_PLUGIN name=lanetag_klipper runs this (DISABLE_PLUGIN
 # name=ff_nfc for an install from before v0.12); it removes the extras
-# links.
+# links and the scale page's Moonraker part.
 #
 # Kiln OS doesn't run this file: DISABLE_PLUGIN NAME=lanetag_klipper
 # turns the plugin off (and runs root's copy of root/uninstall.sh if it
@@ -32,6 +32,7 @@ zmod_uninstall() {
         done
     done
     echo "LaneTag for Klipper's Klipper module links removed"
+    [ -f "$PLUGIN_DIR/moonraker/zmod.sh" ] && sh "$PLUGIN_DIR/moonraker/zmod.sh" remove || true
 }
 
 kiln_uninstall() {

@@ -27,6 +27,7 @@ class ScaleSync(object):
         self.status = None      # the bridge's last scale status, or None
         self.sent = None        # the last weight sent (dict), or None
         self._sent_scan = None
+        self.held_until = 0.    # time.time() until which nothing goes on its own
 
     def update(self, status):
         self.status = status if isinstance(status, dict) else None
@@ -41,11 +42,21 @@ class ScaleSync(object):
             return None
         return int(status["grams"]), bool(status.get("settled")), int(status.get("moves", 0))
 
+    def hold(self, seconds, now=None):
+        """A scale page or screen is open: weights go only when asked (an
+        empty spool set down to be weighed is not the spool's weight)."""
+        self.held_until = (time.time() if now is None else now) + seconds
+
+    def held(self, now=None):
+        return (time.time() if now is None else now) < self.held_until
+
     def due(self, scan, now=None):
         """The grams to send for scan now, or None."""
         if not self.auto_send or scan is None or not getattr(scan, "spool", None):
             return None
         now = time.time() if now is None else now
+        if self.held(now):
+            return None
         if now - scan.time > self.window:
             return None
         weight = self.weight()
@@ -121,6 +132,7 @@ class ScaleSync(object):
             out["error"] = status["error"]
         if self.sent is not None:
             out["sent"] = dict((k, v) for k, v in self.sent.items() if k != "moves")
+        out["held"] = self.held()
         return out
 
     def describe(self):
@@ -140,3 +152,48 @@ class ScaleSync(object):
         if self.sent is not None:
             text += "\n  Last weight: %s" % self.sent["message"]
         return text
+
+
+SAVE_KINDS = ("empty", "full", "current")
+
+
+def _weight(value):
+    """A weight from Spoolman (None, 0 or a number) as a float, None when
+    not set."""
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
+def plan_save(what, grams, spool):
+    """What to write to Spoolman for the weight on the scale, as the scale
+    page's Empty / Full buttons mean it:
+
+    - empty: the empty spool weighs grams: the spool's spool_weight, and
+      the filament's spool_weight when the filament has none yet.
+    - full: a full spool weighs grams: the spool's initial_weight is grams
+      less the empty spool, nothing used yet; the filament's weight when
+      the filament has none yet.
+
+    Returns (spool_patch, filament_patch or None, message); raises
+    ValueError with the reason it can't."""
+    filament = spool.get("filament") or {}
+    if what == "empty":
+        patch_filament = {"spool_weight": grams} if _weight(filament.get("spool_weight")) is None else None
+        return ({"spool_weight": grams}, patch_filament,
+                "empty spool %d g saved%s" % (grams, " (also for the filament)" if patch_filament else ""))
+    if what == "full":
+        empty = _weight(spool.get("spool_weight")) or _weight(filament.get("spool_weight"))
+        if empty is None:
+            raise ValueError("the empty spool weight is not known: weigh the empty spool"
+                             " (Empty) or set it in Spoolman first")
+        net = int(round(grams - empty))
+        if net <= 0:
+            raise ValueError("%d g is not more than the empty spool (%d g)" % (grams, empty))
+        patch_filament = {"weight": net} if _weight(filament.get("weight")) is None else None
+        return ({"initial_weight": net, "used_weight": 0}, patch_filament,
+                "full spool saved: %d g of filament%s" % (
+                    net, " (also for the filament)" if patch_filament else ""))
+    raise ValueError("unknown weight kind %r" % (what,))

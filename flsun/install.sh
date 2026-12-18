@@ -18,12 +18,14 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG_DIR="${HOME}/printer_data/config"
 PRINTER_CFG="${CONFIG_DIR}/printer.cfg"
 MOONRAKER_CONF="${CONFIG_DIR}/moonraker.conf"
+MOONRAKER_DIR="${HOME}/moonraker"
 UDEV_RULES="99-lanetag-klipper.rules 61-lanetag-klipper-mcu.rules"
 OLD_UDEV_RULES="99-flsun-nfc.rules 61-flsun-nfc-mcu.rules"
 INCLUDE="[include lanetag_klipper.cfg]"
 SAVE_MARK="#*# <---------------------- SAVE_CONFIG ---------------------->"
 
 msg() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33mNOTE:\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
 [ "$(id -u)" -ne 0 ] || die "run as the pi user, not root (sudo is used where needed)"
@@ -118,6 +120,12 @@ if grep -q '^\[include flsun_nfc\.conf\]' "$MOONRAKER_CONF"; then
     sed -i '/^\[include flsun_nfc\.conf\]/d' "$MOONRAKER_CONF"
 fi
 rm -f "${CONFIG_DIR}/flsun_nfc.conf"
+
+msg "Adding the scale page to Moonraker (/server/lanetag/scale)"
+ln -sfn "${REPO_DIR}/moonraker/lanetag-web.conf" "${CONFIG_DIR}/lanetag-web.conf"
+[ -f "${MOONRAKER_CONF}.lanetag-klipper.bak" ] || cp "$MOONRAKER_CONF" "${MOONRAKER_CONF}.lanetag-klipper.bak"
+sh "${REPO_DIR}/moonraker/link.sh" install "$MOONRAKER_DIR" "$MOONRAKER_CONF" lanetag-web.conf \
+    || warn "the scale page was not added (tags work without it)"
 
 # The screen plugin, once, if HelixScreen is here (see install-screen.sh).
 sh "${REPO_DIR}/install-screen.sh" "$CONFIG_DIR" || true

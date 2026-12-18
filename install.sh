@@ -10,6 +10,9 @@
 # Klipper module moves it to plugins/lanetag_klipper at its next start
 # (platforms/zmod.py migrate_zmod) and restarts Klipper.
 #
+# The scale page (moonraker/components/lanetag_web.py) goes into Moonraker,
+# in Zmod's chroot: moonraker/zmod.sh.
+#
 # Kiln OS doesn't run this file: ENABLE_PLUGIN NAME=lanetag_klipper turns
 # the plugin on, and it needs no root part there.
 
@@ -97,7 +100,9 @@ zmod_install() {
         done
     done
 
-    echo "lanetag_klipper installed"
+    # The scale page; tags work without it.
+    sh "$PLUGIN_DIR/moonraker/zmod.sh" install || true
+    echo "lanetag_klipper installed (the scale page, /server/lanetag/scale, after the next reboot)"
 
     # The screen plugin, once, if HelixScreen is here (see install-screen.sh).
     sh "$PLUGIN_DIR/install-screen.sh" /opt/config || true

@@ -33,11 +33,15 @@ CMD_IN_RELEASE = 0x52
 # LaneTag Bridge (lanetag-bridge) commands: a real PN532 answers them with a
 # syntax error. The bridge's docs/protocol.md describes them.
 CMD_BRIDGE_INFO = 0xF0
+CMD_GET_CONFIG = 0xF6
+CMD_SET_CONFIG = 0xF8
 CMD_SCALE_STATUS = 0xFC
 CMD_SCALE_CONTROL = 0xFE
 BRIDGE_MAGIC = b"RFIDNFC2USB"
-# BridgeInfo flag: a scale is set up on the bridge (protocol 2 and later).
+# BridgeInfo flags (protocol 2 and later): a scale is set up on the bridge;
+# the firmware reads Bluetooth scales.
 BRIDGE_HAS_SCALE = 0x02
+BRIDGE_BLUETOOTH = 0x04
 
 MIFARE_READ = 0x30
 NTAG_WRITE = 0xA2
@@ -245,6 +249,51 @@ class Pn532Reader(Reader):
             return None
         except ValueError:
             return None
+
+    def scale_capable(self):
+        """A bridge whose firmware has the scale (protocol 2 and later)."""
+        return bool(self.bridge and self.bridge.get("protocol", 0) >= 2)
+
+    def bridge_settings(self):
+        """The bridge's settings (reader and scale halves of F6), or None."""
+        if not self.bridge:
+            return None
+        try:
+            settings = json.loads(self.chip.command(CMD_GET_CONFIG, timeout=0.5).decode("utf-8"))
+            if self.scale_capable():
+                settings.update(json.loads(
+                    self.chip.command(CMD_GET_CONFIG, b"\x01", timeout=0.5).decode("utf-8")))
+            return settings
+        except (Pn532Error, ValueError) as exc:
+            LOGGER.debug("lanetag_klipper: bridge settings: %s", exc)
+            return None
+
+    def set_bridge_settings(self, changes):
+        """Change the bridge's settings (F8). Returns "" (the bridge then
+        restarts, and the reader is opened again) or the bridge's reason."""
+        if not self.bridge:
+            return "the reader is not a LaneTag Bridge"
+        body = json.dumps(changes, separators=(",", ":")).encode("utf-8")
+        if len(body) > 250:
+            return "too many settings at once"
+        try:
+            resp = self.chip.command(CMD_SET_CONFIG, body, timeout=1.0)
+        except Pn532Error as exc:
+            return str(exc)
+        if not resp:
+            return "no answer from the bridge"
+        return "" if bytearray(resp)[0] == 0 else resp[1:].decode("utf-8", "replace")
+
+    def scale_nearby(self):
+        """The Bluetooth scales the bridge saw lately: [{name, address, rssi,
+        why}], [] when none or not a Bluetooth scale."""
+        if not self.has_scale():
+            return []
+        try:
+            found = json.loads(self.chip.command(CMD_SCALE_STATUS, b"\x01", timeout=0.5).decode("utf-8"))
+        except (Pn532Error, ValueError):
+            return []
+        return found if isinstance(found, list) else []
 
     def scale_command(self, command):
         """Tare ({"tare": True}) or calibrate ({"calibrate": grams}) the

@@ -8,7 +8,7 @@ import unittest
 from helpers import text_record, type2_tag
 
 from lanetag.readers import pn532
-from lanetag.scale import ScaleSync
+from lanetag.scale import ScaleSync, plan_save
 from lanetag.spoolman import SpoolmanError
 
 from test_plugin import make_plugin
@@ -87,8 +87,31 @@ class ScaleSyncTest(unittest.TestCase):
         sync.record(FakeScan(), 765, True, "weighed 765 g", 50, now=5.)
         self.assertEqual(sync.summary(), {
             "source": "hx711", "state": "connected", "device": "HX711", "grams": 765, "settled": True,
-            "sent": {"grams": 765, "ok": True, "message": "weighed 765 g", "spool_id": 50, "time": 5.}})
+            "sent": {"grams": 765, "ok": True, "message": "weighed 765 g", "spool_id": 50, "time": 5.},
+            "held": False})
         self.assertIn("765 g", sync.describe())
+
+
+class PlanSaveTest(unittest.TestCase):
+    def test_empty(self):
+        spool = {"id": 50, "spool_weight": None, "filament": {"id": 7, "spool_weight": None}}
+        self.assertEqual(plan_save("empty", 221, spool)[:2], ({"spool_weight": 221}, {"spool_weight": 221}))
+        spool["filament"]["spool_weight"] = 200
+        self.assertEqual(plan_save("empty", 221, spool)[:2], ({"spool_weight": 221}, None))
+
+    def test_full(self):
+        spool = {"id": 50, "spool_weight": 221, "filament": {"id": 7, "weight": None}}
+        self.assertEqual(plan_save("full", 1221, spool)[:2],
+                         ({"initial_weight": 1000, "used_weight": 0}, {"weight": 1000}))
+        # The filament's empty spool weight when the spool has none.
+        spool = {"id": 50, "spool_weight": 0, "filament": {"id": 7, "weight": 1000, "spool_weight": 180}}
+        self.assertEqual(plan_save("full", 1180, spool)[:2], ({"initial_weight": 1000, "used_weight": 0}, None))
+
+    def test_full_needs_the_empty_weight(self):
+        with self.assertRaises(ValueError):
+            plan_save("full", 1000, {"id": 50, "filament": {}})
+        with self.assertRaises(ValueError):
+            plan_save("full", 100, {"id": 50, "spool_weight": 221, "filament": {}})
 
 
 def bridge_info(protocol=2, flags=0x02, text="firmware=0.2.0;board=esp32c3;reader=PN532 v1.6 (I2C);scale=hx711"):
@@ -145,7 +168,16 @@ class FakeScaleReader(object):
 class FakeSpoolman(object):
     def __init__(self, fail=False):
         self.measured = []
+        self.patched = []
         self.fail = fail
+
+    def patch_spool(self, spool_id, fields):
+        self.patched.append(("spool", spool_id, fields))
+        return dict({"id": spool_id, "filament": {"id": 7, "name": "Grass Green"}}, **fields)
+
+    def patch_filament(self, filament_id, fields):
+        self.patched.append(("filament", filament_id, fields))
+        return dict({"id": filament_id, "name": "Grass Green"}, **fields)
 
     def measure_spool(self, spool_id, grams):
         if self.fail:
@@ -187,6 +219,53 @@ class PluginScaleTest(unittest.TestCase):
         plugin._scale_tick(reader)
         self.assertEqual([m for m in gcode.info if "weight not sent" in m],
                          ["NFC: weight not sent: Spoolman: HTTP 404"])
+
+    def test_page_hold_and_saves(self):
+        plugin, gcode, _ = make_plugin()
+        plugin.spoolman = FakeSpoolman()
+        plugin._thread = object()
+        plugin.reader_state = "connected"
+        reader = FakeScaleReader(status(221))
+        scan = self.scan(plugin)
+        scan.spool = {"id": 50, "spool_weight": None, "filament": {"id": 7, "spool_weight": None}}
+
+        class Request(object):
+            def __init__(self, **params):
+                self.params = params
+
+        # The page is open: the empty spool on the pan is not sent as the
+        # spool's weight, only saved when asked.
+        view = plugin._ep_scale(Request(hold=10.))
+        self.assertEqual(view["last"]["spool_id"], 50)
+        plugin._scale_tick(reader)
+        self.assertEqual(plugin.spoolman.measured, [])
+        view = plugin._ep_scale(Request(hold=10., action="empty"))
+        self.assertEqual(view["action"]["state"], "running")
+        plugin._scale_tick(reader)
+        self.assertEqual(plugin.scale_action["state"], "done")
+        self.assertEqual(plugin.spoolman.patched, [("spool", 50, {"spool_weight": 221}),
+                                                   ("filament", 7, {"spool_weight": 221})])
+        reader.scale = status(1221)
+        plugin._ep_scale(Request(action="full"))
+        plugin._scale_tick(reader)
+        self.assertEqual(plugin.spoolman.patched[-1], ("filament", 7, {"weight": 1000}))
+        self.assertEqual(plugin.last.spool["initial_weight"], 1000)
+        reader.scale = status(800, settled=False)
+        plugin._ep_scale(Request(action="current"))
+        plugin._scale_tick(reader)
+        self.assertEqual(plugin.scale_action["state"], "failed")
+        self.assertEqual(plugin.scale_action["message"], "the weight has not settled yet")
+
+    def test_settings_checked(self):
+        plugin, _, _ = make_plugin()
+        plugin._thread = object()
+        plugin.reader_state = "connected"
+        with self.assertRaises(Exception):
+            plugin._bridge_changes({"led": 3})
+        with self.assertRaises(Exception):
+            plugin._bridge_changes({"hx_dout": "3"})
+        self.assertEqual(plugin._bridge_changes({"scale": "hx711", "hx_dout": 3}),
+                         {"scale": "hx711", "hx_dout": 3})
 
     def test_no_scale(self):
         plugin, _, _ = make_plugin()

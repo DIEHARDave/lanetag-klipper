@@ -238,3 +238,39 @@ The progress shows in the `lanetag_klipper` object's `write` field.
 
 Stop waiting for a tag to write. `{"cancelled": false}` when nothing was
 waiting.
+
+## POST /printer/lanetag_klipper/scale
+
+The scale page (`/server/lanetag/scale`) and LaneTag for HelixScreen's scale
+screen: everything they show, and their commands. Needs a LaneTag Bridge
+(firmware 0.2.0 or later) as the reader. All fields are optional:
+
+| Field | |
+|-------|--|
+| `hold` | Seconds, up to 300, in which no weight goes to Spoolman on its own (the page is open). Send it with every poll. |
+| `action` | `tare`, `calibrate` (with `grams`), `empty`, `full`, `current` (save the weight for the last scanned spool, as `NFC_SCALE_SAVE`), or `settings` (with `settings`). |
+| `grams` | `calibrate`: the known weight on the pan. |
+| `settings` | Bridge settings to change: `chip`, `scale` (`off`, `hx711`, `bluetooth`), `scale_name`, `hx_dout`, `hx_sck` and the reader's pins. The bridge restarts with them. Refused while printing. |
+
+An action runs in the reader's thread; the answer's `action` has its `id`
+and `state` (`running`, `done`, `failed`, with `message`). Poll until the
+same `id` is done.
+
+```json
+{"result": {
+  "reader": {"state": "connected", "name": "LaneTag Bridge 0.2.0 (PN532 I2C) on /dev/ttyACM0"},
+  "bridge": {"firmware": "0.2.0", "board": "esp32-c3", "reader": "PN532 I2C", "protocol": 2,
+             "scale": "hx711", "scale_capable": true, "bluetooth": true},
+  "settings": {"chip": "pn532_i2c", "scale": "hx711", "hx_dout": 4, "hx_sck": 5},
+  "nearby": [],
+  "scale": {"source": "hx711", "state": "connected", "device": "HX711", "grams": 765,
+            "settled": true, "held": true},
+  "options": {"enabled": true, "auto_send": true, "min_weight": 50, "window": 120},
+  "last": {"title": "SUNLU PLA Grass Green", "uid": "04A1B2C3D4E5F6", "time": 1766000000,
+           "spool_id": 50, "spoolman_note": "",
+           "spool": {"spool_weight": 221, "initial_weight": 1000, "used_weight": 456,
+                     "remaining_weight": 544},
+           "filament": {"id": 12, "name": "PLA Grass Green", "weight": 1000, "spool_weight": 221}},
+  "action": {"id": 3, "action": "current", "state": "done", "message": ""},
+  "printing": false}}
+```

@@ -1042,9 +1042,10 @@ hardware yet.
 
 A LaneTag Bridge (firmware 0.2.0 or later) can also read a scale next to
 the reader: a load cell through an HX711, or a Bluetooth kitchen scale on
-an ESP32 board with Bluetooth. Set the scale up on the bridge with its
-`bridgectl.py` (see the bridge's README); LaneTag for Klipper finds it
-through the reader, with nothing to configure.
+an ESP32 board with Bluetooth. Set the scale up on the [scale
+page](#the-scale-page) or with the bridge's `bridgectl.py` (see the bridge's
+README); LaneTag for Klipper finds it through the reader, with nothing to
+configure.
 
 Scan a spool's tag, then set the spool on the scale. The first settled
 weight within two minutes of the scan goes to Spoolman as that spool's
@@ -1073,9 +1074,36 @@ as for every other Spoolman call.
 | `scale_send_window` | `120` | Seconds after a scan in which a weight is sent on its own. |
 
 Commands: `NFC_WEIGH` (send the weight now), `NFC_SCALE_TARE` (empty pan),
-`NFC_SCALE_CALIBRATE GRAMS=<weight>` (HX711, with that weight on the pan).
+`NFC_SCALE_CALIBRATE GRAMS=<weight>` (HX711, with that weight on the pan),
+`NFC_SCALE_SAVE WHAT=empty|full|current` (as the page's buttons below).
 `NFC_STATUS` shows the scale and the last weight sent; the status object
 has it under `scale`.
+
+#### The scale page
+
+`http://<printer>/server/lanetag/scale`, also **LaneTag scale** in
+Mainsail's sidebar. Moonraker serves it (`moonraker/components/lanetag_web.py`);
+the installers add it, and on Kiln OS the plugin's `moonraker.conf` does.
+Moonraker loads it at its next restart (Zmod: the next reboot). The page
+shows the live weight, the last scanned spool's weights in Spoolman, and:
+
+| Button | What goes to Spoolman, for the last scanned spool |
+|---|---|
+| **Zero** | Nothing: zeroes the scale (pan empty). |
+| **Calibrate** (load cell) | Nothing: a known weight on the pan sets the scale's factor. |
+| **Save as empty spool** | The weight as the spool's empty spool weight, and its filament's if that has none. |
+| **Save as full spool** | The weight less the empty spool as the spool's starting filament weight, none used; also the filament's weight if it has none. Needs the empty spool weight first (the spool's or its filament's). |
+| **Save current weight** | The weight with its empty spool (`measure`): Spoolman works out what is left. |
+
+While the page is open no weight goes to Spoolman on its own: only the
+buttons send (so an empty spool set down for **Save as empty spool** isn't
+taken as the spool's weight). **Scale setup** sets the bridge's scale (load
+cell pins, Bluetooth scale by name or from the list of scales the bridge
+hears) and its reader chip; the bridge restarts with it, not while printing.
+`[lanetag_web] sidebar_link: False` in Moonraker's config takes the sidebar
+entry away. LaneTag for HelixScreen has the same on the printer's screen.
+The page talks to the `lanetag_klipper/scale` endpoint
+([docs/remote-api.md](docs/remote-api.md)).
 
 **Status:** tested against a fake bridge and a fake Spoolman only. Not yet
 run with a real scale on a bridge.
@@ -1213,6 +1241,7 @@ the Spoolman lookup and the slot prompt.
 | `NFC_ENABLE` / `NFC_DISABLE` | Resume or ignore scans. |
 | `NFC_WEIGH` | Send the weight on the reader's scale to Spoolman for the last scanned spool ([Scale on the USB bridge](#scale-on-the-usb-bridge)). |
 | `NFC_SCALE_TARE` / `NFC_SCALE_CALIBRATE GRAMS=<weight>` | Zero the reader's scale (pan empty); calibrate a load cell with a known weight on it. |
+| `NFC_SCALE_SAVE WHAT=empty\|full\|current` | The weight on the scale for the last scanned spool, as its empty spool, as a full spool, or as it is now ([The scale page](#the-scale-page)). |
 | `NFC_SCREEN CLIENT=<name> LEASE=<s>` | For a printer screen that draws its own slot picker, such as [LaneTag for HelixScreen](https://github.com/DIEHARDave/lanetag-helixscreen). While the lease lasts, no slot prompt goes to Mainsail or Fluidd. The screen renews it; when it runs out, the prompt goes to the web UI again, also for a tag already waiting. `LEASE=0` ends it. Screens renew through the `lanetag_klipper/screen` endpoint instead ([docs/remote-api.md](docs/remote-api.md)), so the renewals stay out of the console. |
 | `NFC_WRITE SPOOL=<id>` / `MATERIAL= COLOR= BRAND= NAME= [NOZZLE_TEMP= BED_TEMP= WEIGHT=]` `[FORMAT=auto\|openspool\|openprinttag] [TIMEOUT=60] [FORCE=1]` | Write a Spoolman spool, or the given filament, to the next tag on the reader. NTAG gets OpenSpool; an ISO 15693 tag (ICODE SLIX2) gets OpenPrintTag unless `FORMAT=openspool`. The same images LaneTag Station Wi-Fi writes. Only blank, OpenSpool, OpenPrintTag and Spoolman tags are overwritten; vendor (Bambu, Creality, ...), locked and unformatted tags are refused, and the write waits for another tag. `FORCE=1` also overwrites vendor data on an NTAG or ISO 15693 tag (Elegoo, Anycubic, TigerTag, plain text, ...) and clears the rest of the tag, so the vendor's printer no longer reads its old data; that data is lost. MIFARE Classic tags (Bambu, Creality, Snapmaker, Qidi) are never written. On the Snapmaker U1, add `SLOT=1..4`: it writes the tag on that toolhead's spool, trying again until `TIMEOUT` while you turn the spool so its tag faces the reader; a loaded toolhead then reads the new tag. Not while printing. |
 | `NFC_WRITE_CANCEL` | Stop waiting for a tag to write. |

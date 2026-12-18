@@ -6,6 +6,8 @@ set -e
 
 PRINTER_DATA="${PRINTER_DATA:-${HOME}/printer_data}"
 KLIPPER_DIR="${KLIPPER_DIR:-${HOME}/klipper}"
+MOONRAKER_DIR="${MOONRAKER_DIR:-${HOME}/moonraker}"
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG_DIR="${PRINTER_DATA}/config"
 PRINTER_CFG="${CONFIG_DIR}/printer.cfg"
 MOONRAKER_CONF="${CONFIG_DIR}/moonraker.conf"
@@ -34,6 +36,10 @@ if [ -f "$MOONRAKER_CONF" ] && grep -qx '\[include lanetag-\(klipper\|nfc\)\.con
     grep -vx '\[include lanetag-\(klipper\|nfc\)\.conf\]' "${MOONRAKER_CONF}.lanetag_klipper-uninstall.bak" > "$MOONRAKER_CONF"
 fi
 rm -f "${CONFIG_DIR}/lanetag-klipper.conf" "${CONFIG_DIR}/lanetag-nfc.conf"
+
+msg "Removing the scale page from Moonraker"
+sh "${REPO_DIR}/moonraker/link.sh" remove "$MOONRAKER_DIR" "$MOONRAKER_CONF" lanetag-web.conf "$CONFIG_DIR" || true
+rm -f "${CONFIG_DIR}/lanetag-web.conf"
 
 msg "Removing the udev rule"
 sudo rm -f /etc/udev/rules.d/99-lanetag-klipper.rules /etc/udev/rules.d/99-lanetag-nfc.rules
