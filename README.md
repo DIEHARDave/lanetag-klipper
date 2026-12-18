@@ -92,7 +92,12 @@ move from either, see [Moving from zmod_nfc or KILN_NFC](#moving-from-zmod_nfc-o
 `reader: auto` (the default) uses the first CCID reader it finds, then probes
 USB-serial adapters for a PN532 (a LaneTag Bridge answers as one,
 whatever chip it carries) or a PN5180/RC522 bridge. It never probes serial
-ports that a Klipper MCU uses, or ports from unknown USB vendors.
+ports that a Klipper MCU uses, ports from unknown USB vendors, ports another
+config section names (an AFC unit's or ACE's `serial_port`, an MMU's
+`serial`), or ports something else already has open, such as AFC's ACE
+driver with `serial_port: auto`. A port seen open by someone else is left
+alone for a minute after it was last open, so a device that reconnects isn't
+probed in the gap. To be sure, name the reader (`reader:` and `device:`).
 
 **Kiln OS on the AD5X** runs its own kernel, which has the CH340, CP210x,
 FTDI, PL2303 and CDC-ACM drivers: readers show up as `/dev/ttyUSB*` or
@@ -296,7 +301,8 @@ restarts Moonraker and Klipper. Other paths: `PRINTER_DATA=...` and
   plain tag sets the lane's material and color.
 * **Readers:** USB PN532 boards (CH340, CP2102), RC522/PN5180 through the
   [LaneTag Bridge](#usb-bridge-for-pn532-rc522-and-pn5180), and PC/SC readers
-  such as the ACR122U. The search never touches a Klipper MCU's port. If
+  such as the ACR122U. The search never touches a Klipper MCU's port, a port
+  another section names, or one already open elsewhere. If
   `pcscd` runs on the printer, it takes the ACR122U first: the installer
   says how to stop it. A new `dialout`/`plugdev` group membership needs a
   reboot.

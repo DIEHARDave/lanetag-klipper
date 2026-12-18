@@ -2,6 +2,7 @@
 
 import logging
 import os
+import time
 
 from ..transport.serial_port import usb_serial_ports
 from ..transport.usb_serial import usb_ports
@@ -25,20 +26,69 @@ PROBE_VIDS = {
 }
 KLIPPER_USB_ID = ("1d50", "614e")
 
+# USB serial devices seen open by someone else (another Klipper module such
+# as AFC's ACE driver, or another program): {(real path, vid, pid, product):
+# when last seen open}. They stay skipped for HELD_GRACE seconds after that,
+# so a device that drops and reconnects is not probed in the gap; a port
+# left open by a stopped owner (an old instance's reader after RESTART) is
+# probed again once the grace is over.
+_HELD = {}
+HELD_GRACE = 60.
 
-def candidate_ports(device, excluded):
+
+def ports_in_use(proc="/proc"):
+    """Real paths of the /dev ttys open in any process whose file
+    descriptors we can read (Klipper's own always: its modules' ports)."""
+    used = set()
+    try:
+        pids = [p for p in os.listdir(proc) if p.isdigit()]
+    except OSError:
+        return used
+    for pid in pids:
+        fd_dir = os.path.join(proc, pid, "fd")
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                target = os.readlink(os.path.join(fd_dir, fd))
+            except OSError:
+                continue
+            if target.startswith("/dev/tty"):
+                used.add(target)
+    return used
+
+
+def candidate_ports(device, excluded, in_use=None, now=None):
     """Serial ports to probe: the named device, or USB serial ports from a
     known bridge vendor that no Klipper MCU uses: kernel ttys, and chips
-    without a kernel driver through usbfs (usb:<port>)."""
+    without a kernel driver through usbfs (usb:<port>). Ports in excluded
+    (our own, and those the config names) and ports someone else has open
+    are skipped: probing one would upset what is on it."""
     excluded = set(os.path.realpath(p) for p in excluded)
     if device:
         return [device]
+    if in_use is None:
+        in_use = ports_in_use()
+    now = time.monotonic() if now is None else now
     ports = []
     for path, vid, pid, product in usb_serial_ports() + usb_ports():
-        if os.path.realpath(path) in excluded:
+        real = os.path.realpath(path)
+        if real in excluded:
             continue
         if (vid, pid) == KLIPPER_USB_ID or vid not in PROBE_VIDS:
             continue
+        key = (real, vid, pid, product)
+        if real in in_use:
+            if key not in _HELD:
+                LOGGER.info("lanetag_klipper: not probing %s (%s): already open elsewhere",
+                            path, product or "%s:%s" % (vid, pid))
+            _HELD[key] = now
+            continue
+        if key in _HELD and now - _HELD[key] < HELD_GRACE:
+            continue
+        _HELD.pop(key, None)
         ports.append(path)
     return ports
 

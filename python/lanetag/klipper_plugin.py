@@ -70,6 +70,9 @@ BRIDGE_SETTING_KEYS = {"chip": str, "scale": str, "scale_name": str, "sda": int,
                        "rx": int, "tx": int, "sck": int, "miso": int, "mosi": int, "ss": int,
                        "rst": int, "busy": int, "hx_dout": int, "hx_sck": int}
 SCALE_ACTIONS = ("tare", "calibrate", "settings", "pick") + SAVE_KINDS
+# Options other sections name a serial port with; their /dev paths are never
+# probed for a reader.
+CONFIG_PORT_OPTIONS = ("serial", "serial_port", "port", "device", "dev")
 
 
 class PickedSpool(object):
@@ -299,6 +302,7 @@ class LaneTagKlipper(object):
             serial = mcu.get("serial", None)
             if serial:
                 self.excluded_ports.append(serial)
+        self.excluded_ports += self._config_ports(config)
 
         self.enabled = True
         self.reader_name = ""
@@ -646,6 +650,26 @@ class LaneTagKlipper(object):
     SCALE_REOPEN_DELAY = 12.
     _scale_bridge = None
     _scale_search_at = 0.
+
+    @staticmethod
+    def _config_ports(config):
+        """/dev paths other sections name as their port (AFC units, an ACE,
+        Happy Hare, a second MCU...): never probed for a reader."""
+        fileconfig = getattr(config, "fileconfig", None)
+        if fileconfig is None:
+            return []
+        own = config.get_name()
+        ports = []
+        for section in fileconfig.sections():
+            if section == own:
+                continue
+            for option in fileconfig.options(section):
+                if option not in CONFIG_PORT_OPTIONS:
+                    continue
+                value = str(fileconfig.get(section, option)).strip()
+                if value.startswith("/dev/"):
+                    ports.append(value)
+        return ports
 
     def _reader_excluded(self):
         """Ports the tag reader search skips: the configured ones, and the
