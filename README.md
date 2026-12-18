@@ -1085,12 +1085,35 @@ as for every other Spoolman call.
 | `scale_auto_send` | `True` | Send the weight on its own; `False`: only with `NFC_WEIGH`. |
 | `scale_min_weight` | `50` | Grams; less is not a spool. |
 | `scale_send_window` | `120` | Seconds after a scan in which a weight is sent on its own. |
+| `local_spools` | `True` | Without Spoolman, keep weights in local spools (above). |
 
 Commands: `NFC_WEIGH` (send the weight now), `NFC_SCALE_TARE` (empty pan),
 `NFC_SCALE_CALIBRATE GRAMS=<weight>` (HX711, with that weight on the pan),
 `NFC_SCALE_SAVE WHAT=empty|full|current` (as the page's buttons below).
 `NFC_STATUS` shows the scale and the last weight sent; the status object
 has it under `scale`.
+
+#### Without Spoolman: local spools
+
+With no `[spoolman]` in Moonraker, the weights stay on the printer instead,
+in Moonraker's database (namespace `lanetag_spools`), as the lane status
+spec's local spool records (SPEC.md 6.1, tracker `lanetag`). A tag's spool
+is added there the first time you save a weight for it, from what the tag
+says (material, color, brand, name, temperatures, the full spool's filament
+weight); scanning the tag again finds it. The scale page and LaneTag for
+HelixScreen show it as `local spool <n>`.
+
+- **Empty**, **Full** and **Save current weight** work as with Spoolman.
+  A weight sent on its own after a scan needs the spool's empty weight and
+  its full weight first (the page's Empty and Full, or a tag that carries
+  the full weight).
+- **Or pick** on the page takes a local spool's number.
+- `registry_revision` in the status changes whenever a local spool does,
+  for screens that show them.
+- Not yet: filament used by prints is not taken off local spools, slots
+  don't point at them, and there is no way to list, edit or move them to
+  Spoolman. Those come with the rest of the spec's registry (contract 1.1).
+- `local_spools: False` turns this off.
 
 #### The scale page
 

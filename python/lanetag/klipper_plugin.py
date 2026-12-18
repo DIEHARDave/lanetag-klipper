@@ -45,6 +45,7 @@ from .camera import DECODERS as QR_DECODERS
 from .decoders.ndef import text_message, type2_image
 from .platforms import make_platform, option_default
 from .pressure_advance import PressureAdvance
+from .registry import LocalRegistry, RegistryError, plan_measure, view as local_view
 from .runout import BackupLanes
 from .scale import SAVE_KINDS, ScaleSync, plan_save
 from .remote import API_VERSION, RemoteError, tag_from_json
@@ -76,16 +77,22 @@ class PickedSpool(object):
     or by id) instead of a tag scan: what the save buttons weigh, until a
     newer scan comes. Has what the saves use from a Scan."""
 
-    def __init__(self, spool, label=""):
+    def __init__(self, spool, label="", local=None):
         self.spool = spool
+        self.local = local           # a local spool record instead (registry.py)
+        self.local_new = False
         self.label = label
         self.spoolman_note = ""
         self.time = time.time()
         self.uid = None
         self.outcome = None
 
+    @property
+    def can_weigh(self):
+        return True
+
     def title(self):
-        return spool_title(self.spool)
+        return spool_title(self.spool or self.local)
 # The screen lease of HelixScreen's own LaneTag support (1.2 and later): while it
 # holds the lease, HelixScreen writes lane_data and lane_data: auto leaves it alone.
 # Other clients (the lanetag-helixscreen plugin) only take over the slot prompt.
@@ -114,6 +121,10 @@ class Scan(object):
         self.records = records
         self.spool = None            # Spoolman spool dict
         self.spoolman_note = ""      # why there is no spool, for the prompt
+        # Without Spoolman: the tag's local spool (registry.py), or
+        # local_new when weighing it would add one from the tag's data.
+        self.local = None
+        self.local_new = False
         self.time = time.time()
         # What the printer did with the scan (_handle_scan's outcome), None
         # until then. A scale weight goes to Spoolman on its own only for a
@@ -123,6 +134,11 @@ class Scan(object):
     @property
     def uid(self):
         return self.tag.uid_hex
+
+    @property
+    def can_weigh(self):
+        """A weight on the scale has a spool to go to."""
+        return bool(self.spool) or self.local is not None or self.local_new
 
     @property
     def tag_format(self):
@@ -265,6 +281,11 @@ class LaneTagKlipper(object):
         moonraker_url = config.get("moonraker_url", "http://127.0.0.1:7125")
         self.moonraker_url = moonraker_url
         self.spoolman = Spoolman(moonraker_url)
+        # Printers without Spoolman keep spools in Moonraker's database
+        # (registry.py); for now the scale's weights go there.
+        self.use_local = config.getboolean("local_spools", True)
+        self.registry = LocalRegistry(moonraker_url)
+        self.registry_revision = 0
         self.lane_data_mode = self._lane_data_mode(config)
         lane_data_class = self.platform.lane_data_class
         self.lane_data = (lane_data_class(moonraker_url)
@@ -754,8 +775,9 @@ class LaneTagKlipper(object):
         for kind, arg, done in jobs:
             try:
                 result = self._run_scale_job(reader, kind, arg)
-            except SpoolmanError as exc:
+            except (SpoolmanError, RegistryError) as exc:
                 result = str(exc)
+            self._note_revision()
             done(result)
         if self._reopen:
             self._reopen = False
@@ -807,6 +829,14 @@ class LaneTagKlipper(object):
         if not spool_id:
             self.scale_pick = None
             return ""
+        if self.use_local and not self._spoolman_available():
+            # Without Spoolman the number is a local spool's.
+            try:
+                record = self.registry.get(spool_id)
+            except RegistryError as exc:
+                return str(exc)
+            self.scale_pick = PickedSpool(None, label, local=record)
+            return ""
         if not self.use_spoolman:
             return "Spoolman is off"
         try:
@@ -822,6 +852,8 @@ class LaneTagKlipper(object):
         grams, why = self.scale.manual(scan)
         if grams is None:
             return why
+        if not scan.spool:
+            return self._save_local_weight(scan, what, grams)
         try:
             spool_patch, filament_patch, message = plan_save(what, grams, scan.spool)
         except ValueError as exc:
@@ -836,6 +868,49 @@ class LaneTagKlipper(object):
         self._post(self._weighed, message, True)
         return ""
 
+    def _save_local_weight(self, scan, what, grams):
+        """Reader thread: _save_weight for a local spool."""
+        record = scan.local
+        try:
+            spool_patch, filament_patch, message = plan_save(
+                what, grams, record if record is not None else {"filament": {}})
+        except ValueError as exc:
+            return str(exc)
+        record = self._local_record(scan)
+        if filament_patch:
+            # Another spool's save may have set the filament's value since.
+            filament = record.get("filament") or {}
+            filament_patch = dict((k, v) for k, v in filament_patch.items() if not filament.get(k))
+        record = self.registry.update(record["id"], spool_patch, filament_patch)
+        scan.local = record
+        message = "%s: %s (local spool %s)" % (spool_title(record), message, record["id"])
+        self.scale.record(scan, grams, True, message, record["id"])
+        self._post(self._weighed, message, True)
+        return ""
+
+    def _weigh_local(self, scan, grams, manual):
+        """Reader thread: _weigh for a local spool."""
+        record = scan.local
+        spool_id = record["id"] if record is not None else None
+        try:
+            used = plan_measure(grams, record if record is not None else {"filament": {}})
+            record = self._local_record(scan)
+            record = self.registry.update(record["id"], {"used_weight": used})
+        except (ValueError, RegistryError) as exc:
+            message = "weight not kept: %s" % exc
+            self.scale.record(scan, grams, False, message, spool_id)
+            if manual:
+                return message
+            self._post(self._weighed, message, False)
+            return ""
+        scan.local = record
+        left = local_view(record)["remaining_weight"]
+        message = "weighed %d g: %s left of %s (local spool %s)" % (
+            grams, "%d g" % round(left) if left is not None else "?", spool_title(record), record["id"])
+        self.scale.record(scan, grams, True, message, record["id"])
+        self._post(self._weighed, message, True)
+        return ""
+
     def _weigh(self, scan, manual=False):
         """Reader thread: send the settled weight on the pan to Spoolman as
         scan's spool. Returns "" or why not (NFC_WEIGH)."""
@@ -847,6 +922,8 @@ class LaneTagKlipper(object):
             grams = self.scale.due(scan)
             if grams is None:
                 return ""
+        if not scan.spool:
+            return self._weigh_local(scan, grams, manual)
         spool_id = scan.spool["id"]
         try:
             spool = self.spoolman.measure_spool(spool_id, grams)
@@ -1143,6 +1220,7 @@ class LaneTagKlipper(object):
                     filament.as_dict() if filament else "no filament data")
         if not self._wait_for_spoolman():
             scan.spoolman_note = "" if not self.use_spoolman else "Spoolman not configured"
+            self._lookup_local(scan)
             return scan
         try:
             # A spool ID on the tag may come from another app (OpenSpool
@@ -1178,6 +1256,33 @@ class LaneTagKlipper(object):
             scan.spoolman_note = str(exc)
             LOGGER.warning("lanetag_klipper: %s", exc)
         return scan
+
+    def _lookup_local(self, scan):
+        """Worker thread, no Spoolman: the tag's local spool. A tag with a
+        material and none yet gets one when it is weighed."""
+        if not self.use_local or scan.is_qr or not scan.uid:
+            return
+        try:
+            scan.local = self.registry.find_by_uid(scan.uid)
+        except RegistryError as exc:
+            LOGGER.warning("lanetag_klipper: local spools: %s", exc)
+            return
+        finally:
+            self._note_revision()
+        scan.local_new = scan.local is None and scan.filament is not None \
+            and bool(scan.filament.material)
+
+    def _note_revision(self):
+        if self.registry.revision is not None:
+            self.registry_revision = self.registry.revision
+
+    def _local_record(self, scan):
+        """Reader thread: scan's local spool, added from the tag's data if
+        it has none yet."""
+        if scan.local is None:
+            scan.local = self.registry.create(scan.filament, scan.uid, scan.tag_format)
+            scan.local_new = False
+        return scan.local
 
     # Reactor side ---------------------------------------------------------
 
@@ -2265,7 +2370,7 @@ class LaneTagKlipper(object):
         scan = self._scale_target()
         last = None
         if scan is not None:
-            spool = scan.spool or {}
+            spool = scan.spool or local_view(getattr(scan, "local", None)) or {}
             filament = spool.get("filament") or {}
             last = {
                 "title": scan.title(), "uid": scan.uid, "time": scan.time,
@@ -2273,6 +2378,10 @@ class LaneTagKlipper(object):
                 # spool", ...), not scanned.
                 "picked": scan.label if isinstance(scan, PickedSpool) else None,
                 "spool_id": spool.get("id"),
+                # "spoolman", or "lanetag" for a local spool (registry.py);
+                # None when the scan has neither yet.
+                "tracker": "spoolman" if scan.spool else ("lanetag" if spool else None),
+                "local_new": bool(getattr(scan, "local_new", False)),
                 "spoolman_note": scan.spoolman_note,
                 "spool": dict((k, spool.get(k)) for k in (
                     "spool_weight", "initial_weight", "used_weight", "remaining_weight")) if spool else None,
@@ -2302,6 +2411,8 @@ class LaneTagKlipper(object):
             # LaneTag for Klipper sets pressure advance itself (pa_override on and
             # SET_PRESSURE_ADVANCE wrapped): a printer screen leaves PA alone.
             "pa_override": self.pressure_advance.owns_pressure_advance(),
+            # Changes whenever a local spool changes (registry.py).
+            "registry_revision": self.registry_revision,
             "enabled": self.enabled,
             "remote": self.remote_result,
             "reader": self.reader_name,

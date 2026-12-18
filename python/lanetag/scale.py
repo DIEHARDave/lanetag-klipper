@@ -11,6 +11,13 @@ the last send is not taken for the next scanned one."""
 import time
 
 
+def _has_spool(scan):
+    """scan has a spool for a weight: a Spoolman spool, or a local one
+    (Scan.can_weigh)."""
+    can_weigh = getattr(scan, "can_weigh", None)
+    return bool(can_weigh) if can_weigh is not None else bool(getattr(scan, "spool", None))
+
+
 class ScaleSync(object):
     """Decides when the weight on the pan belongs to the last scan. Plain
     logic (no I/O): the reader thread feeds it the bridge's scale status."""
@@ -52,7 +59,7 @@ class ScaleSync(object):
 
     def due(self, scan, now=None):
         """The grams to send for scan now, or None."""
-        if not self.auto_send or scan is None or not getattr(scan, "spool", None):
+        if not self.auto_send or scan is None or not _has_spool(scan):
             return None
         now = time.time() if now is None else now
         if self.held(now):
@@ -77,7 +84,7 @@ class ScaleSync(object):
         """NFC_WEIGH: (grams, "") to send for scan now, or (None, why not)."""
         if scan is None:
             return None, "scan a spool's tag first"
-        if not getattr(scan, "spool", None):
+        if not _has_spool(scan):
             return None, "the last tag has no Spoolman spool (%s)" % (scan.spoolman_note or "not in Spoolman")
         if self.status is None:
             return None, "the reader has no scale"

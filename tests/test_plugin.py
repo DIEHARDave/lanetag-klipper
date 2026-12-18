@@ -188,8 +188,8 @@ def make_plugin(options=None, tools=1, palette=None, afclite=False, zmod_afc=Non
     if zmod_afc is not None:
         objects["zmod_afc"] = FakeZmodAfc(zmod_afc)
     printer = FakePrinter(objects)
-    # No lane_data writes to a Moonraker that is not there.
-    options = dict({"lane_data": False}, **(options or {}))
+    # No lane_data writes or local spools in a Moonraker that is not there.
+    options = dict({"lane_data": False, "local_spools": False}, **(options or {}))
     plugin = klipper_plugin.LaneTagKlipper(FakeConfig(printer, options))
     plugin.platform.zmod_color = objects["zmod_color"]
     return plugin, gcode, objects

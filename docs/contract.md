@@ -33,6 +33,7 @@ or null), `assign` and `cancel`.
 | `write` | The tag write in progress: `state` `waiting`, `done` or `failed`, plus `title`, `format`, `spool`, `timeout`, `message`. |
 | `slot_reader` | The printer has a reader per slot (Snapmaker U1): no picker, no writing. |
 | `qr_scanning`, `qr_error` | A camera QR scan is running; why the last one found nothing. |
+| `registry_revision` | Changes whenever a local spool (no Spoolman, namespace `lanetag_spools`) changes. Contract 1.1 key, published ahead of the rest of 1.1. |
 | `pa_override` | LaneTag for Klipper sets pressure advance itself (the `pa_override` setting on and `SET_PRESSURE_ADVANCE` wrapped). A screen leaves pressure advance alone while it is true. |
 
 `lane` is the producer's name for a slot, the one `NFC_ASSIGN LANE=` takes:

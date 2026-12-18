@@ -267,10 +267,15 @@ same `id` is done.
             "settled": true, "held": true},
   "options": {"enabled": true, "auto_send": true, "min_weight": 50, "window": 120},
   "last": {"title": "SUNLU PLA Grass Green", "uid": "04A1B2C3D4E5F6", "time": 1766000000, "picked": null,
-           "spool_id": 50, "spoolman_note": "",
+           "spool_id": 50, "tracker": "spoolman", "local_new": false, "spoolman_note": "",
            "spool": {"spool_weight": 221, "initial_weight": 1000, "used_weight": 456,
                      "remaining_weight": 544},
            "filament": {"id": 12, "name": "PLA Grass Green", "weight": 1000, "spool_weight": 221}},
   "action": {"id": 3, "action": "current", "state": "done", "message": ""},
   "printing": false}}
 ```
+
+`last.tracker` is `"spoolman"`, `"lanetag"` for a local spool (no Spoolman;
+`spool_id` is then a string), or null when the scan has no spool.
+`local_new` is true for a scan without Spoolman whose first saved weight
+adds a local spool.

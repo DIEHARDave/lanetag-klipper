@@ -7,8 +7,9 @@
 <!-- LaneTag for Klipper's scale page, served by Moonraker's lanetag_web
      component at /server/lanetag/scale. It talks to LaneTag for Klipper
      through Moonraker: POST /printer/lanetag_klipper/scale (README:
-     "Scale page"). While it is open, weights go to Spoolman only when a
-     button here asks (hold). -->
+     "Scale page"). While it is open, weights are saved only when a
+     button here asks (hold). Without Spoolman they go to the printer's
+     local spools (tracker "lanetag"). -->
 <style>
 :root { color-scheme: dark; --bg:#121212; --card:#1e1e1e; --line:#2e2e2e; --text:#e6e6e6;
   --dim:#9a9a9a; --accent:#f57c00; --ok:#43a047; --bad:#e53935; }
@@ -70,7 +71,7 @@ footer a { color:var(--accent); }
         <button id="calibrate">Calibrate with this weight</button>
       </span>
     </div>
-    <p class="hint" id="holdHint">While this page is open, weights go to Spoolman only when you press a button below.</p>
+    <p class="hint" id="holdHint">While this page is open, weights are saved only when you press a button below.</p>
   </section>
 
   <section id="spoolCard" class="hidden">
@@ -84,11 +85,11 @@ footer a { color:var(--accent); }
     <table id="spoolTable"></table>
     <div class="saves">
       <div><button id="saveEmpty">Save as empty spool</button>
-        <p>The empty spool on the scale: Spoolman's empty spool weight for this spool, and for its filament if that has none.</p></div>
+        <p>The empty spool on the scale: the empty spool weight for this spool, and for its filament if that has none.</p></div>
       <div><button id="saveFull">Save as full spool</button>
         <p>A new full spool on the scale: the filament on it (scale less the empty spool) is the spool's starting weight, none used yet; also the filament's weight if it has none.</p></div>
       <div><button id="saveCurrent" class="main">Save current weight</button>
-        <p>The spool as it is now: Spoolman works out what is left.</p></div>
+        <p>The spool as it is now: what is left is worked out from it.</p></div>
     </div>
   </section>
 
@@ -188,8 +189,8 @@ function render(v) {
   const o = v.options;
   $("options").textContent = !o.enabled ? "The scale is turned off in LaneTag for Klipper's settings (scale: False)."
     : "When this page is closed: " + (o.auto_send
-      ? "the first settled weight of " + o.min_weight + " g or more within " + Math.round(o.window) + " s of a scan goes to Spoolman on its own."
-      : "weights go to Spoolman only with NFC_WEIGH (scale_auto_send: False).");
+      ? "the first settled weight of " + o.min_weight + " g or more within " + Math.round(o.window) + " s of a scan is saved on its own."
+      : "weights are saved only with NFC_WEIGH (scale_auto_send: False).");
   const a = v.action;
   if (a && a.id === waitingFor) {
     if (a.state === "running") message("run", label(a.action) + "…");
@@ -200,7 +201,7 @@ function render(v) {
     }
   }
   const ready = scale && scale.state === "connected" && scale.grams !== null && scale.settled && !busy;
-  const spool = v.last && v.last.spool_id;
+  const spool = v.last && (v.last.spool_id || v.last.local_new);
   $("saveEmpty").disabled = $("saveFull").disabled = $("saveCurrent").disabled = !(ready && spool);
   $("tare").disabled = busy || !scale || scale.state !== "connected";
   $("calibrate").disabled = busy || !(scale && scale.grams !== null);
@@ -220,10 +221,16 @@ function renderSpool(v) {
     return;
   }
   const ago = Math.max(0, Math.round(Date.now() / 1000 - last.time));
-  $("spoolTitle").textContent = last.title + (last.spool_id ? " (#" + last.spool_id + ")" : "") +
+  $("spoolTitle").textContent = last.title + (!last.spool_id ? ""
+      : last.tracker === "lanetag" ? " (local spool " + last.spool_id + ")" : " (#" + last.spool_id + ")") +
     (last.picked !== null && last.picked !== undefined
       ? " · picked" + (last.picked ? ": " + last.picked : "") + " (a new tag scan takes over)"
       : " · scanned " + (ago < 120 ? ago + " s" : Math.round(ago / 60) + " min") + " ago");
+  if (!last.spool_id && last.local_new) {
+    $("spoolTable").innerHTML = "<tr><td>No Spoolman: the first weight you save keeps this spool on the printer" +
+      " (local spools).</td><td></td></tr>";
+    return;
+  }
   if (!last.spool_id) {
     $("spoolTable").innerHTML = "<tr><td>Not in Spoolman (" + esc(last.spoolman_note || "no spool") +
       "): add it first (NFC_CREATE_SPOOL).</td><td></td></tr>";
