@@ -38,7 +38,7 @@ from .lane_tags import (CONTRACT_VERSION, OBJECT_NAME as LANE_TAGS_OBJECT, LaneT
                         reader_details)
 from .names import ENDPOINT_PREFIXES, LEGACY_NAMES, NAME
 from .readers.base import ReaderError
-from .readers.detect import READER_TYPES, open_reader
+from .readers.detect import READER_TYPES, bridge_without_reader, open_reader, open_scale_bridge
 from .spoolman import (Spoolman, SpoolmanError, is_bound, normalize_uid, orca_filament_id, spool_color,
                        spool_title, tag_format)
 from .camera import DECODERS as QR_DECODERS
@@ -185,6 +185,13 @@ class LaneTagKlipper(object):
         self.reader_type = config.getchoice(
             "reader", {t: t for t in READER_TYPES}, "auto")
         self.device = config.get("device", "")
+        # A LaneTag Bridge used only for its scale, next to another reader:
+        # auto (look for one), none, or its port.
+        self.scale_device = config.get("scale_device", "auto").strip()
+        if self.scale_device.lower() in ("auto", "none", "off"):
+            self.scale_device = self.scale_device.lower()
+        if self.scale_device == "off":
+            self.scale_device = "none"
         self.baud = config.getint("baud", 115200)
         self.ccid_match = config.get("ccid_reader", "")
         self.poll_interval = config.getfloat("poll_interval", 0.3, minval=0.05)
@@ -512,7 +519,7 @@ class LaneTagKlipper(object):
                     reader = open_reader(
                         self.reader_type, self.device, self.baud, self.ccid_match,
                         lambda uid: decoders.mifare_keysets(uid, self.settings),
-                        self.excluded_ports)
+                        self._reader_excluded())
                 except ReaderError as exc:
                     if str(exc) != last_error:
                         last_error = str(exc)
@@ -525,7 +532,9 @@ class LaneTagKlipper(object):
                     self._stop.wait(self.retry_interval)
                     continue
                 last_error = None
-                self._bridge_opened(reader)
+                self._scale_search_at = 0.
+                if self._scale_bridge is None:
+                    self._bridge_opened(reader)
                 self._post(self._reader_changed, "connected", reader.describe(), "",
                            reader_details(reader))
             try:
@@ -538,6 +547,7 @@ class LaneTagKlipper(object):
                 LOGGER.warning("lanetag_klipper: reader lost: %s", exc)
                 reader.close()
                 reader = None
+                self._drop_scale_bridge()
                 self._bridge_closed()
                 self._post(self._reader_changed, "searching", "", str(exc))
                 continue
@@ -545,6 +555,8 @@ class LaneTagKlipper(object):
                 LOGGER.exception("lanetag_klipper: reader poll failed")
                 reader.close()
                 reader = None
+                self._drop_scale_bridge()
+                self._bridge_closed()
                 self._stop.wait(self.retry_interval)
                 continue
             if tag is not None and tag.incomplete:
@@ -559,20 +571,103 @@ class LaneTagKlipper(object):
             elif tag is not None:
                 scan = self._process(tag)
                 self._post(self._handle_scan, scan)
+            reader = self._arrange_scale(reader)
+            source = self._scale_bridge if self._scale_bridge is not None else reader
             try:
-                self._scale_tick(reader)
+                self._scale_tick(source)
             except ReaderError as exc:
-                LOGGER.warning("lanetag_klipper: reader lost: %s", exc)
-                reader.close()
-                reader = None
-                self._bridge_closed()
-                self._post(self._reader_changed, "searching", "", str(exc))
+                if source is self._scale_bridge:
+                    # Only the scale's bridge is gone (or restarts with new
+                    # settings): the tag reader carries on.
+                    LOGGER.warning("lanetag_klipper: scale bridge lost: %s", exc)
+                    self._drop_scale_bridge()
+                    self._bridge_closed()
+                    self._scale_search_at = time.monotonic() + self.SCALE_REOPEN_DELAY
+                else:
+                    LOGGER.warning("lanetag_klipper: reader lost: %s", exc)
+                    reader.close()
+                    reader = None
+                    self._drop_scale_bridge()
+                    self._bridge_closed()
+                    self._post(self._reader_changed, "searching", "", str(exc))
                 continue
             self._rescan.wait(self.poll_interval)
         self._bridge_closed()
         self._fail_scale_jobs("the reader is gone")
+        self._drop_scale_bridge()
         if reader is not None:
             reader.close()
+
+    # A second LaneTag Bridge, for its scale only (reader thread) -------------
+
+    # How often the reader thread looks for a scale bridge next to the tag
+    # reader while there is none, and how long it waits after one went away
+    # (a bridge restarting with new settings needs about 10 s).
+    SCALE_SEARCH_EVERY = 30.
+    SCALE_REOPEN_DELAY = 12.
+    _scale_bridge = None
+    _scale_search_at = 0.
+
+    def _reader_excluded(self):
+        """Ports the tag reader search skips: the configured ones, and the
+        scale's bridge while it is open."""
+        ports = list(self.excluded_ports)
+        if self._scale_bridge is not None:
+            ports.append(self._scale_bridge.path)
+        return ports
+
+    def _drop_scale_bridge(self):
+        if self._scale_bridge is not None:
+            self._scale_bridge.close()
+            self._scale_bridge = None
+
+    def _arrange_scale(self, reader):
+        """Reader thread: find the scale when the tag reader has none. A
+        bridge without a reader chip that is the tag reader makes way for a
+        real reader found next to it, and stays on as the scale; a reader
+        that is not a bridge gets a scale bridge from another port.
+        Returns the tag reader."""
+        if (not self.use_scale or self.scale_device == "none" or self._scale_bridge is not None
+                or time.monotonic() < self._scale_search_at):
+            return reader
+        chipless = bridge_without_reader(reader)
+        if not chipless and getattr(reader, "scale_capable", lambda: False)():
+            return reader        # the reader's own bridge has the scale
+        self._scale_search_at = time.monotonic() + self.SCALE_SEARCH_EVERY
+        device = "" if self.scale_device == "auto" else self.scale_device
+        if chipless:
+            if self.device or self.reader_type != "auto" or (device and device != reader.path):
+                return reader
+            try:
+                other = open_reader(
+                    self.reader_type, "", self.baud, self.ccid_match,
+                    lambda uid: decoders.mifare_keysets(uid, self.settings),
+                    list(self.excluded_ports) + [reader.path])
+            except ReaderError:
+                return reader
+            if bridge_without_reader(other):
+                other.close()
+                return reader
+            LOGGER.info("lanetag_klipper: tag reader %s; scale on %s",
+                        other.describe(), reader.describe())
+            self._scale_bridge = reader
+            self._bridge_opened(reader)
+            self._post(self._reader_changed, "connected", other.describe(), "",
+                       reader_details(other))
+            self._post(self.gcode.respond_info, "NFC: scale on %s" % reader.describe())
+            return other
+        excluded = list(self.excluded_ports)
+        path = getattr(reader, "path", None)
+        if path:
+            excluded.append(path)
+        bridge = open_scale_bridge(device, self.baud, excluded)
+        if bridge is None:
+            return reader
+        LOGGER.info("lanetag_klipper: scale on %s", bridge.describe())
+        self._scale_bridge = bridge
+        self._bridge_opened(bridge)
+        self._post(self.gcode.respond_info, "NFC: scale on %s" % bridge.describe())
+        return reader
 
     # Scale (reader thread) --------------------------------------------------
 
@@ -597,6 +692,10 @@ class LaneTagKlipper(object):
             "firmware": bridge.get("firmware"), "board": bridge.get("board"),
             "reader": bridge.get("reader"), "protocol": bridge.get("protocol"),
             "scale": bridge.get("scale", "off"),
+            # The bridge's port, and whether it is there for its scale only
+            # (a second device next to the tag reader).
+            "port": getattr(reader, "path", None),
+            "scale_only": reader is self._scale_bridge,
             # Firmware with the scale (0.2.0+), and with Bluetooth scales.
             "scale_capable": reader.scale_capable(),
             "bluetooth": bool(flags & 0x04),
@@ -1511,6 +1610,9 @@ class LaneTagKlipper(object):
         scale_line = self.scale.describe()
         if scale_line:
             lines.append(scale_line)
+        bridge = self._scale_bridge
+        if bridge is not None:
+            lines.append("  on %s" % bridge.describe())
         if self.last is not None:
             age = time.time() - self.last.time
             lines.append("Last scan (%s), %ds ago: %s" % (self.last.source(), age, self.last.title()))

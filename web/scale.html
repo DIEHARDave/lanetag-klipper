@@ -153,14 +153,15 @@ function render(v) {
   view = v;
   const bridge = v.bridge, scale = v.scale;
   $("reader").textContent = v.reader.state === "connected"
-    ? v.reader.name + (bridge ? " · bridge " + bridge.firmware + " on " + bridge.board : "")
+    ? v.reader.name + (bridge ? (bridge.scale_only ? " · scale: LaneTag Bridge " + bridge.firmware + " on " + bridge.port
+                                                : " · bridge " + bridge.firmware + " on " + bridge.board) : "")
     : "Reader " + v.reader.state;
   const capable = bridge && bridge.scale_capable;
   show("noBridge", !capable);
   if (!capable) {
     $("noBridgeText").textContent = v.reader.state !== "connected"
       ? "The NFC reader isn't connected."
-      : !bridge ? "The reader isn't a LaneTag Bridge. The scale works with a LaneTag Bridge (lanetag-bridge firmware 0.2.0 or later)."
+      : !bridge ? "No LaneTag Bridge found. Plug one in (lanetag-bridge firmware 0.2.0 or later): it can be the reader, or sit next to your reader just for the scale."
       : "The bridge runs firmware " + bridge.firmware + ", which has no scale yet: update it to 0.2.0 or later.";
   }
   show("setupCard", !!capable);

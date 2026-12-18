@@ -1047,6 +1047,15 @@ page](#the-scale-page) or with the bridge's `bridgectl.py` (see the bridge's
 README); LaneTag for Klipper finds it through the reader, with nothing to
 configure.
 
+Already have a USB reader (a PN532 board, an ACR122U, any other)? Keep it,
+and plug a LaneTag Bridge in next to it just for the scale: the bridge
+needs no reader chip. LaneTag for Klipper keeps reading tags on your reader
+and finds the bridge on the other port by itself (it looks every 30 s, and
+the console says `NFC: scale on LaneTag Bridge ...`). A bridge with no
+reader chip is only taken as the tag reader when no other reader is
+plugged in. If the search picks the wrong port, name the bridge's port
+with `scale_device:`.
+
 Scan a spool's tag, then set the spool on the scale. The first settled
 weight within two minutes of the scan goes to Spoolman as that spool's
 weight with its empty spool (`PUT /spool/{id}/measure`); Spoolman takes
@@ -1069,6 +1078,7 @@ as for every other Spoolman call.
 | Option | Default | |
 |---|---|---|
 | `scale` | `True` | Use the bridge's scale. |
+| `scale_device` | `auto` | A LaneTag Bridge next to the tag reader, used for its scale: `auto` (looks for one when the reader has no scale), its port (`/dev/serial/by-id/...`), or `none`. |
 | `scale_auto_send` | `True` | Send the weight on its own; `False`: only with `NFC_WEIGH`. |
 | `scale_min_weight` | `50` | Grams; less is not a spool. |
 | `scale_send_window` | `120` | Seconds after a scan in which a weight is sent on its own. |

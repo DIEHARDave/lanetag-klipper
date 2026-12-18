@@ -292,3 +292,184 @@ class PluginScaleTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeBridge(object):
+    """A LaneTag Bridge as the reader thread sees it."""
+
+    def __init__(self, path, reader="pn532_i2c", protocol=2):
+        self.path = path
+        self.bridge = {"firmware": "0.2.0", "board": "esp32c3", "reader": reader,
+                       "protocol": protocol, "flags": 0x06, "scale": "bluetooth"}
+        self.closed = False
+
+    def scale_capable(self):
+        return self.bridge["protocol"] >= 2
+
+    def bridge_settings(self):
+        return {"chip": "auto"}
+
+    def describe(self):
+        return "LaneTag Bridge 0.2.0 (%s) on %s" % (self.bridge["reader"], self.path)
+
+    def close(self):
+        self.closed = True
+
+
+class FakeTagReader(object):
+    def __init__(self, path):
+        self.path = path
+        self.closed = False
+
+    def describe(self):
+        return "PN532 v1.6 on %s" % self.path
+
+    def close(self):
+        self.closed = True
+
+
+class DetectChiplessTest(unittest.TestCase):
+    """open_reader: a bridge without a reader chip is the tag reader only
+    when nothing else answers."""
+
+    def run_detect(self, devices, device=""):
+        from unittest import mock
+        from lanetag.readers import detect
+
+        class Reader(object):
+            def __init__(self, path, baud=115200, keysets=None):
+                self.path = path
+                self.bridge = devices[path]
+                self.closed = False
+
+            def open(self):
+                pass
+
+            def scale_capable(self):
+                return bool(self.bridge and self.bridge.get("protocol", 0) >= 2)
+
+            def close(self):
+                self.closed = True
+
+        with mock.patch.object(detect, "candidate_ports", lambda dev, ex: [dev] if dev else list(devices)), \
+                mock.patch.object(detect.ccid, "find_devices", lambda match: []), \
+                mock.patch.object(detect.pn532, "Pn532Reader", Reader):
+            return detect, detect.open_reader("auto", device)
+
+    def test_real_reader_wins_over_chipless_bridge(self):
+        devices = {"/dev/ttyACM0": {"reader": "no reader found", "protocol": 2},
+                   "/dev/ttyUSB0": None}
+        _, reader = self.run_detect(devices)
+        self.assertEqual(reader.path, "/dev/ttyUSB0")
+
+    def test_chipless_bridge_alone_is_the_reader(self):
+        _, reader = self.run_detect({"/dev/ttyACM0": {"reader": "no reader found", "protocol": 2}})
+        self.assertEqual(reader.path, "/dev/ttyACM0")
+
+    def test_named_device_is_taken_as_is(self):
+        devices = {"/dev/ttyACM0": {"reader": "no pn532_i2c answering", "protocol": 2},
+                   "/dev/ttyUSB0": None}
+        _, reader = self.run_detect(devices, device="/dev/ttyACM0")
+        self.assertEqual(reader.path, "/dev/ttyACM0")
+
+    def test_bridge_without_reader(self):
+        from lanetag.readers.detect import bridge_without_reader
+        self.assertTrue(bridge_without_reader(FakeBridge("a", reader="no reader found")))
+        self.assertTrue(bridge_without_reader(FakeBridge("a", reader="no rc522 answering")))
+        self.assertFalse(bridge_without_reader(FakeBridge("a", reader="PN532 v1.6 (I2C)")))
+        self.assertFalse(bridge_without_reader(FakeTagReader("b")))
+
+
+class ScaleBridgeTest(unittest.TestCase):
+    """A second LaneTag Bridge next to the tag reader, for its scale."""
+
+    def setUp(self):
+        from unittest import mock
+        self.mock = mock
+        self.plugin, self.gcode, _ = make_plugin()
+        self.plugin._post = lambda callback, *args: callback(*args)
+
+    def test_scale_bridge_found_next_to_reader(self):
+        reader = FakeTagReader("/dev/ttyUSB0")
+        bridge = FakeBridge("/dev/ttyACM0", reader="no reader found")
+        calls = []
+
+        def found(device, baud, excluded):
+            calls.append((device, list(excluded)))
+            return bridge
+        with self.mock.patch("lanetag.klipper_plugin.open_scale_bridge", found):
+            self.assertIs(self.plugin._arrange_scale(reader), reader)
+        self.assertIs(self.plugin._scale_bridge, bridge)
+        self.assertEqual(calls, [("", ["/dev/ttyUSB0"])])
+        self.assertTrue(self.plugin.bridge_info["scale_only"])
+        self.assertEqual(self.plugin.bridge_info["port"], "/dev/ttyACM0")
+        self.assertIn("NFC: scale on LaneTag Bridge 0.2.0 (no reader found) on /dev/ttyACM0", self.gcode.info)
+        self.assertIn("/dev/ttyACM0", self.plugin._reader_excluded())
+        # Found: no more searching.
+        with self.mock.patch("lanetag.klipper_plugin.open_scale_bridge", lambda *a: self.fail("searched")):
+            self.plugin._arrange_scale(reader)
+
+    def test_search_waits_between_tries(self):
+        reader = FakeTagReader("/dev/ttyUSB0")
+        calls = []
+        with self.mock.patch("lanetag.klipper_plugin.open_scale_bridge",
+                             lambda *a: calls.append(a)):
+            self.plugin._arrange_scale(reader)
+            self.plugin._arrange_scale(reader)
+        self.assertEqual(len(calls), 1)
+        self.assertIsNone(self.plugin._scale_bridge)
+
+    def test_named_scale_device_and_none(self):
+        reader = FakeTagReader("/dev/ttyUSB0")
+        calls = []
+        self.plugin.scale_device = "/dev/serial/by-id/usb-Espressif"
+        with self.mock.patch("lanetag.klipper_plugin.open_scale_bridge",
+                             lambda device, baud, excluded: calls.append(device)):
+            self.plugin._arrange_scale(reader)
+        self.assertEqual(calls, ["/dev/serial/by-id/usb-Espressif"])
+        self.plugin.scale_device = "none"
+        self.plugin._scale_search_at = 0.
+        with self.mock.patch("lanetag.klipper_plugin.open_scale_bridge", lambda *a: self.fail("searched")):
+            self.plugin._arrange_scale(reader)
+
+    def test_reader_with_own_scale_needs_no_second_bridge(self):
+        reader = FakeBridge("/dev/ttyACM0", reader="PN532 v1.6 (I2C)")
+        with self.mock.patch("lanetag.klipper_plugin.open_scale_bridge", lambda *a: self.fail("searched")):
+            self.assertIs(self.plugin._arrange_scale(reader), reader)
+
+    def test_chipless_bridge_makes_way_for_a_real_reader(self):
+        bridge = FakeBridge("/dev/ttyACM0", reader="no reader found")
+        other = FakeTagReader("/dev/ttyUSB0")
+        excluded = []
+
+        def found(kind, device, baud, ccid, keysets, ports):
+            excluded.extend(ports)
+            return other
+        with self.mock.patch("lanetag.klipper_plugin.open_reader", found):
+            self.assertIs(self.plugin._arrange_scale(bridge), other)
+        self.assertIn("/dev/ttyACM0", excluded)
+        self.assertIs(self.plugin._scale_bridge, bridge)
+        self.assertFalse(bridge.closed)
+        self.assertTrue(self.plugin.bridge_info["scale_only"])
+        self.assertEqual(self.plugin.reader_name, "PN532 v1.6 on /dev/ttyUSB0")
+
+    def test_chipless_bridge_stays_reader_alone(self):
+        bridge = FakeBridge("/dev/ttyACM0", reader="no reader found")
+
+        def none_found(*args):
+            from lanetag.readers.base import ReaderError
+            raise ReaderError("no NFC reader found")
+        with self.mock.patch("lanetag.klipper_plugin.open_reader", none_found):
+            self.assertIs(self.plugin._arrange_scale(bridge), bridge)
+        self.assertIsNone(self.plugin._scale_bridge)
+
+    def test_scale_reads_go_to_the_scale_bridge(self):
+        reader = FakeTagReader("/dev/ttyUSB0")
+        bridge = FakeBridge("/dev/ttyACM0", reader="no reader found")
+        bridge.scale_status = lambda: status(500)
+        self.plugin._scale_bridge = bridge
+        self.plugin._scale_tick(bridge)
+        self.assertEqual(self.plugin.scale.weight()[0], 500)
+        lines = []
+        self.plugin.cmd_NFC_STATUS(type("G", (), {"respond_info": lambda s, t: lines.append(t)})())
+        self.assertIn("  on LaneTag Bridge 0.2.0 (no reader found) on /dev/ttyACM0", lines[0].split("\n"))

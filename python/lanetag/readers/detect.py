@@ -65,14 +65,27 @@ def open_reader(kind="auto", device="", baud=115200, ccid_match="",
         if kind != "auto":
             raise ReaderError("no CCID reader found" + _detail(tried))
 
+    # A LaneTag Bridge without a reader chip (one only there for its scale)
+    # is the tag reader only when no other reader turns up: then the scale
+    # sits on a second port next to the user's reader.
+    chipless = None
     for path in candidate_ports(device, excluded_ports):
         if kind in ("auto", "pn532"):
             reader = pn532.Pn532Reader(path, baud, keysets_for_uid)
             try:
                 reader.open()
-                return reader
             except ReaderError as exc:
                 tried.append(str(exc))
+            else:
+                if device or not bridge_without_reader(reader):
+                    if chipless is not None:
+                        chipless.close()
+                    return reader
+                if chipless is None:
+                    chipless = reader
+                else:
+                    reader.close()
+                continue
         # The PN5180 and the RC522 share the bridge; a PN5180 is tried first
         # because the RC522 probe would send it register writes it does not
         # understand.
@@ -88,7 +101,35 @@ def open_reader(kind="auto", device="", baud=115200, ccid_match="",
                 break             # no bridge on this port: skip the other chip
             except ReaderError as exc:
                 tried.append(str(exc))
+    if chipless is not None:
+        return chipless
     raise ReaderError("no NFC reader found" + _detail(tried))
+
+
+def bridge_without_reader(reader):
+    """A LaneTag Bridge with no reader chip answering (it says "no reader
+    found" or "no <chip> answering")."""
+    bridge = getattr(reader, "bridge", None)
+    if not bridge:
+        return False
+    return (bridge.get("reader") or "").strip().lower().startswith("no ")
+
+
+def open_scale_bridge(device="", baud=115200, excluded_ports=()):
+    """A LaneTag Bridge with scale firmware on another port than the tag
+    reader (device: its port, else the first one found), opened for its
+    scale only; None when there is none."""
+    for path in candidate_ports(device, excluded_ports):
+        reader = pn532.Pn532Reader(path, baud)
+        try:
+            reader.open()
+        except ReaderError as exc:
+            LOGGER.debug("lanetag_klipper: scale bridge on %s: %s", path, exc)
+            continue
+        if reader.scale_capable():
+            return reader
+        reader.close()
+    return None
 
 
 def _detail(tried):
