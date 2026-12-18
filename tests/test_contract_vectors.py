@@ -81,6 +81,9 @@ class ContractVectorTest(unittest.TestCase):
         plugin.lane_data_producer = lambda: None
         if status.get("screen"):
             plugin._set_screen(status["screen"], 90)
+        if status.get("state"):
+            # The reader's state ("connected" for the write cases).
+            plugin.reader_state = status["state"]
         return plugin, gcode, objects, lane_data
 
     def replay(self, vector):
