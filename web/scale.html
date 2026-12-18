@@ -74,7 +74,12 @@ footer a { color:var(--accent); }
   </section>
 
   <section id="spoolCard" class="hidden">
-    <h2>Last scanned spool</h2>
+    <h2>Spool to weigh</h2>
+    <div class="row">
+      <label>Or pick <select id="pick"></select></label>
+      <input type="number" id="pickId" min="1" step="1" placeholder="spool #" class="hidden">
+      <button id="usePick">Use</button>
+    </div>
     <div id="spoolTitle"></div>
     <table id="spoolTable"></table>
     <div class="saves">
@@ -204,19 +209,21 @@ function render(v) {
 
 function label(action) {
   return {tare: "Zero", calibrate: "Calibrate", empty: "Save as empty spool", full: "Save as full spool",
-          current: "Save current weight", settings: "Save setup"}[action] || action;
+          current: "Save current weight", settings: "Save setup", pick: "Pick spool"}[action] || action;
 }
 
 function renderSpool(v) {
   const last = v.last;
   if (!last) {
-    $("spoolTitle").textContent = "Scan a spool's tag on the reader first.";
+    $("spoolTitle").textContent = "Scan a spool's tag on the reader, or pick one above.";
     $("spoolTable").innerHTML = "";
     return;
   }
   const ago = Math.max(0, Math.round(Date.now() / 1000 - last.time));
   $("spoolTitle").textContent = last.title + (last.spool_id ? " (#" + last.spool_id + ")" : "") +
-    " · scanned " + (ago < 120 ? ago + " s" : Math.round(ago / 60) + " min") + " ago";
+    (last.picked !== null && last.picked !== undefined
+      ? " · picked" + (last.picked ? ": " + last.picked : "") + " (a new tag scan takes over)"
+      : " · scanned " + (ago < 120 ? ago + " s" : Math.round(ago / 60) + " min") + " ago");
   if (!last.spool_id) {
     $("spoolTable").innerHTML = "<tr><td>Not in Spoolman (" + esc(last.spoolman_note || "no spool") +
       "): add it first (NFC_CREATE_SPOOL).</td><td></td></tr>";
@@ -283,6 +290,50 @@ $("calibrate").onclick = () => {
   if (!(g > 0)) { message("bad", "Put a known weight on the scale and type its grams."); return; }
   act({action: "calibrate", grams: g});
 };
+// The pick list: the printer's lanes (Moonraker's lane_data, which AFC,
+// Happy Hare, Z-Mod and LaneTag for Klipper write), the active spool, or a
+// spool number. For printers whose own readers fill the lanes.
+async function loadPicks() {
+  const keep = $("pick").value;
+  const items = [];
+  try {
+    const r = await fetch("/server/spoolman/spool_id");
+    const id = r.ok ? ((await r.json()).result || {}).spool_id : null;
+    if (id) items.push({id: id, label: "Active spool", text: "Active spool (#" + id + ")"});
+  } catch (e) { /* no Spoolman in Moonraker */ }
+  try {
+    const r = await fetch("/server/database/item?namespace=lane_data");
+    const lanes = r.ok ? ((await r.json()).result || {}).value || {} : {};
+    Object.keys(lanes).sort((a, b) => a.localeCompare(b, undefined, {numeric: true})).forEach(key => {
+      const l = lanes[key] || {};
+      if (l.spool_id) items.push({id: l.spool_id, label: key,
+        text: key + ": " + (l.name || l.material || "spool") + " (#" + l.spool_id + ")"});
+    });
+  } catch (e) { /* no lane_data on this printer */ }
+  const sel = $("pick");
+  sel.innerHTML = "";
+  [{id: "", label: "", text: "a lane or spool…"}].concat(items, [{id: "other", label: "", text: "Spool number…"}])
+    .forEach(it => {
+      const o = document.createElement("option");
+      o.value = it.id === "" || it.id === "other" ? it.id : it.id + "|" + it.label;
+      o.textContent = it.text;
+      sel.appendChild(o);
+    });
+  if ([...sel.options].some(o => o.value === keep)) sel.value = keep;
+  show("pickId", sel.value === "other");
+}
+$("pick").onchange = () => show("pickId", $("pick").value === "other");
+$("usePick").onclick = () => {
+  const v = $("pick").value;
+  let id = 0, name = "";
+  if (v === "other") { id = parseInt($("pickId").value, 10); name = "#" + id; }
+  else if (v) { const p = v.split("|"); id = parseInt(p[0], 10); name = p.slice(1).join("|"); }
+  if (!(id > 0)) { message("bad", "Pick a lane or type a spool number."); return; }
+  act({action: "pick", spool: id, label: name});
+};
+loadPicks();
+setInterval(loadPicks, 15000);
+
 $("saveEmpty").onclick = () => act({action: "empty"});
 $("saveFull").onclick = () => act({action: "full"});
 $("saveCurrent").onclick = () => act({action: "current"});

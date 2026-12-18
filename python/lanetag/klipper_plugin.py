@@ -68,7 +68,24 @@ REMOTE_ENDPOINTS = ("scan", "assign", "cancel", "info", "screen", "consumed", "r
 BRIDGE_SETTING_KEYS = {"chip": str, "scale": str, "scale_name": str, "sda": int, "scl": int,
                        "rx": int, "tx": int, "sck": int, "miso": int, "mosi": int, "ss": int,
                        "rst": int, "busy": int, "hx_dout": int, "hx_sck": int}
-SCALE_ACTIONS = ("tare", "calibrate", "settings") + SAVE_KINDS
+SCALE_ACTIONS = ("tare", "calibrate", "settings", "pick") + SAVE_KINDS
+
+
+class PickedSpool(object):
+    """A spool chosen on the scale page or screen (a lane's, the active one,
+    or by id) instead of a tag scan: what the save buttons weigh, until a
+    newer scan comes. Has what the saves use from a Scan."""
+
+    def __init__(self, spool, label=""):
+        self.spool = spool
+        self.label = label
+        self.spoolman_note = ""
+        self.time = time.time()
+        self.uid = None
+        self.outcome = None
+
+    def title(self):
+        return spool_title(self.spool)
 # The screen lease of HelixScreen's own LaneTag support (1.2 and later): while it
 # holds the lease, HelixScreen writes lane_data and lane_data: auto leaves it alone.
 # Other clients (the lanetag-helixscreen plugin) only take over the slot prompt.
@@ -241,6 +258,7 @@ class LaneTagKlipper(object):
         self._nearby_at = 0.
         self._reopen = False
         self.scale_action = None
+        self.scale_pick = None        # PickedSpool, or None
         self._action_count = 0
         self.scan_gcode = config.get("scan_gcode", "").strip()
         self.scan_error_gcode = config.get("scan_error_gcode", "").strip()
@@ -758,8 +776,12 @@ class LaneTagKlipper(object):
             # once the jobs are answered.
             self._reopen = not error
             return error
-        if kind in ("weigh", "current"):
+        if kind == "pick":
+            return self._pick_spool(arg)
+        if kind == "weigh":
             return self._weigh(self.last, manual=True)
+        if kind == "current":
+            return self._weigh(self._scale_target(), manual=True)
         if self.scale.status is None:
             return "the reader has no scale"
         if kind == "tare":
@@ -767,8 +789,32 @@ class LaneTagKlipper(object):
         if kind == "calibrate":
             return reader.scale_command({"calibrate": arg})
         if kind in ("empty", "full"):
-            return self._save_weight(self.last, kind)
+            return self._save_weight(self._scale_target(), kind)
         return "unknown scale command %s" % kind
+
+    def _scale_target(self):
+        """What the scale page's saves weigh: the spool picked there, unless
+        a tag was scanned since."""
+        pick, scan = self.scale_pick, self.last
+        if pick is not None and (scan is None or pick.time >= scan.time):
+            return pick
+        return scan
+
+    def _pick_spool(self, arg):
+        """Reader thread: the spool to weigh, from Spoolman. arg: (spool id,
+        label); id 0 forgets the pick."""
+        spool_id, label = arg
+        if not spool_id:
+            self.scale_pick = None
+            return ""
+        if not self.use_spoolman:
+            return "Spoolman is off"
+        try:
+            spool = self.spoolman.get_spool(spool_id)
+        except SpoolmanError as exc:
+            return str(exc)
+        self.scale_pick = PickedSpool(spool, label)
+        return ""
 
     def _save_weight(self, scan, what):
         """Reader thread: the settled weight on the pan as scan's empty or
@@ -2192,6 +2238,12 @@ class LaneTagKlipper(object):
                     raise self.printer.command_error("NFC: calibrate needs grams")
             elif action == "settings":
                 arg = self._bridge_changes(web_request.params.get("settings"))
+            elif action == "pick":
+                spool_id = self._param(web_request, "spool", int, minval=0)
+                if spool_id is None:
+                    raise self.printer.command_error("NFC: pick needs spool (0 to forget the pick)")
+                label = (self._param(web_request, "label", str) or "")[:40]
+                arg = (spool_id, label)
             self._scale_action(action, arg)
         return self._scale_view()
 
@@ -2210,13 +2262,16 @@ class LaneTagKlipper(object):
         return dict(changes)
 
     def _scale_view(self):
-        scan = self.last
+        scan = self._scale_target()
         last = None
         if scan is not None:
             spool = scan.spool or {}
             filament = spool.get("filament") or {}
             last = {
                 "title": scan.title(), "uid": scan.uid, "time": scan.time,
+                # Picked on the page or screen (its label: "T1", "Active
+                # spool", ...), not scanned.
+                "picked": scan.label if isinstance(scan, PickedSpool) else None,
                 "spool_id": spool.get("id"),
                 "spoolman_note": scan.spoolman_note,
                 "spool": dict((k, spool.get(k)) for k in (

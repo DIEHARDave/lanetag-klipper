@@ -248,7 +248,7 @@ screen: everything they show, and their commands. Needs a LaneTag Bridge
 | Field | |
 |-------|--|
 | `hold` | Seconds, up to 300, in which no weight goes to Spoolman on its own (the page is open). Send it with every poll. |
-| `action` | `tare`, `calibrate` (with `grams`), `empty`, `full`, `current` (save the weight for the last scanned spool, as `NFC_SCALE_SAVE`), or `settings` (with `settings`). |
+| `action` | `tare`, `calibrate` (with `grams`), `empty`, `full`, `current` (save the weight for the spool to weigh, as `NFC_SCALE_SAVE`), `pick` (with `spool`, a Spoolman spool id, and an optional `label`: weigh that spool instead of the last scan until a newer scan; `spool: 0` forgets it), or `settings` (with `settings`). |
 | `grams` | `calibrate`: the known weight on the pan. |
 | `settings` | Bridge settings to change: `chip`, `scale` (`off`, `hx711`, `bluetooth`), `scale_name`, `hx_dout`, `hx_sck` and the reader's pins. The bridge restarts with them. Refused while printing. |
 
@@ -266,7 +266,7 @@ same `id` is done.
   "scale": {"source": "hx711", "state": "connected", "device": "HX711", "grams": 765,
             "settled": true, "held": true},
   "options": {"enabled": true, "auto_send": true, "min_weight": 50, "window": 120},
-  "last": {"title": "SUNLU PLA Grass Green", "uid": "04A1B2C3D4E5F6", "time": 1766000000,
+  "last": {"title": "SUNLU PLA Grass Green", "uid": "04A1B2C3D4E5F6", "time": 1766000000, "picked": null,
            "spool_id": 50, "spoolman_note": "",
            "spool": {"spool_weight": 221, "initial_weight": 1000, "used_weight": 456,
                      "remaining_weight": 544},

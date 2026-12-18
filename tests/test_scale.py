@@ -167,6 +167,7 @@ class FakeScaleReader(object):
 
 class FakeSpoolman(object):
     def __init__(self, fail=False):
+        self.spools = {}
         self.measured = []
         self.patched = []
         self.fail = fail
@@ -178,6 +179,11 @@ class FakeSpoolman(object):
     def patch_filament(self, filament_id, fields):
         self.patched.append(("filament", filament_id, fields))
         return dict({"id": filament_id, "name": "Grass Green"}, **fields)
+
+    def get_spool(self, spool_id):
+        if spool_id not in self.spools:
+            raise SpoolmanError("Spoolman: Spool not found")
+        return dict(self.spools[spool_id])
 
     def measure_spool(self, spool_id, grams):
         if self.fail:
@@ -273,6 +279,49 @@ class PluginScaleTest(unittest.TestCase):
         self.assertEqual(plugin.scale_action["state"], "failed")
         self.assertEqual(plugin.scale_action["message"], "the weight has not settled yet")
 
+    def test_picked_spool_is_weighed_until_a_new_scan(self):
+        plugin, _, _ = make_plugin()
+        plugin.spoolman = FakeSpoolman()
+        plugin.spoolman.spools[91] = {"id": 91, "spool_weight": 200, "filament": {"id": 9, "name": "Cocoa Brown"}}
+        plugin._thread = object()
+        plugin.reader_state = "connected"
+        reader = FakeScaleReader(status(900))
+        old = self.scan(plugin)
+
+        class Request(object):
+            def __init__(self, **params):
+                self.params = params
+
+        with self.assertRaises(Exception):
+            plugin._ep_scale(Request(action="pick"))
+        plugin._ep_scale(Request(action="pick", spool=91, label="T1"))
+        plugin._scale_tick(reader)
+        view = plugin._ep_scale(Request(hold=10.))
+        self.assertEqual(view["last"]["spool_id"], 91)
+        self.assertEqual(view["last"]["picked"], "T1")
+        plugin._ep_scale(Request(action="current"))
+        plugin._scale_tick(reader)
+        self.assertEqual(plugin.spoolman.measured, [(91, 900)])
+        # Not in Spoolman: refused, the pick stays.
+        plugin._ep_scale(Request(action="pick", spool=5))
+        plugin._scale_tick(reader)
+        self.assertEqual(plugin.scale_action["state"], "failed")
+        self.assertIn("Spool not found", plugin.scale_action["message"])
+        self.assertEqual(plugin._scale_target().spool["id"], 91)
+        # A newer scan takes over; an older one does not.
+        self.assertIsNot(plugin._scale_target(), old)
+        new = self.scan(plugin, spool_id=60)
+        new.time = plugin.scale_pick.time + 1
+        view = plugin._ep_scale(Request())
+        self.assertEqual(view["last"]["spool_id"], 60)
+        self.assertIsNone(view["last"]["picked"])
+        # pick 0 forgets it.
+        plugin.last = old
+        plugin._ep_scale(Request(action="pick", spool=0))
+        plugin._scale_tick(reader)
+        self.assertIsNone(plugin.scale_pick)
+        self.assertIs(plugin._scale_target(), old)
+
     def test_settings_checked(self):
         plugin, _, _ = make_plugin()
         plugin._thread = object()
@@ -289,9 +338,6 @@ class PluginScaleTest(unittest.TestCase):
         plugin._scale_tick(object())
         self.assertIsNone(plugin.get_status(0)["scale"])
 
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class FakeBridge(object):
@@ -473,3 +519,7 @@ class ScaleBridgeTest(unittest.TestCase):
         lines = []
         self.plugin.cmd_NFC_STATUS(type("G", (), {"respond_info": lambda s, t: lines.append(t)})())
         self.assertIn("  on LaneTag Bridge 0.2.0 (no reader found) on /dev/ttyACM0", lines[0].split("\n"))
+
+
+if __name__ == "__main__":
+    unittest.main()

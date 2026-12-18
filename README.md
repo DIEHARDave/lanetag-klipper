@@ -1095,9 +1095,16 @@ has it under `scale`.
 Mainsail's sidebar. Moonraker serves it (`moonraker/components/lanetag_web.py`);
 the installers add it, and on Kiln OS the plugin's `moonraker.conf` does.
 Moonraker loads it at its next restart (Zmod: the next reboot). The page
-shows the live weight, the last scanned spool's weights in Spoolman, and:
+shows the live weight, the weights in Spoolman of the spool to weigh, and
+the buttons below.
 
-| Button | What goes to Spoolman, for the last scanned spool |
+The spool to weigh is the last tag scanned, or one picked under **Or
+pick**: a lane's spool (from Moonraker's `lane_data`, which AFC, Happy
+Hare, Z-Mod and LaneTag for Klipper write), the active spool, or a spool
+number. So the scale also works on printers whose AFC or MMU reads the tags
+itself. A tag scanned after the pick takes over again.
+
+| Button | What goes to Spoolman, for the spool to weigh |
 |---|---|
 | **Zero** | Nothing: zeroes the scale (pan empty). |
 | **Calibrate** (load cell) | Nothing: a known weight on the pan sets the scale's factor. |
@@ -1115,8 +1122,11 @@ entry away. LaneTag for HelixScreen has the same on the printer's screen.
 The page talks to the `lanetag_klipper/scale` endpoint
 ([docs/remote-api.md](docs/remote-api.md)).
 
-**Status:** tested against a fake bridge and a fake Spoolman only. Not yet
-run with a real scale on a bridge.
+**Status:** tested on an AD5X (Z-Mod) with a Renpho ES-SNG01 Bluetooth
+scale on an ESP32-C3 bridge, alone and next to a USB PN532 (zero, empty,
+full, current, from the page and from LaneTag for HelixScreen). Picking a
+lane, a load cell (HX711) and the automatic send after a real tag scan are
+not yet tried on hardware.
 
 (The thin SPI bridge protocol in [docs/pn5180-bridge.md](docs/pn5180-bridge.md),
 where LaneTag for Klipper's own PN5180 and RC522 drivers do the chip work, has no
