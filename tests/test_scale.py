@@ -259,6 +259,7 @@ class PluginScaleTest(unittest.TestCase):
         self.assertEqual(view["action"]["state"], "running")
         plugin._scale_tick(reader)
         self.assertEqual(plugin.scale_action["state"], "done")
+        self.assertIn("empty spool 221 g saved", plugin.scale_action["message"])
         self.assertEqual(plugin.spoolman.patched, [("spool", 50, {"spool_weight": 221}),
                                                    ("filament", 7, {"spool_weight": 221})])
         reader.scale = status(1221)

@@ -182,7 +182,7 @@ function render(v) {
   if (a && a.id === waitingFor) {
     if (a.state === "running") message("run", label(a.action) + "…");
     else {
-      message(a.state === "done" ? "ok" : "bad", label(a.action) + (a.state === "done" ? ": done" : ": " + a.message));
+      message(a.state === "done" ? "ok" : "bad", label(a.action) + ": " + (a.message || (a.state === "done" ? "done" : "failed")));
       waitingFor = 0;
       busy = false;
     }

@@ -757,6 +757,10 @@ class LaneTagKlipper(object):
             def finish():
                 action["state"] = "failed" if result else "done"
                 action["message"] = result or ""
+                if not result and kind in SAVE_KINDS:
+                    # What went to Spoolman, for the page to show.
+                    sent = (self.scale.summary() or {}).get("sent") or {}
+                    action["message"] = sent.get("message", "")
             self._post(finish)
         self._queue_scale_job(kind, arg, done)
         return action
