@@ -1040,9 +1040,12 @@ hardware yet.
 
 ### Scale on the USB bridge
 
-A LaneTag Bridge (firmware 0.2.0 or later) can also read a scale next to
-the reader: a load cell through an HX711, or a Bluetooth kitchen scale on
-an ESP32 board with Bluetooth. Set the scale up on the [scale
+A LaneTag Bridge (firmware 0.2.0 or later) adds a scale to the printer: a
+load cell through an HX711 wired to the bridge, plugged into the printer's
+USB, no Wi-Fi needed. A Bluetooth kitchen scale works too on ESP32 boards
+with Bluetooth, but if the printer is on Wi-Fi anyway, a [LaneTag Station
+Wi-Fi](https://github.com/DIEHARDave/LaneTag) with the same scale is the
+simpler choice. Set the scale up on the [scale
 page](#the-scale-page) or with the bridge's `bridgectl.py` (see the bridge's
 README); LaneTag for Klipper finds it through the reader, with nothing to
 configure.
@@ -1091,6 +1094,8 @@ has it under `scale`.
 
 #### The scale page
 
+![The scale page in a desktop browser](docs/images/scale-page.png)
+
 `http://<printer>/server/lanetag/scale`, also **LaneTag scale** in
 Mainsail's sidebar. Moonraker serves it (`moonraker/components/lanetag_web.py`);
 the installers add it, and on Kiln OS the plugin's `moonraker.conf` does.
@@ -1118,7 +1123,14 @@ taken as the spool's weight). **Scale setup** sets the bridge's scale (load
 cell pins, Bluetooth scale by name or from the list of scales the bridge
 hears) and its reader chip; the bridge restarts with it, not while printing.
 `[lanetag_web] sidebar_link: False` in Moonraker's config takes the sidebar
-entry away. LaneTag for HelixScreen has the same on the printer's screen.
+entry away.
+
+[LaneTag for HelixScreen](https://github.com/DIEHARDave/lanetag-helixscreen)
+has the same on the printer's screen (LaneTag page, **Weigh...**), and
+**Weigh on scale** in each lane's menu. Calibrating and setting up the
+scale are on this page only.
+
+![LaneTag for HelixScreen's scale screen](docs/images/helix-scale-screen.png)
 The page talks to the `lanetag_klipper/scale` endpoint
 ([docs/remote-api.md](docs/remote-api.md)).
 
