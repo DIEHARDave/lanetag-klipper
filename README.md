@@ -1120,8 +1120,8 @@ has it under `scale`.
 #### Without Spoolman: local spools
 
 With no `[spoolman]` in Moonraker, the weights stay on the printer instead,
-in Moonraker's database (namespace `lanetag_spools`), as the lane status
-spec's local spool records (SPEC.md 6.1, tracker `lanetag`). A tag's spool
+in Moonraker's database (namespace `local_spools`), as the lane status
+spec's local spool records (SPEC.md 6.1, tracker `local`). A tag's spool
 is added there the first time you save a weight for it, from what the tag
 says (material, color, brand, name, temperatures, the full spool's filament
 weight); scanning the tag again finds it. The scale page and LaneTag for

@@ -9,7 +9,7 @@
      through Moonraker: POST /printer/lanetag_klipper/scale (README:
      "Scale page"). While it is open, weights are saved only when a
      button here asks (hold). Without Spoolman they go to the printer's
-     local spools (tracker "lanetag"). The ports card picks the reader's
+     local spools (tracker "local"). The ports card picks the reader's
      and the scale bridge's USB ports: POST /printer/lanetag_klipper/ports. -->
 <style>
 :root { color-scheme: dark; --bg:#121212; --card:#1e1e1e; --line:#2e2e2e; --text:#e6e6e6;
@@ -234,7 +234,7 @@ function renderSpool(v) {
   }
   const ago = Math.max(0, Math.round(Date.now() / 1000 - last.time));
   $("spoolTitle").textContent = last.title + (!last.spool_id ? ""
-      : last.tracker === "lanetag" ? " (local spool " + last.spool_id + ")" : " (#" + last.spool_id + ")") +
+      : last.tracker === "local" ? " (local spool " + last.spool_id + ")" : " (#" + last.spool_id + ")") +
     (last.picked !== null && last.picked !== undefined
       ? " · picked" + (last.picked ? ": " + last.picked : "") + " (a new tag scan takes over)"
       : " · scanned " + (ago < 120 ? ago + " s" : Math.round(ago / 60) + " min") + " ago");

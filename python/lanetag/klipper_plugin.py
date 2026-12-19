@@ -47,7 +47,7 @@ from .camera import DECODERS as QR_DECODERS
 from .decoders.ndef import text_message, type2_image
 from .platforms import make_platform, option_default
 from .pressure_advance import PressureAdvance
-from .registry import LocalRegistry, RegistryError, plan_measure, view as local_view
+from .registry import TRACKER, LocalRegistry, RegistryError, plan_measure, view as local_view
 from .runout import BackupLanes
 from .scale import SAVE_KINDS, ScaleSync, plan_save
 from .remote import API_VERSION, RemoteError, tag_from_json
@@ -2738,9 +2738,9 @@ class LaneTagKlipper(object):
                 # spool", ...), not scanned.
                 "picked": scan.label if isinstance(scan, PickedSpool) else None,
                 "spool_id": spool.get("id"),
-                # "spoolman", or "lanetag" for a local spool (registry.py);
+                # "spoolman", or "local" for a local spool (registry.py);
                 # None when the scan has neither yet.
-                "tracker": "spoolman" if scan.spool else ("lanetag" if spool else None),
+                "tracker": "spoolman" if scan.spool else (TRACKER if spool else None),
                 "local_new": bool(getattr(scan, "local_new", False)),
                 "spoolman_note": scan.spoolman_note,
                 "spool": dict((k, spool.get(k)) for k in (

@@ -1,12 +1,12 @@
 """Local spools, for printers without Spoolman: lanetag-klipper's own spool
-tracker (tracker name "lanetag"), kept in Moonraker's database.
+tracker (tracker name "local"), kept in Moonraker's database.
 
 The records follow the lane status spec (SPEC.md section 6.1, "Local spool
 records"): Spoolman's spool object with a string id, a plain
 filament.orca_filament_id, and last_lane and updated added. REFERENCE.md
 Part D section 1.5 sets the storage:
 
-    namespace lanetag_spools
+    namespace local_spools
       spool_<id>: one record
       meta:       {"next_id": int, "revision": int}
 
@@ -27,8 +27,8 @@ import urllib.request
 
 from .spoolman import DENSITY, normalize_uid
 
-NAMESPACE = "lanetag_spools"
-TRACKER = "lanetag"
+NAMESPACE = "local_spools"
+TRACKER = "local"
 META = "meta"
 TIMEOUT = 5.
 
@@ -134,7 +134,7 @@ def plan_measure(grams, record):
 
 
 class LocalRegistry(object):
-    """The lanetag_spools namespace through Moonraker's /server/database/item.
+    """The local_spools namespace through Moonraker's /server/database/item.
     Called from worker threads; one lock keeps id and revision counting
     straight."""
     timeout = TIMEOUT

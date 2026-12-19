@@ -25,10 +25,10 @@ KEY = "reader"
 TIMEOUT = 5.
 
 # Signs of an install that ran before 0.15 (and so may rely on the old
-# search): save_variables keys and Moonraker database namespaces only
-# lanetag-klipper writes.
+# search): save_variables keys and the Moonraker database namespace only
+# lanetag-klipper writes (local_spools is new in 0.15).
 OLD_VARIABLE_PREFIXES = ("lanetag_", "ff_nfc_", "flsun_nfc_")
-OLD_NAMESPACES = ("lanetag_pa", "lanetag_spools")
+OLD_NAMESPACES = ("lanetag_pa",)
 
 
 class StoreError(IOError):

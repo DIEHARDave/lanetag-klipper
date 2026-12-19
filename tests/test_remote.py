@@ -263,7 +263,7 @@ class EndpointTest(unittest.TestCase):
         self.assertEqual((reply["spool"], bound), (31, [(31, scan.uid)]))
         self.pending_spool()
         with self.assertRaises(CommandError):
-            self.call("consumed", spool={"tracker": "lanetag", "id": "4"})
+            self.call("consumed", spool={"tracker": "local", "id": "4"})
         self.assertIsNotNone(self.plugin.pending)
 
     def test_leases_per_client_and_native_wins(self):

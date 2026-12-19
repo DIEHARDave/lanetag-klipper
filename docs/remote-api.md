@@ -316,7 +316,7 @@ same `id` is done.
   "printing": false}}
 ```
 
-`last.tracker` is `"spoolman"`, `"lanetag"` for a local spool (no Spoolman;
+`last.tracker` is `"spoolman"`, `"local"` for a local spool (no Spoolman;
 `spool_id` is then a string), or null when the scan has no spool.
 `local_new` is true for a scan without Spoolman whose first saved weight
 adds a local spool.

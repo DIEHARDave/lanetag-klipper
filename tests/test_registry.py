@@ -170,7 +170,7 @@ class PluginLocalSpoolTest(unittest.TestCase):
         self.assertEqual(plugin.scale_action["state"], "done", plugin.scale_action["message"])
         self.assertEqual(plugin.registry.db["spool_1"]["used_weight"], 500)
         view = plugin._ep_scale(Request(hold=10.))
-        self.assertEqual(view["last"]["tracker"], "lanetag")
+        self.assertEqual(view["last"]["tracker"], "local")
         self.assertEqual(view["last"]["spool_id"], "1")
         self.assertEqual(view["last"]["spool"]["remaining_weight"], 500)
         self.assertEqual(plugin.get_status(0)["registry_revision"], 4)
