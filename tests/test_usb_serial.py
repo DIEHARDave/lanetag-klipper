@@ -200,7 +200,7 @@ class DetectTest(unittest.TestCase):
         self.assertIsNone(usb_serial.chip_of(self.devices[2]))
 
     def test_ports_are_probed_without_kernel_drivers(self):
-        ports = [p for p in detect.candidate_ports("", []) if p.startswith("usb:")]
+        ports = [p for p in detect.candidate_ports("", [], generic=True) if p.startswith("usb:")]
         self.assertEqual(ports, ["usb:ff_nfc_test_1-1.2", "usb:ff_nfc_test_1-1.4"])
 
     def test_kernel_bound_devices_are_left_alone(self):

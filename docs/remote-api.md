@@ -239,6 +239,47 @@ The progress shows in the `lanetag_klipper` object's `write` field.
 Stop waiting for a tag to write. `{"cancelled": false}` when nothing was
 waiting.
 
+## POST /printer/lanetag_klipper/ports
+
+The reader picker of the scale page and LaneTag for HelixScreen: the USB
+serial ports, and where the tag reader and the scale bridge are. The search
+only opens readers that identify themselves (CCID, a LaneTag Bridge with its
+own USB name); a reader on a USB-serial chip is picked here once and kept in
+Moonraker's database (namespace `lanetag_klipper`, key `reader`).
+
+| Field | |
+|-------|--|
+| `port` | Try only this port (a path from `ports`) and keep it, by its `/dev/serial/by-id` name, when the reader (or scale bridge) answers. |
+| `role` | `reader` (default) or `scale`. |
+| `forget` | `true`: forget the kept port for `role`. |
+
+Refused while printing, while another try runs, and when `device:` (or
+`scale_device:`) in the config names the port. A try runs in the reader's
+thread: the answer's `find` has its `id` and `state` (`queued`, `running`,
+`done`, `failed`, with `message`). Poll without fields until it is done.
+
+```json
+{"result": {
+  "ports": [{"path": "/dev/ttyUSB0", "stable": "/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0",
+             "vid": "1a86", "pid": "7523", "product": "USB Serial", "auto": false,
+             "in_use": true, "excluded": false, "role": "reader"},
+            {"path": "/dev/ttyACM0", "stable": "/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit-if00",
+             "vid": "303a", "pid": "1001", "product": "USB JTAG/serial debug unit", "auto": false,
+             "in_use": false, "excluded": false, "role": null}],
+  "reader": {"device": "/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0", "source": "saved",
+             "path": "/dev/ttyUSB0", "state": "connected", "name": "PN532 v1.6 on /dev/ttyUSB0"},
+  "scale": {"device": "", "source": "", "path": null},
+  "find": {"id": 1, "port": "/dev/ttyUSB0", "role": "reader", "forget": false,
+           "state": "done", "message": "PN532 v1.6 on /dev/ttyUSB0, kept as /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0"},
+  "printing": false}}
+```
+
+`auto`: the search opens it by itself. `in_use`: another program has it
+open (Klipper's own ports included: `role` says which are ours).
+`excluded`: a Klipper MCU or another config section uses it; don't offer
+it. `source`: `config` (`device:` / `scale_device:`), `saved` (picked
+here), or `""`.
+
 ## POST /printer/lanetag_klipper/scale
 
 The scale page (`/server/lanetag/scale`) and LaneTag for HelixScreen's scale

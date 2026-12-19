@@ -89,15 +89,28 @@ move from either, see [Moving from zmod_nfc or KILN_NFC](#moving-from-zmod_nfc-o
 | **RC522** (MFRC522) | USB through [LaneTag Bridge](#usb-bridge-for-pn532-rc522-and-pn5180) | ISO 14443A | SPI only, so it needs the bridge. Power it from 3.3 V. Cannot read ISO 15693 (OpenPrintTag). |
 | **[LaneTag Station Wi-Fi](https://github.com/DIEHARDave/LaneTag)** | Wi-Fi: an ESP32 with a PN532 (I2C or HSU), an RC522 (SPI) or a PN5180 (SPI) | ISO 14443A; also ISO 15693 with a PN5180 | A reader anywhere on the network, for one or several printers. No LaneTag Bridge needed: the ESP32 drives the RC522 and PN5180 itself. See [Network readers](#network-readers). |
 
-`reader: auto` (the default) uses the first CCID reader it finds, then probes
-USB-serial adapters for a PN532 (a LaneTag Bridge answers as one,
-whatever chip it carries) or a PN5180/RC522 bridge. It never probes serial
-ports that a Klipper MCU uses, ports from unknown USB vendors, ports another
-config section names (an AFC unit's or ACE's `serial_port`, an MMU's
-`serial`), or ports something else already has open, such as AFC's ACE
-driver with `serial_port: auto`. A port seen open by someone else is left
-alone for a minute after it was last open, so a device that reconnects isn't
-probed in the gap. To be sure, name the reader (`reader:` and `device:`).
+`reader: auto` (the default) only opens readers that say what they are: CCID
+readers (ACR122U, ACR1552U), and a LaneTag Bridge whose USB name is "LaneTag
+Bridge" (on boards with native USB that set it). A USB-serial chip (CH340,
+CP210x, FTDI, a Pico, an ESP32) says which chip it is, not what is wired to
+it: on a printer that could be a probe, a filament unit or a display. So
+LaneTag for Klipper never sends reader commands to such a port unless you
+tell it to:
+
+- **Pick it once:** run `NFC_FIND_READER`. It lists the USB serial ports;
+  `NFC_FIND_READER PORT=2` tries only port 2 and, when a reader answers,
+  keeps it by its `/dev/serial/by-id/...` name (in Moonraker's database), so
+  boot order and other devices don't matter. The [scale page](#the-scale-page)
+  and LaneTag for HelixScreen have the same picker. `FORGET=1` forgets it.
+- **Or name it** in the config: `device: /dev/serial/by-id/...`. A `device:`
+  wins over a picked port.
+
+**Updating from 0.14 or older:** an install that already ran here gets the
+old search once more after the update (every USB-serial port that no
+Klipper MCU uses, that no other section names and that nothing else has
+open) and keeps the port it finds, so a PN532 on a CH340 goes on working
+without a pick. After that the search is strict as above. If that one
+search found nothing (the reader was unplugged), pick the port.
 
 **Kiln OS on the AD5X** runs its own kernel, which has the CH340, CP210x,
 FTDI, PL2303 and CDC-ACM drivers: readers show up as `/dev/ttyUSB*` or
@@ -301,8 +314,9 @@ restarts Moonraker and Klipper. Other paths: `PRINTER_DATA=...` and
   plain tag sets the lane's material and color.
 * **Readers:** USB PN532 boards (CH340, CP2102), RC522/PN5180 through the
   [LaneTag Bridge](#usb-bridge-for-pn532-rc522-and-pn5180), and PC/SC readers
-  such as the ACR122U. The search never touches a Klipper MCU's port, a port
-  another section names, or one already open elsewhere. If
+  such as the ACR122U. Only CCID readers and LaneTag Bridges that name
+  themselves are found by themselves; pick a reader on a USB-serial chip
+  once with `NFC_FIND_READER` (or name it with `device:`). If
   `pcscd` runs on the printer, it takes the ACR122U first: the installer
   says how to stop it. A new `dialout`/`plugdev` group membership needs a
   reboot.
@@ -1021,19 +1035,20 @@ LaneTag Bridge ([lanetag-usb-bridge](https://github.com/DIEHARDave/lanetag-bridg
 is an RFID/NFC to USB bridge: firmware for an ESP32 or Seeed XIAO (SAMD21,
 RP2350) board that puts a PN532, an RC522 or a PN5180 on the printer's
 USB port. The printer sees **a PN532 on a USB serial port** whichever chip is
-fitted, so LaneTag for Klipper uses its PN532 driver for all three. There is nothing to
-configure here: `reader: auto` (the default) finds the bridge, as does
-`reader: pn532`.
+fitted, so LaneTag for Klipper uses its PN532 driver for all three. A bridge
+whose USB name is "LaneTag Bridge" (ESP32-S2/S3, XIAO SAMD21/RP2350, firmware
+that sets it) is found by itself; on other boards pick its port once with
+`NFC_FIND_READER` or name it with `device:`.
 
 - **PN532**: the bridge passes commands through to the chip.
 - **RC522 / PN5180**: the bridge emulates a PN532 for ISO 14443A tags: NTAG,
   MIFARE Classic (so Bambu, Creality, Snapmaker and Qidi tags read as usual)
   and Type 4.
 - **Boards**: ESP32-C3, S2, S3 and C6 show up as a USB CDC-ACM port
-  (`/dev/ttyACM0` on Zmod; driven over usbfs on Kiln OS). Classic ESP32
-  boards use their CP210x or CH340 chip. The bridge also runs on the Seeed
-  XIAO SAMD21 and XIAO RP2350; LaneTag for Klipper does not probe Seeed's USB vendor ID,
-  so name the port for those (`device: /dev/ttyACM0`).
+  (`/dev/ttyACM0` on Zmod; driven over usbfs on Kiln OS). The C3 and C6
+  use the chip's built-in USB, whose name can't be changed, and classic
+  ESP32 boards use their CP210x or CH340 chip: pick their port once. The
+  bridge also runs on the Seeed XIAO SAMD21 and XIAO RP2350.
 
 The bridge also reads ISO 15693 tags (OpenPrintTag) on a PN5180 through
 commands of its own, but LaneTag for Klipper does not use them yet. Wiring, pins and
@@ -1062,8 +1077,9 @@ needs no reader chip. LaneTag for Klipper keeps reading tags on your reader
 and finds the bridge on the other port by itself (it looks every 30 s, and
 the console says `NFC: scale on LaneTag Bridge ...`). A bridge with no
 reader chip is only taken as the tag reader when no other reader is
-plugged in. If the search picks the wrong port, name the bridge's port
-with `scale_device:`.
+plugged in. The search finds a bridge whose USB name says LaneTag Bridge;
+for any other bridge pick its port once with `NFC_FIND_READER PORT=<n>
+SCALE=1` (or the scale page), or name it with `scale_device:`.
 
 Scan a spool's tag, then set the spool on the scale. The first settled
 weight within two minutes of the scan goes to Spoolman as that spool's
@@ -1087,7 +1103,7 @@ as for every other Spoolman call.
 | Option | Default | |
 |---|---|---|
 | `scale` | `True` | Use the bridge's scale. |
-| `scale_device` | `auto` | A LaneTag Bridge next to the tag reader, used for its scale: `auto` (looks for one when the reader has no scale), its port (`/dev/serial/by-id/...`), or `none`. |
+| `scale_device` | `auto` | A LaneTag Bridge next to the tag reader, used for its scale: `auto` (the port picked with `NFC_FIND_READER SCALE=1`, else a bridge whose USB name says LaneTag Bridge, looked for when the reader has no scale), its port (`/dev/serial/by-id/...`), or `none`. |
 | `scale_auto_send` | `True` | Send the weight on its own; `False`: only with `NFC_WEIGH`. |
 | `scale_min_weight` | `50` | Grams; less is not a spool. |
 | `scale_send_window` | `120` | Seconds after a scan in which a weight is sent on its own. |
@@ -1296,6 +1312,7 @@ the Spoolman lookup and the slot prompt.
 | `NFC_CREATE_SPOOL` | Add the scanned filament to Spoolman. |
 | `NFC_DUMP [RAW=1]` | Everything read from the last tag; `RAW=1` adds a memory dump. |
 | `NFC_RESCAN` | Read the tag on the reader again. |
+| `NFC_FIND_READER [PORT=<n or path>] [SCALE=1] [FORGET=1]` | No options: list the USB serial ports, which one holds the reader and the scale bridge, and which other programs or config sections use. `PORT=`: try only that port for the reader (`SCALE=1`: for the scale bridge) and keep it by its `/dev/serial/by-id` name. `FORGET=1`: forget the kept port. Not while printing; a `device:` (or `scale_device:`) in the config wins. |
 | `NFC_TEST_SCAN TEXT=PLA:FF0000` / `SPOOL=<id>` / `UID=<hex>` | Simulate a scan, to try the prompt and Spoolman flow without a reader. |
 | `NFC_QR_SCAN [TIME=<s>]` | Read a Spoolman QR label with the printer camera (the `SCAN_QR_LABEL` macro runs this). |
 | `NFC_QR_CANCEL` | Stop looking for a QR label. |

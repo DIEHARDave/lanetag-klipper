@@ -35,10 +35,12 @@ from .beeper import Beeper
 from .decoders.crypto import key_matches
 from .decoders import vendors
 from .lane_tags import (CONTRACT_VERSION, OBJECT_NAME as LANE_TAGS_OBJECT, LaneTags,
-                        reader_details)
+                        reader_details, reader_port)
 from .names import ENDPOINT_PREFIXES, LEGACY_NAMES, NAME
 from .readers.base import ReaderError
-from .readers.detect import READER_TYPES, bridge_without_reader, open_reader, open_scale_bridge
+from .readers.detect import (READER_TYPES, bridge_without_reader, list_ports, open_reader,
+                              open_scale_bridge, stable_path, unnamed_ports)
+from .reader_store import ReaderStore, StoreError, old_install
 from .spoolman import (Spoolman, SpoolmanError, is_bound, normalize_uid, orca_filament_id, spool_color,
                        spool_title, tag_format)
 from .camera import DECODERS as QR_DECODERS
@@ -64,7 +66,7 @@ SPOOLMAN_REMOTE_METHOD = "spoolman_set_active_spool"
 # Seconds after klippy:ready before an install with the old names moves.
 MIGRATE_DELAY = 10.
 REMOTE_ENDPOINTS = ("scan", "assign", "cancel", "info", "screen", "consumed", "rescan",
-                    "prompt", "create_spool", "write", "write_cancel", "scale")
+                    "prompt", "create_spool", "write", "write_cancel", "scale", "ports")
 # Bridge settings the scale page may change (lanetag-bridge docs/protocol.md, F8).
 BRIDGE_SETTING_KEYS = {"chip": str, "scale": str, "scale_name": str, "sda": int, "scl": int,
                        "rx": int, "tx": int, "sck": int, "miso": int, "mosi": int, "ss": int,
@@ -207,6 +209,17 @@ class Scan(object):
         return data
 
 
+def serial_port(reader):
+    """The reader's serial port (/dev/... or usb:...), None for a CCID
+    reader or one on SPI."""
+    port = reader_port(reader) or ""
+    return port if port.startswith(("/dev/tty", "/dev/serial/", "usb:")) else None
+
+
+def _kept(port, saved):
+    return ", kept as %s" % port if saved else " (not kept: Moonraker did not answer)"
+
+
 class LaneTagKlipper(object):
     def __init__(self, config, platform="zmod"):
         # The section's name: lanetag_klipper, or an old name (ff_nfc,
@@ -288,6 +301,18 @@ class LaneTagKlipper(object):
         # (registry.py); for now the scale's weights go there.
         self.use_local = config.getboolean("local_spools", True)
         self.registry = LocalRegistry(moonraker_url)
+        # The ports a user picked for the reader and the scale bridge, and
+        # whether the one-time search of an old install has run
+        # (reader_store.py). None until Moonraker answered.
+        self.reader_store = ReaderStore(moonraker_url)
+        self._reader_record = None
+        self._old_install = False
+        # NFC_FIND_READER / the ports endpoint: a port to try, done by the
+        # reader thread, which owns the ports.
+        self.find_job = None
+        self._find_seq = 0
+        self._find_lock = threading.Lock()
+        self._wake = threading.Event()
         self.registry_revision = 0
         self.lane_data_mode = self._lane_data_mode(config)
         lane_data_class = self.platform.lane_data_class
@@ -371,6 +396,9 @@ class LaneTagKlipper(object):
                                    " or current (what is left) weight in Spoolman"),
                 ("NFC_SCALE_CALIBRATE", "Calibrate the reader's load cell: put a known weight"
                                         " on it, then NFC_SCALE_CALIBRATE GRAMS=<weight>"),
+                ("NFC_FIND_READER", "List the USB serial ports; NFC_FIND_READER PORT=<n or path>"
+                                    " tries that port for the reader (SCALE=1: for the scale"
+                                    " bridge) and keeps it; FORGET=1 forgets the kept port"),
                 ("NFC_ENABLE", "Resume handling scanned tags"),
                 ("NFC_DISABLE", "Ignore scanned tags until NFC_ENABLE")):
             self.gcode.register_command(cmd, getattr(self, "cmd_" + cmd), desc=desc)
@@ -437,6 +465,8 @@ class LaneTagKlipper(object):
 
     def _handle_ready(self):
         self._ready_since = time.monotonic()
+        save_variables = self.printer.lookup_object("save_variables", None)
+        self._old_install = old_install(getattr(save_variables, "allVariables", None) or {}, ())
         self.platform.ready()
         self.pressure_advance.load_saved()
         print_hooks = getattr(self.platform, "print_hooks", None)
@@ -532,6 +562,7 @@ class LaneTagKlipper(object):
         # thread must release the reader first.
         self._stop.set()
         self._rescan.set()
+        self._wake.set()
         with self._slot_cond:
             self._slot_requests = []
             self._slot_cond.notify_all()
@@ -557,23 +588,38 @@ class LaneTagKlipper(object):
         reader = None
         last_error = None
         while not self._stop.is_set():
+            self._load_reader_record()
+            reader = self._run_find_job(reader)
             if reader is None:
+                generic = self._first_search("search")
                 try:
                     reader = open_reader(
-                        self.reader_type, self.device, self.baud, self.ccid_match,
+                        self.reader_type, self._reader_device(), self.baud, self.ccid_match,
                         lambda uid: decoders.mifare_keysets(uid, self.settings),
-                        self._reader_excluded())
+                        self._reader_excluded(), generic=generic)
                 except ReaderError as exc:
-                    if str(exc) != last_error:
-                        last_error = str(exc)
+                    if generic:
+                        self._save_reader_record(search="done")
+                    error = str(exc) + self._unnamed_hint()
+                    if error != last_error:
+                        last_error = error
                         self._post(self._reader_changed, "searching", "", last_error)
-                    self._stop.wait(self.retry_interval)
+                    self._wake.wait(self.retry_interval)
+                    self._wake.clear()
                     continue
                 except Exception as exc:
                     LOGGER.exception("lanetag_klipper: unexpected error opening the reader")
                     self._post(self._reader_changed, "error", "", str(exc))
-                    self._stop.wait(self.retry_interval)
+                    self._wake.wait(self.retry_interval)
+                    self._wake.clear()
                     continue
+                if generic:
+                    # An install that found its reader by probing every
+                    # USB-serial port: keep that port, so it is found again
+                    # without the old search.
+                    path = serial_port(reader)
+                    self._save_reader_record(search="done",
+                                             device=stable_path(path) if path else None)
                 last_error = None
                 self._scale_search_at = 0.
                 if self._scale_bridge is None:
@@ -671,6 +717,160 @@ class LaneTagKlipper(object):
                     ports.append(value)
         return ports
 
+    # Where the reader is (reader thread) -----------------------------------
+
+    def _load_reader_record(self):
+        """Reads the kept ports once Moonraker answers; until then only the
+        configured ports and self-naming readers are used."""
+        if self._reader_record is not None:
+            return
+        try:
+            record = self.reader_store.load()
+            if not self._old_install and not record:
+                self._old_install = old_install((), self.reader_store.namespaces())
+        except StoreError as exc:
+            LOGGER.debug("lanetag_klipper: reader record: %s", exc)
+            return
+        self._reader_record = record
+
+    def _save_reader_record(self, **changes):
+        """Updates the kept record (None values remove a key)."""
+        record = dict(self._reader_record or {})
+        for key, value in changes.items():
+            if value is None or value == "":
+                record.pop(key, None)
+            else:
+                record[key] = value
+        self._reader_record = record
+        try:
+            self.reader_store.save(record)
+        except StoreError as exc:
+            LOGGER.warning("lanetag_klipper: could not keep the reader's port: %s", exc)
+            return False
+        return True
+
+    def _first_search(self, key):
+        """True while an install from before 0.15 has its one-time search
+        (on every USB-serial port) for the reader or the scale to do."""
+        record = self._reader_record
+        if record is None or not self._old_install or record.get(key) == "done":
+            return False
+        if key == "search":
+            return not self._reader_device()
+        return not self._scale_device()
+
+    def _reader_device(self):
+        """The reader's port: device: in the config, else the kept one."""
+        return self.device or (self._reader_record or {}).get("device", "")
+
+    def _scale_device(self):
+        """The scale bridge's port, "" to search, or "none"."""
+        if self.scale_device != "auto":
+            return self.scale_device
+        return (self._reader_record or {}).get("scale_device", "")
+
+    def _device_source(self, role):
+        if role == "scale":
+            if self.scale_device != "auto":
+                return "config"
+            return "saved" if (self._reader_record or {}).get("scale_device") else ""
+        if self.device:
+            return "config"
+        return "saved" if (self._reader_record or {}).get("device") else ""
+
+    def _unnamed_hint(self):
+        """For a search that found nothing: ports it left alone."""
+        if self._reader_device():
+            return ""
+        try:
+            ports = unnamed_ports(self._reader_excluded())
+        except Exception:
+            return ""
+        if not ports:
+            return ""
+        return ("; not probed: %s (a USB serial chip could be anything: pick the reader's"
+                " port with NFC_FIND_READER)" % ", ".join(ports))
+
+    def _run_find_job(self, reader):
+        """Tries the port NFC_FIND_READER or the ports endpoint asked for.
+        Returns the tag reader (a new one when the port had it)."""
+        with self._find_lock:
+            job = self.find_job
+            if job is None or job["state"] != "queued":
+                return reader
+            job["state"] = "running"
+        port, role = job["port"], job["role"]
+        message, ok = "", False
+        try:
+            if job["forget"]:
+                if role == "scale":
+                    self._save_reader_record(scale_device=None, scale_search="done")
+                    self._drop_scale_bridge()
+                    self._bridge_closed()
+                    message, ok = "forgot the scale bridge's port", True
+                else:
+                    self._save_reader_record(device=None, search="done")
+                    if reader is not None and not self.device:
+                        reader.close()
+                        reader = None
+                        self._drop_scale_bridge()
+                        self._bridge_closed()
+                        self._post(self._reader_changed, "searching", "", "looking for the reader")
+                    message, ok = "forgot the reader's port", True
+            elif role == "scale":
+                bridge = self._scale_bridge
+                if bridge is not None and os.path.realpath(bridge.path) == os.path.realpath(port):
+                    found = bridge
+                else:
+                    if reader is not None and os.path.realpath(reader_port(reader) or "") == os.path.realpath(port):
+                        raise ReaderError("%s is the tag reader" % port)
+                    found = open_scale_bridge(port, self.baud)
+                    if found is None:
+                        raise ReaderError("no LaneTag Bridge with a scale on %s" % port)
+                    self._drop_scale_bridge()
+                    self._bridge_closed()
+                    self._scale_bridge = found
+                    self._bridge_opened(found)
+                kept = stable_path(port)
+                saved = self._save_reader_record(scale_device=kept, scale_search="done")
+                message, ok = "scale on %s%s" % (found.describe(), _kept(kept, saved)), True
+            else:
+                if reader is not None and os.path.realpath(reader_port(reader) or "") == os.path.realpath(port):
+                    found = reader
+                else:
+                    bridge = self._scale_bridge
+                    if bridge is not None and os.path.realpath(bridge.path) == os.path.realpath(port):
+                        raise ReaderError("%s is the scale bridge" % port)
+                    found = open_reader(
+                        self.reader_type, port, self.baud, self.ccid_match,
+                        lambda uid: decoders.mifare_keysets(uid, self.settings))
+                    if reader is not None:
+                        reader.close()
+                        self._drop_scale_bridge()
+                        self._bridge_closed()
+                    reader = found
+                    self._scale_search_at = 0.
+                    if self._scale_bridge is None:
+                        self._bridge_opened(reader)
+                    self._post(self._reader_changed, "connected", reader.describe(), "",
+                               reader_details(reader))
+                kept = stable_path(port)
+                saved = self._save_reader_record(device=kept, search="done")
+                message, ok = "%s%s" % (found.describe(), _kept(kept, saved)), True
+        except ReaderError as exc:
+            message = str(exc)
+        except Exception as exc:
+            LOGGER.exception("lanetag_klipper: trying %s failed", port)
+            message = str(exc)
+        with self._find_lock:
+            job.update(state="done" if ok else "failed", message=message)
+        self._post(self._find_done, job)
+        return reader
+
+    def _find_done(self, job):
+        self.gcode.respond_info("NFC: %s%s" % ("" if job["state"] == "done" else "nothing found: ",
+                                               job["message"]))
+
     def _reader_excluded(self):
         """Ports the tag reader search skips: the configured ones, and the
         scale's bridge while it is open."""
@@ -697,17 +897,23 @@ class LaneTagKlipper(object):
         if not chipless and getattr(reader, "scale_capable", lambda: False)():
             return reader        # the reader's own bridge has the scale
         self._scale_search_at = time.monotonic() + self.SCALE_SEARCH_EVERY
-        device = "" if self.scale_device == "auto" else self.scale_device
+        device = self._scale_device()
+        generic = not device and self._first_search("scale_search")
         if chipless:
-            if self.device or self.reader_type != "auto" or (device and device != reader.path):
+            if self._reader_device() or self.reader_type != "auto" or (device and device != reader.path):
                 return reader
             try:
                 other = open_reader(
                     self.reader_type, "", self.baud, self.ccid_match,
                     lambda uid: decoders.mifare_keysets(uid, self.settings),
-                    list(self.excluded_ports) + [reader.path])
+                    list(self.excluded_ports) + [reader.path], generic=generic)
             except ReaderError:
+                if generic:
+                    self._save_reader_record(scale_search="done")
                 return reader
+            if generic:
+                self._save_reader_record(scale_search="done", device=stable_path(serial_port(other) or "") or None,
+                                         scale_device=stable_path(reader.path))
             if bridge_without_reader(other):
                 other.close()
                 return reader
@@ -723,7 +929,10 @@ class LaneTagKlipper(object):
         path = getattr(reader, "path", None)
         if path:
             excluded.append(path)
-        bridge = open_scale_bridge(device, self.baud, excluded)
+        bridge = open_scale_bridge(device, self.baud, excluded, generic=generic)
+        if generic:
+            self._save_reader_record(scale_search="done",
+                                     scale_device=stable_path(bridge.path) if bridge is not None else None)
         if bridge is None:
             return reader
         LOGGER.info("lanetag_klipper: scale on %s", bridge.describe())
@@ -2378,6 +2587,111 @@ class LaneTagKlipper(object):
                 arg = (spool_id, label)
             self._scale_action(action, arg)
         return self._scale_view()
+
+    def _ep_ports(self, web_request):
+        """The USB serial ports and where the reader and the scale bridge
+        are. port (with role reader or scale): try that port and keep it;
+        forget (with role): forget the kept port. The outcome comes back as
+        "find" in later answers."""
+        port = self._param(web_request, "port", str)
+        role = self._param(web_request, "role", str) or "reader"
+        forget = web_request.params.get("forget") is True
+        if port or forget:
+            self._queue_find(port or "", role, forget)
+        return self._ports_view()
+
+    def _queue_find(self, port, role, forget):
+        error = self.printer.command_error
+        if role not in ("reader", "scale"):
+            raise error("NFC: role must be reader or scale")
+        if self._printing():
+            raise error("NFC: not while printing")
+        if self._device_source(role) == "config":
+            raise error("NFC: %s in the [%s] section names the %s's port; remove it to pick one here"
+                        % ("scale_device:" if role == "scale" else "device:", self.name,
+                           "scale bridge" if role == "scale" else "reader"))
+        if not forget and not port.startswith(("/dev/", "usb:")):
+            raise error("NFC: port must be a /dev path or usb:<port>")
+        with self._find_lock:
+            if self.find_job is not None and self.find_job["state"] in ("queued", "running"):
+                raise error("NFC: still trying %s" % self.find_job["port"])
+            self._find_seq += 1
+            self.find_job = {"id": self._find_seq, "port": port, "role": role, "forget": forget,
+                             "state": "queued", "message": ""}
+            job = dict(self.find_job)
+        self._wake.set()
+        return job
+
+    def _ports_view(self):
+        reader_path = self._reader_path()
+        bridge = self._scale_bridge
+        scale_path = bridge.path if bridge is not None else None
+        ports = list_ports(self._reader_excluded())
+        for entry in ports:
+            real = os.path.realpath(entry["path"])
+            entry["role"] = ("reader" if reader_path and os.path.realpath(reader_path) == real
+                             else "scale" if scale_path and os.path.realpath(scale_path) == real
+                             else None)
+            if entry["role"] == "scale":
+                entry["excluded"] = False
+        with self._find_lock:
+            job = dict(self.find_job) if self.find_job is not None else None
+        return {
+            "ports": ports,
+            "reader": {"device": self._reader_device(), "source": self._device_source("reader"),
+                       "path": reader_path, "state": self.reader_state, "name": self.reader_name},
+            "scale": {"device": "" if self._scale_device() == "none" else self._scale_device(),
+                      "source": self._device_source("scale"), "path": scale_path},
+            "find": job,
+            "printing": self._printing(),
+        }
+
+    def _reader_path(self):
+        details = getattr(self, "reader_details", None) or {}
+        if self.reader_state != "connected":
+            return None
+        port = details.get("port") or ""
+        return port if port.startswith(("/dev/", "usb:")) else None
+
+    def cmd_NFC_FIND_READER(self, gcmd):
+        role = "scale" if gcmd.get_int("SCALE", 0) else "reader"
+        if gcmd.get_int("FORGET", 0):
+            self._queue_find("", role, True)
+            gcmd.respond_info("NFC: forgetting the %s's port" % role)
+            return
+        port = gcmd.get("PORT", "").strip()
+        view = self._ports_view()
+        if port:
+            if port.isdigit():
+                index = int(port)
+                if not 1 <= index <= len(view["ports"]):
+                    raise gcmd.error("NFC: no port %d (NFC_FIND_READER lists them)" % index)
+                port = view["ports"][index - 1]["path"]
+            job = self._queue_find(port, role, False)
+            gcmd.respond_info("NFC: trying %s for the %s..." % (job["port"], role))
+            return
+        lines = ["NFC: USB serial ports:" if view["ports"] else "NFC: no USB serial ports"]
+        for n, entry in enumerate(view["ports"], 1):
+            notes = []
+            if entry["role"]:
+                notes.append("the %s" % entry["role"])
+            elif entry["in_use"]:
+                notes.append("open in another program")
+            elif entry["excluded"]:
+                notes.append("used by Klipper or named in the config")
+            if entry["auto"]:
+                notes.append("found by itself")
+            lines.append("  %d: %s (%s)%s%s" % (
+                n, entry["stable"], entry["product"] or "%s:%s" % (entry["vid"], entry["pid"]),
+                " - " if notes else "", ", ".join(notes)))
+        for role_name in ("reader", "scale"):
+            info = view[role_name]
+            if info["device"]:
+                lines.append("%s port: %s (%s)" % (role_name.capitalize(), info["device"],
+                                                    "config" if info["source"] == "config" else "kept"))
+        lines.append("NFC_FIND_READER PORT=<n> tries a port for the reader and keeps it"
+                     " (SCALE=1: for the scale bridge); FORGET=1 forgets it")
+        gcmd.respond_info("\n".join(lines))
 
     def _bridge_changes(self, changes):
         error = self.printer.command_error

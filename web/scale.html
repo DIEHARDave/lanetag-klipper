@@ -9,7 +9,8 @@
      through Moonraker: POST /printer/lanetag_klipper/scale (README:
      "Scale page"). While it is open, weights are saved only when a
      button here asks (hold). Without Spoolman they go to the printer's
-     local spools (tracker "lanetag"). -->
+     local spools (tracker "lanetag"). The ports card picks the reader's
+     and the scale bridge's USB ports: POST /printer/lanetag_klipper/ports. -->
 <style>
 :root { color-scheme: dark; --bg:#121212; --card:#1e1e1e; --line:#2e2e2e; --text:#e6e6e6;
   --dim:#9a9a9a; --accent:#f57c00; --ok:#43a047; --bad:#e53935; }
@@ -125,6 +126,17 @@ footer a { color:var(--accent); }
       <span class="hint">The reader restarts with it (about 10 seconds).</span>
     </div>
     <p class="hint" id="options"></p>
+  </section>
+
+  <section id="portsCard">
+    <h2>Reader and scale ports</h2>
+    <p class="hint">LaneTag for Klipper opens CCID readers and LaneTag Bridges that name themselves by
+      itself. A reader on a USB-serial chip (CH340, CP210x, FTDI, an ESP32, a Pico) could be anything to
+      it, so pick its port once here: only that port is tried, and it is kept by its
+      /dev/serial/by-id name.</p>
+    <table id="ports"></table>
+    <div class="row" id="portsNow"></div>
+    <div class="msg" id="portsMsg"></div>
   </section>
 </main>
 <footer>
@@ -358,6 +370,65 @@ $("saveSetup").onclick = () => {
   setupTouched = false;
   act({action: "settings", settings: settings});
 };
+
+// Ports: the reader picker (POST /printer/lanetag_klipper/ports).
+let portsWaiting = 0;
+async function ports(params) {
+  const r = await fetch("/printer/lanetag_klipper/ports", {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(params || {})});
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok || body.error) throw new Error((body.error || {}).message || ("HTTP " + r.status));
+  return body.result;
+}
+function portsMessage(kind, text) { const m = $("portsMsg"); m.className = "msg " + kind; m.textContent = text; }
+function renderPorts(p) {
+  const rows = p.ports.map((e, i) => {
+    const notes = [];
+    if (e.role) notes.push("the " + e.role);
+    else if (e.in_use) notes.push("open in another program");
+    else if (e.excluded) notes.push("Klipper or another section uses it");
+    if (e.auto) notes.push("found by itself");
+    // A port can be kept for the role it already has (found by itself).
+    const free = (role) => (e.role ? e.role === role : !e.in_use && !e.excluded) && !p.printing && !portsWaiting;
+    return "<tr><td>" + esc(e.stable) + "<br><span class='hint'>" + esc(e.product || (e.vid + ":" + e.pid)) +
+      (notes.length ? " · " + esc(notes.join(", ")) : "") + "</span></td><td>" +
+      (p.reader.source !== "config" ? "<button data-i='" + i + "' data-role='reader'" + (free("reader") ? "" : " disabled") + ">Reader</button> " : "") +
+      (p.scale.source !== "config" ? "<button data-i='" + i + "' data-role='scale'" + (free("scale") ? "" : " disabled") + ">Scale</button>" : "") +
+      "</td></tr>";
+  });
+  $("ports").innerHTML = rows.length ? rows.join("") : "<tr><td>No USB serial ports.</td><td></td></tr>";
+  $("ports").querySelectorAll("button").forEach(b => b.onclick = () =>
+    findPort({port: p.ports[+b.dataset.i].path, role: b.dataset.role}));
+  const now = [];
+  [["reader", "Reader"], ["scale", "Scale bridge"]].forEach(([k, name]) => {
+    const d = p[k];
+    if (!d.device) return;
+    now.push("<span>" + name + ": " + esc(d.device) + (d.source === "config" ? " (set in the config)" : "") + "</span>" +
+      (d.source === "saved" ? " <button data-forget='" + k + "'" + (p.printing || portsWaiting ? " disabled" : "") + ">Forget</button>" : ""));
+  });
+  $("portsNow").innerHTML = now.join(" ");
+  $("portsNow").querySelectorAll("button").forEach(b => b.onclick = () =>
+    findPort({forget: true, role: b.dataset.forget}));
+  const f = p.find;
+  if (f && f.id === portsWaiting && (f.state === "done" || f.state === "failed")) {
+    portsMessage(f.state === "done" ? "ok" : "bad", (f.state === "done" ? "" : "Nothing found: ") + f.message);
+    portsWaiting = 0;
+  }
+}
+async function findPort(params) {
+  portsMessage("run", params.forget ? "Forgetting…" : "Trying " + params.port + "…");
+  try {
+    const p = await ports(params);
+    portsWaiting = p.find ? p.find.id : 0;
+    renderPorts(p);
+  } catch (e) { portsMessage("bad", e.message); }
+}
+async function pollPorts() {
+  try { renderPorts(await ports()); } catch (e) { /* the scale card says why */ }
+  setTimeout(pollPorts, portsWaiting ? 1000 : 5000);
+}
+pollPorts();
 
 async function poll() {
   try { render(await call()); }

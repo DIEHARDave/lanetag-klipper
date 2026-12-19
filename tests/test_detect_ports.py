@@ -22,7 +22,7 @@ class InUseTest(unittest.TestCase):
         with mock.patch.object(detect, "usb_serial_ports", lambda: list(PORTS)), \
                 mock.patch.object(detect, "usb_ports", lambda: []), \
                 mock.patch("os.path.realpath", lambda p: p):
-            return detect.candidate_ports("", list(excluded), in_use, now)
+            return detect.candidate_ports("", list(excluded), in_use, now, generic=True)
 
     def test_port_open_elsewhere_skipped(self):
         self.assertEqual(self.candidates({"/dev/ttyACM0"}), ["/dev/ttyUSB0"])

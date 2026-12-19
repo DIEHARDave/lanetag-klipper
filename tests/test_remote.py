@@ -113,7 +113,7 @@ class EndpointTest(unittest.TestCase):
 
     def test_endpoints_are_registered(self):
         # The old prefix stays for LaneTag Station firmware from before the rename.
-        names = ["assign", "cancel", "consumed", "create_spool", "info", "prompt", "rescan",
+        names = ["assign", "cancel", "consumed", "create_spool", "info", "ports", "prompt", "rescan",
                  "scale", "scan", "screen", "write", "write_cancel"]
         self.assertEqual(sorted(self.endpoints),
                          ["ff_nfc/" + n for n in names] + ["lanetag_klipper/" + n for n in names])

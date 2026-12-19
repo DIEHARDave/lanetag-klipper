@@ -56,6 +56,8 @@ See [remote-api.md](remote-api.md) for parameters and replies.
 | `prompt` | The last scan waits for a slot again. |
 | `create_spool` | Add the scan's filament to Spoolman. |
 | `write`, `write_cancel` | Write a spool onto the next tag; stop waiting. |
+| `scale` | Contract 1.1 (proposed): the scale's weight, the spool to weigh, and the scale commands. |
+| `ports` | Contract 1.1 (proposed): the USB serial ports, and a picked port tried for the reader or the scale bridge and kept. |
 
 ## Screen lease
 
