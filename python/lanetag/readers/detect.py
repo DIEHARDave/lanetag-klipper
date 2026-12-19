@@ -1,5 +1,6 @@
 """Find and open the attached reader."""
 
+import glob
 import logging
 import os
 import time
@@ -37,6 +38,36 @@ KLIPPER_USB_ID = ("1d50", "614e")
 # named like any other serial reader.
 BRIDGE_PRODUCT = "lanetag bridge"
 SERIAL_BY_ID = "/dev/serial/by-id"
+# A tty by where it is plugged in, for systems without udev's by-id links
+# (Zmod's mdev): usbport:<USB interface>, such as usbport:1-1.2:1.0. It
+# survives other devices being plugged in first; moving the reader to
+# another USB socket needs a new pick.
+USBPORT = "usbport:"
+SYS_TTY = "/sys/class/tty"
+
+
+def usb_interface(path, sys_tty=SYS_TTY):
+    """The USB interface a /dev tty sits on ("1-1.2:1.0"), or None."""
+    device = os.path.realpath(os.path.join(sys_tty, os.path.basename(path), "device"))
+    for _ in range(4):
+        name = os.path.basename(device)
+        if ":" in name and "-" in name:
+            return name
+        device = os.path.dirname(device)
+    return None
+
+
+def resolve_port(device, sys_tty=SYS_TTY):
+    """A configured or kept port as a path to open: usbport:<interface>
+    becomes the tty on that interface now ("" when nothing is plugged in
+    there); anything else is returned as is."""
+    if not device.startswith(USBPORT):
+        return device
+    want = device[len(USBPORT):]
+    for path in sorted(glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*")):
+        if usb_interface(path, sys_tty) == want:
+            return path
+    return ""
 
 
 def named_bridge(product):
@@ -84,9 +115,10 @@ def candidate_ports(device, excluded, in_use=None, now=None, generic=False):
     kernel driver through usbfs (usb:<port>). Ports in excluded (our own,
     and those the config names) and ports someone else has open are
     skipped: probing one would upset what is on it."""
-    excluded = set(os.path.realpath(p) for p in excluded)
+    excluded = set(os.path.realpath(resolve_port(p)) for p in excluded if resolve_port(p))
     if device:
-        return [device]
+        device = resolve_port(device)
+        return [device] if device else []
     if in_use is None:
         in_use = ports_in_use()
     now = time.monotonic() if now is None else now
@@ -113,21 +145,23 @@ def candidate_ports(device, excluded, in_use=None, now=None, generic=False):
     return ports
 
 
-def stable_path(path):
-    """The /dev/serial/by-id name of a serial port (it survives other
-    devices being plugged in first), else the path as given."""
+def stable_path(path, sys_tty=SYS_TTY):
+    """A name for a serial port that survives other devices being plugged
+    in first: its /dev/serial/by-id link, else (no udev, as on Zmod)
+    usbport:<USB interface>, else the path as given."""
     if not path.startswith("/dev/"):
         return path
     real = os.path.realpath(path)
     try:
         names = sorted(os.listdir(SERIAL_BY_ID))
     except OSError:
-        return path
+        names = []
     for name in names:
         link = os.path.join(SERIAL_BY_ID, name)
         if os.path.realpath(link) == real:
             return link
-    return path
+    interface = usb_interface(real, sys_tty)
+    return USBPORT + interface if interface else path
 
 
 def list_ports(excluded=(), in_use=None):
@@ -136,7 +170,7 @@ def list_ports(excluded=(), in_use=None):
     search opens it by itself (a LaneTag Bridge that names itself);
     in_use: another program has it open; excluded: a Klipper MCU or
     another config section uses it."""
-    excluded = set(os.path.realpath(p) for p in excluded)
+    excluded = set(os.path.realpath(resolve_port(p)) for p in excluded if resolve_port(p))
     if in_use is None:
         in_use = ports_in_use()
     ports = []

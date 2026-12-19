@@ -100,7 +100,9 @@ tell it to:
 - **Pick it once:** run `NFC_FIND_READER`. It lists the USB serial ports;
   `NFC_FIND_READER PORT=2` tries only port 2 and, when a reader answers,
   keeps it by its `/dev/serial/by-id/...` name (in Moonraker's database), so
-  boot order and other devices don't matter. The [scale page](#the-scale-page)
+  boot order and other devices don't matter. Systems without those names
+  (Zmod) keep the USB socket instead, as `usbport:1-1.2:1.0`: the same
+  reader in another socket needs a new pick. The [scale page](#the-scale-page)
   and LaneTag for HelixScreen have the same picker. `FORGET=1` forgets it.
 - **Or name it** in the config: `device: /dev/serial/by-id/...`. A `device:`
   wins over a picked port.

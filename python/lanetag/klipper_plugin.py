@@ -39,7 +39,7 @@ from .lane_tags import (CONTRACT_VERSION, OBJECT_NAME as LANE_TAGS_OBJECT, LaneT
 from .names import ENDPOINT_PREFIXES, LEGACY_NAMES, NAME
 from .readers.base import ReaderError
 from .readers.detect import (READER_TYPES, bridge_without_reader, list_ports, open_reader,
-                              open_scale_bridge, stable_path, unnamed_ports)
+                              open_scale_bridge, resolve_port, stable_path, unnamed_ports)
 from .reader_store import ReaderStore, StoreError, old_install
 from .spoolman import (Spoolman, SpoolmanError, is_bound, normalize_uid, orca_filament_id, spool_color,
                        spool_title, tag_format)
@@ -620,6 +620,8 @@ class LaneTagKlipper(object):
                     path = serial_port(reader)
                     self._save_reader_record(search="done",
                                              device=stable_path(path) if path else None)
+                else:
+                    self._restate_kept("device", serial_port(reader))
                 last_error = None
                 self._scale_search_at = 0.
                 if self._scale_bridge is None:
@@ -748,6 +750,16 @@ class LaneTagKlipper(object):
             LOGGER.warning("lanetag_klipper: could not keep the reader's port: %s", exc)
             return False
         return True
+
+    def _restate_kept(self, key, path):
+        """A port kept as a plain /dev/tty path (before usbport: names)
+        is kept again by a name that survives the boot order."""
+        kept = (self._reader_record or {}).get(key, "")
+        if not path or not kept.startswith("/dev/tty"):
+            return
+        stable = stable_path(path)
+        if stable != kept and os.path.realpath(kept) == os.path.realpath(path):
+            self._save_reader_record(**{key: stable})
 
     def _first_search(self, key):
         """True while an install from before 0.15 has its one-time search
@@ -904,7 +916,7 @@ class LaneTagKlipper(object):
         device = self._scale_device()
         generic = not device and self._first_search("scale_search")
         if chipless:
-            if self._reader_device() or self.reader_type != "auto" or (device and device != reader.path):
+            if self._reader_device() or self.reader_type != "auto" or (device and resolve_port(device) != reader.path):
                 return reader
             try:
                 other = open_reader(
@@ -934,6 +946,8 @@ class LaneTagKlipper(object):
         if path:
             excluded.append(path)
         bridge = open_scale_bridge(device, self.baud, excluded, generic=generic)
+        if bridge is not None and not generic:
+            self._restate_kept("scale_device", bridge.path)
         if generic:
             self._save_reader_record(scale_search="done",
                                      scale_device=stable_path(bridge.path) if bridge is not None else None)
@@ -2685,8 +2699,9 @@ class LaneTagKlipper(object):
                 notes.append("used by Klipper or named in the config")
             if entry["auto"]:
                 notes.append("found by itself")
+            name = entry["path"] if entry["stable"] == entry["path"] else "%s = %s" % (entry["path"], entry["stable"])
             lines.append("  %d: %s (%s)%s%s" % (
-                n, entry["stable"], entry["product"] or "%s:%s" % (entry["vid"], entry["pid"]),
+                n, name, entry["product"] or "%s:%s" % (entry["vid"], entry["pid"]),
                 " - " if notes else "", ", ".join(notes)))
         for role_name in ("reader", "scale"):
             info = view[role_name]

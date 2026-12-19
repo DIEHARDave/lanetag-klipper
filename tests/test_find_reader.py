@@ -67,6 +67,49 @@ class SearchTest(unittest.TestCase):
         self.assertEqual(detect.stable_path("usb:1-1.2"), "usb:1-1.2")
 
 
+class UsbPortTest(unittest.TestCase):
+    """Without udev's by-id links (Zmod), a port is kept by its USB
+    interface and found again on whatever tty it gets."""
+
+    def setUp(self):
+        import os
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.sys_tty = os.path.join(self.tmp.name, "tty")
+        base = os.path.join(self.tmp.name, "devices", "usb1", "1-1", "1-1.2", "1-1.2:1.0")
+        os.makedirs(os.path.join(base, "ttyUSB3"))
+        os.makedirs(os.path.join(self.tmp.name, "devices", "usb1", "1-1", "1-1.4", "1-1.4:1.0"))
+        os.makedirs(os.path.join(self.sys_tty, "ttyUSB3"))
+        os.makedirs(os.path.join(self.sys_tty, "ttyACM0"))
+        os.symlink(os.path.join(base, "ttyUSB3"), os.path.join(self.sys_tty, "ttyUSB3", "device"))
+        os.symlink(os.path.join(self.tmp.name, "devices", "usb1", "1-1", "1-1.4", "1-1.4:1.0"),
+                   os.path.join(self.sys_tty, "ttyACM0", "device"))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_interface_of_usb_serial_and_acm(self):
+        self.assertEqual(detect.usb_interface("/dev/ttyUSB3", self.sys_tty), "1-1.2:1.0")
+        self.assertEqual(detect.usb_interface("/dev/ttyACM0", self.sys_tty), "1-1.4:1.0")
+        self.assertIsNone(detect.usb_interface("/dev/ttyS4", self.sys_tty))
+
+    def test_stable_path_without_by_id(self):
+        with mock.patch("os.listdir", side_effect=OSError):
+            self.assertEqual(detect.stable_path("/dev/ttyUSB3", self.sys_tty), "usbport:1-1.2:1.0")
+            self.assertEqual(detect.stable_path("/dev/ttyS4", self.sys_tty), "/dev/ttyS4")
+
+    def test_resolve(self):
+        with mock.patch("glob.glob", lambda pat: {"/dev/ttyUSB*": ["/dev/ttyUSB3"],
+                                                  "/dev/ttyACM*": ["/dev/ttyACM0"]}[pat]):
+            self.assertEqual(detect.resolve_port("usbport:1-1.4:1.0", self.sys_tty), "/dev/ttyACM0")
+            self.assertEqual(detect.resolve_port("usbport:1-1.9:1.0", self.sys_tty), "")
+        self.assertEqual(detect.resolve_port("/dev/ttyUSB0"), "/dev/ttyUSB0")
+
+    def test_unplugged_kept_port_gives_no_candidate(self):
+        with mock.patch.object(detect, "resolve_port", lambda d: ""):
+            self.assertEqual(detect.candidate_ports("usbport:1-1.9:1.0", []), [])
+
+
 class OldInstallTest(unittest.TestCase):
     def test_signs(self):
         self.assertTrue(reader_store.old_install({"lanetag_slot1_spool": 3}, ()))
@@ -188,6 +231,16 @@ class PluginTest(unittest.TestCase):
         self.assertIsNone(self.plugin._run_find_job(old))
         self.assertTrue(old.closed)
         self.assertEqual(store.record, {"search": "done"})
+
+    def test_plain_tty_kept_port_is_restated(self):
+        store = FakeStore({"device": "/dev/ttyUSB0", "search": "done"})
+        self.load(store)
+        with mock.patch("lanetag.klipper_plugin.stable_path", lambda p: "usbport:1-1.2:1.0"):
+            self.plugin._restate_kept("device", "/dev/ttyUSB0")
+            self.assertEqual(store.record["device"], "usbport:1-1.2:1.0")
+            n = len(store.saved)
+            self.plugin._restate_kept("device", "/dev/ttyUSB0")
+        self.assertEqual(len(store.saved), n)
 
     def test_hint_leaves_out_the_kept_scale_bridge(self):
         self.load(FakeStore({"scale_device": "/dev/ttyACM0"}))

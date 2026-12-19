@@ -391,7 +391,7 @@ function renderPorts(p) {
     if (e.auto) notes.push("found by itself");
     // A port can be kept for the role it already has (found by itself).
     const free = (role) => (e.role ? e.role === role : !e.in_use && !e.excluded) && !p.printing && !portsWaiting;
-    return "<tr><td>" + esc(e.stable) + "<br><span class='hint'>" + esc(e.product || (e.vid + ":" + e.pid)) +
+    return "<tr><td>" + esc(e.path) + (e.stable !== e.path ? " · " + esc(e.stable) : "") + "<br><span class='hint'>" + esc(e.product || (e.vid + ":" + e.pid)) +
       (notes.length ? " · " + esc(notes.join(", ")) : "") + "</span></td><td>" +
       (p.reader.source !== "config" ? "<button data-i='" + i + "' data-role='reader'" + (free("reader") ? "" : " disabled") + ">Reader</button> " : "") +
       (p.scale.source !== "config" ? "<button data-i='" + i + "' data-role='scale'" + (free("scale") ? "" : " disabled") + ">Scale</button>" : "") +

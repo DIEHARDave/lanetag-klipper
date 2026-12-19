@@ -249,7 +249,7 @@ Moonraker's database (namespace `lanetag_klipper`, key `reader`).
 
 | Field | |
 |-------|--|
-| `port` | Try only this port (a path from `ports`) and keep it, by its `/dev/serial/by-id` name, when the reader (or scale bridge) answers. |
+| `port` | Try only this port (a path from `ports`) and keep it, by its `/dev/serial/by-id` name (`usbport:<USB interface>` where there is none, as on Zmod), when the reader (or scale bridge) answers. |
 | `role` | `reader` (default) or `scale`. |
 | `forget` | `true`: forget the kept port for `role`. |
 
