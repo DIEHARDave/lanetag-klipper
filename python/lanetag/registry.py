@@ -8,11 +8,15 @@ Part D section 1.5 sets the storage:
 
     namespace local_spools
       spool_<id>: one record
-      meta:       {"next_id": int, "revision": int}
+      meta:       {"format": "1.0", "owner": "lanetag-klipper",
+                   "next_id": int, "revision": int}
 
 revision changes with every record written and is published as the status
-key registry_revision; ids are never reused. lanetag-klipper is the only
-writer. With Spoolman configured the registry is not used.
+key registry_revision; ids are never reused. meta.owner names the one
+program that writes the namespace (SPEC.md 6.2): lanetag-klipper adds
+format and owner on its first write, takes a registry with no owner (0.15.0
+stored none) and leaves one another program owns alone. With Spoolman
+configured the registry is not used.
 
 Remaining filament is never stored: it is initial_weight (else
 filament.weight) less used_weight, not below 0, as in Spoolman.
@@ -30,6 +34,8 @@ from .spoolman import DENSITY, normalize_uid
 NAMESPACE = "local_spools"
 TRACKER = "local"
 META = "meta"
+FORMAT = "1.0"
+OWNER = "lanetag-klipper"
 TIMEOUT = 5.
 
 
@@ -115,22 +121,23 @@ def new_record(spool_id, filament, uid, fmt, now):
 
 
 def plan_measure(grams, record):
-    """The used_weight for a spool that weighs grams with its empty spool
-    on (Spoolman's PUT /spool/{id}/measure). Raises ValueError with what is
-    missing."""
+    """The spool fields to write for a spool that weighs grams with its
+    empty spool on (Spoolman's PUT /spool/{id}/measure): used_weight, and
+    when the full weight is not known yet the filament on it becomes the
+    full weight with nothing used (SPEC.md 6.2). Raises ValueError when the
+    empty spool weight is not known."""
     filament = record.get("filament") or {}
-    full = _grams(record.get("initial_weight"))
-    if full is None:
-        full = _grams(filament.get("weight"))
-    if full is None:
-        raise ValueError("the filament weight of a full spool is not known: weigh the spool"
-                         " full (Full) once")
     empty = (_grams(record.get("spool_weight")) or _grams(filament.get("spool_weight"))
              or _grams((filament.get("vendor") or {}).get("empty_spool_weight")))
     if empty is None:
         raise ValueError("the empty spool weight is not known: weigh the empty spool (Empty) first")
     left = max(0., grams - empty)
-    return max(0, int(round(full - left)))
+    full = _grams(record.get("initial_weight"))
+    if full is None:
+        full = _grams(filament.get("weight"))
+    if full is None:
+        return {"initial_weight": int(round(left)), "used_weight": 0}
+    return {"used_weight": max(0, int(round(full - left)))}
 
 
 class LocalRegistry(object):
@@ -143,6 +150,7 @@ class LocalRegistry(object):
         self.url = moonraker_url.rstrip("/") + "/server/database/item"
         self._lock = threading.Lock()
         self.revision = None          # meta.revision as last read or written
+        self.owner = None             # meta.owner as last read (None: no owner yet)
 
     def _request(self, method, query=None, body=None):
         url = self.url + ("?" + urllib.parse.urlencode(query) if query else "")
@@ -165,7 +173,22 @@ class LocalRegistry(object):
         found = value if isinstance(value, dict) else {}
         meta = found.get(META) if isinstance(found.get(META), dict) else {}
         self.revision = int(meta.get("revision") or 0)
+        self.owner = meta.get("owner") or None
         return found
+
+    @staticmethod
+    def _check_owner(found):
+        """Before any write: refused when another program owns the registry."""
+        meta = found.get(META) if isinstance(found.get(META), dict) else {}
+        owner = meta.get("owner")
+        if owner and owner != OWNER:
+            raise RegistryError("the local spools belong to %s; lanetag-klipper leaves them alone"
+                                % owner)
+
+    @property
+    def other_owner(self):
+        """Another program owns the registry (as last read)."""
+        return bool(self.owner) and self.owner != OWNER
 
     def _put(self, key, value):
         self._request("POST", body={"namespace": NAMESPACE, "key": key, "value": value})
@@ -196,7 +219,10 @@ class LocalRegistry(object):
 
     def _write(self, found, record):
         """Under the lock: record and the bumped meta. Returns record."""
+        self._check_owner(found)
         meta = dict(found.get(META) if isinstance(found.get(META), dict) else {})
+        meta["format"] = FORMAT
+        meta["owner"] = OWNER
         meta["revision"] = int(meta.get("revision") or 0) + 1
         meta.setdefault("next_id", 1)
         self._put("spool_%s" % record["id"], record)
@@ -205,10 +231,18 @@ class LocalRegistry(object):
         return record
 
     def create(self, filament, uid, fmt=None):
-        """A new spool for a decoded tag. A tag another spool holds moves to
-        the new one."""
+        """A new spool for a decoded tag. Refused while a live spool holds the
+        tag (archive that one first); an archived spool gives its tag up."""
         with self._lock:
             found = self.read()
+            self._check_owner(found)
+            norm = normalize_uid(uid)
+            for other in self._records(found):
+                if norm and not other.get("archived") and any(
+                        isinstance(t, dict) and normalize_uid(t.get("uid")) == norm
+                        for t in other.get("tags") or []):
+                    raise RegistryError("tag %s belongs to local spool %s: archive that spool first"
+                                        % (norm, other.get("id")))
             meta = found.get(META) if isinstance(found.get(META), dict) else {}
             used = [int(k[6:]) for k in found if k.startswith("spool_") and k[6:].isdigit()]
             spool_id = max([int(meta.get("next_id") or 1)] + [i + 1 for i in used])
@@ -218,7 +252,7 @@ class LocalRegistry(object):
             for other in self._records(found):
                 tags = [t for t in other.get("tags") or []
                         if not (isinstance(t, dict) and normalize_uid(t.get("uid")) == uid)]
-                if uid and len(tags) != len(other.get("tags") or []):
+                if uid and other.get("archived") and len(tags) != len(other.get("tags") or []):
                     self._put("spool_%s" % other["id"], dict(other, tags=tags, updated=now))
             found = dict(found, **{META: dict(meta, next_id=spool_id + 1)})
             return self._write(found, record)

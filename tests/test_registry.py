@@ -7,7 +7,7 @@ import unittest
 
 from helpers import text_record, type2_tag
 
-from lanetag.registry import (META, NAMESPACE, LocalRegistry, RegistryError, plan_measure,
+from lanetag.registry import (META, NAMESPACE, LocalRegistry, RegistryError, new_record, plan_measure,
                               remaining_weight, view)
 from lanetag.tag import Filament
 
@@ -56,7 +56,8 @@ class RegistryTest(unittest.TestCase):
         record = db.create(filament(weight=1000, nozzle_min=200, nozzle_max=220), "04a1b2c3", "openspool")
         self.assertEqual(record["id"], "1")
         self.assertEqual(db.db["spool_1"], record)
-        self.assertEqual(db.db[META], {"next_id": 2, "revision": 1})
+        self.assertEqual(db.db[META], {"format": "1.0", "owner": "lanetag-klipper",
+                                       "next_id": 2, "revision": 1})
         self.assertEqual(db.revision, 1)
         self.assertEqual(record["tags"], [{"uid": "04A1B2C3", "format": "openspool"}])
         self.assertEqual(record["used_weight"], 0)
@@ -72,16 +73,64 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(db.find_by_uid("04:A1:B2:C3")["id"], "1")
         self.assertIsNone(db.find_by_uid("0499"))
 
-    def test_ids_never_reused_and_tag_moves(self):
+    def test_ids_never_reused(self):
         db = FakeDb()
         db.create(filament(), "04A1", "openspool")
+        self.assertEqual(db.create(filament(name="Ocean Blue"), "04B2")["id"], "2")
+        del db.db["spool_2"]
+        self.assertEqual(db.create(filament(), "04C3")["id"], "3")
+        self.assertEqual(db.db[META]["revision"], 3)   # one per write call
+
+    def test_live_spool_keeps_its_tag(self):
+        # SPEC.md 6.2: a tag belongs to one spool; create is refused while a
+        # live spool holds it, and writes nothing
+        db = FakeDb()
+        db.create(filament(), "04A1", "openspool")
+        writes = list(db.writes)
+        with self.assertRaises(RegistryError):
+            db.create(filament(name="Ocean Blue"), "04:a1", "openspool")
+        self.assertEqual(db.writes, writes)
+        self.assertNotIn("spool_2", db.db)
+        self.assertEqual(db.find_by_uid("04A1")["id"], "1")
+
+    def test_archived_spool_gives_up_its_tag(self):
+        db = FakeDb()
+        db.create(filament(), "04A1", "openspool")
+        db.update("1", {"archived": True, "used_weight": 1000})
         second = db.create(filament(name="Ocean Blue"), "04A1", "openspool")
         self.assertEqual(second["id"], "2")
         self.assertEqual(db.db["spool_1"]["tags"], [])
+        self.assertIs(db.db["spool_1"]["archived"], True)
+        self.assertEqual(db.db["spool_1"]["used_weight"], 1000)
+        self.assertEqual(second["used_weight"], 0)
         self.assertEqual(db.find_by_uid("04A1")["id"], "2")
-        del db.db["spool_2"]
-        self.assertEqual(db.create(filament(), "04B2")["id"], "3")
-        self.assertEqual(db.db[META]["revision"], 3)   # one per write call
+
+    def test_ownerless_registry_is_adopted(self):
+        # lanetag-klipper 0.15.0 wrote meta without format and owner
+        db = FakeDb()
+        db.db = {META: {"next_id": 4, "revision": 7},
+                 "spool_3": dict(new_record(3, filament(), "04A1", "openspool", "2026-12-18T20:00:00Z"))}
+        db.read()
+        self.assertFalse(db.other_owner)
+        record = db.update("3", {"comment": "x"})
+        self.assertEqual(record["comment"], "x")
+        self.assertEqual(db.db[META], {"format": "1.0", "owner": "lanetag-klipper",
+                                       "next_id": 4, "revision": 8})
+
+    def test_other_owner_is_left_alone(self):
+        db = FakeDb()
+        meta = {"format": "1.0", "owner": "another-program", "next_id": 4, "revision": 7}
+        db.db = {META: dict(meta),
+                 "spool_3": dict(new_record(3, filament(), "04A1", "openspool", "2026-12-18T20:00:00Z"))}
+        db.read()
+        self.assertTrue(db.other_owner)
+        with self.assertRaises(RegistryError):
+            db.update("3", {"comment": "x"})
+        with self.assertRaises(RegistryError):
+            db.create(filament(), "04B2")
+        self.assertEqual(db.writes, [])
+        self.assertEqual(db.db[META], meta)
+        self.assertIsNone(db.db["spool_3"]["comment"])
 
     def test_archived_not_found(self):
         db = FakeDb()
@@ -104,15 +153,19 @@ class RegistryTest(unittest.TestCase):
 
     def test_plan_measure(self):
         record = {"initial_weight": 1000, "spool_weight": 200, "used_weight": 0, "filament": {}}
-        self.assertEqual(plan_measure(900, record), 300)
-        self.assertEqual(plan_measure(1300, record), 0)       # never below 0
-        self.assertEqual(plan_measure(150, record), 1000)
-        with self.assertRaises(ValueError):
+        self.assertEqual(plan_measure(900, record), {"used_weight": 300})
+        self.assertEqual(plan_measure(1300, record), {"used_weight": 0})       # never below 0
+        self.assertEqual(plan_measure(150, record), {"used_weight": 1000})
+        with self.assertRaises(ValueError):       # no empty spool weight
             plan_measure(900, {"initial_weight": 1000, "filament": {}})
-        with self.assertRaises(ValueError):
-            plan_measure(900, {"spool_weight": 200, "filament": {}})
+        # No full weight known: what is on the spool becomes the full weight, none used
+        self.assertEqual(plan_measure(900, {"spool_weight": 200, "filament": {}}),
+                         {"initial_weight": 700, "used_weight": 0})
+        with self.assertRaises(ValueError):       # neither weight known
+            plan_measure(900, {"filament": {}})
         # The filament's and the vendor's weights stand in.
-        self.assertEqual(plan_measure(900, {"filament": {"weight": 1000, "vendor": {"empty_spool_weight": 200}}}), 300)
+        self.assertEqual(plan_measure(900, {"filament": {"weight": 1000, "vendor": {"empty_spool_weight": 200}}}),
+                         {"used_weight": 300})
 
 
 class Request(object):

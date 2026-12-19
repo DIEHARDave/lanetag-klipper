@@ -1144,9 +1144,9 @@ class LaneTagKlipper(object):
         record = scan.local
         spool_id = record["id"] if record is not None else None
         try:
-            used = plan_measure(grams, record if record is not None else {"filament": {}})
+            patch = plan_measure(grams, record if record is not None else {"filament": {}})
             record = self._local_record(scan)
-            record = self.registry.update(record["id"], {"used_weight": used})
+            record = self.registry.update(record["id"], patch)
         except (ValueError, RegistryError) as exc:
             message = "weight not kept: %s" % exc
             self.scale.record(scan, grams, False, message, spool_id)
