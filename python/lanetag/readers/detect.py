@@ -77,6 +77,7 @@ def named_bridge(product):
 
 # A LaneTag Hub (lanetag-hub firmware) names its port too: an IFS
 # multiplexer, never a tag reader, so no search probes it.
+# Keep in step with HUB_PRODUCT in lanetag-hub-klipper tools/find_hub.py.
 HUB_PRODUCT = "lanetag hub"
 
 
