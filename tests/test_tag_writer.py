@@ -167,6 +167,26 @@ class RefusalTest(unittest.TestCase):
         self.assertIsNone(tag_writer.refusal(blank_ntag(), "OpenSpool"))
         self.assertIsNone(tag_writer.refusal(blank_ntag(), None))
 
+    def test_unknown_data_needs_force(self):
+        tag = blank_ntag()
+        self.assertTrue(tag_writer.blank(tag))
+        memory = bytearray(tag.memory)
+        memory[16:24] = b"\x03\x04\xd1\x01\x00\x55\xfe\x00"   # an NDEF record we don't decode
+        unknown = Tag(tag.uid, tag.tech, tag.kind, bytes(memory))
+        self.assertFalse(tag_writer.blank(unknown))
+        self.assertIn("FORCE=1", tag_writer.refusal(unknown, None))
+        self.assertIsNone(tag_writer.refusal(unknown, None, force=True))
+        # Data left after the terminator (an Elegoo block) is not blank either.
+        memory = bytearray(tag.memory)
+        memory[16:19] = b"\x03\x00\xfe"
+        memory[64:68] = b"\xee\xee\xee\xee"
+        self.assertFalse(tag_writer.blank(Tag(tag.uid, tag.tech, tag.kind, bytes(memory))))
+        # An empty NDEF message is blank; an all-zero ISO 15693 tag too.
+        memory = bytearray(tag.memory)
+        memory[16:19] = b"\x03\x00\xfe"
+        self.assertTrue(tag_writer.blank(Tag(tag.uid, tag.tech, tag.kind, bytes(memory))))
+        self.assertIsNone(tag_writer.refusal(blank_slix2(), None))
+
     def test_force_vendor_data(self):
         tag = elegoo_ntag()
         self.assertEqual(decoders.decode(tag)[0].fmt, "Elegoo")

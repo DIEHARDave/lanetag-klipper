@@ -326,11 +326,56 @@ def openprinttag_payload(spool, capacity, area_start, block_size):
 
 # Tags ----------------------------------------------------------------------------
 
+def _data_area(tag):
+    """The NDEF data area of an NTAG or ISO 15693 tag (after its capability
+    container, up to the size it states), or None when the tag has no
+    capability container (unformatted: plan() says so)."""
+    m = tag.memory
+    if tag.kind == KIND_TYPE2:
+        if len(m) < 16 or m[12] != 0xE1:
+            return None
+        return m[16:16 + m[14] * 8]
+    if len(m) < 8 or m[0] not in (0xE1, 0xE2):
+        return None
+    if m[2]:
+        return m[4:m[2] * 8]
+    return m[8:((m[6] << 8) | m[7]) * 8]
+
+
+def blank(tag):
+    """True when the tag holds nothing worth keeping: no data at all, or an
+    empty NDEF message, with nothing after the terminator either. Data that
+    no decoder recognizes is not blank."""
+    area = _data_area(tag)
+    if area is None:
+        return all(b in (0x00, 0xFF) for b in tag.memory[16 if tag.kind == KIND_TYPE2 else 0:])
+    i = 0
+    while i < len(area):
+        t = area[i]
+        if t == 0x00:                       # NULL TLV
+            i += 1
+            continue
+        if t == 0xFE:                       # terminator: the rest must be empty
+            return all(b in (0x00, 0xFF) for b in area[i + 1:])
+        if t not in (0x01, 0x02, 0x03) or i + 1 >= len(area):
+            return all(b in (0x00, 0xFF) for b in area[i:])
+        length, head = area[i + 1], 2
+        if length == 0xFF:
+            if i + 3 >= len(area):
+                return False
+            length, head = (area[i + 2] << 8) | area[i + 3], 4
+        if t == 0x03 and length:
+            return False                    # an NDEF message we did not decode
+        i += head + length
+    return True
+
+
 def refusal(tag, decoded_format, force=False):
     """Why this tag must not be overwritten, or None. decoded_format is the
     format a decoder found on it (None for blank or unknown data). force lets
     vendor data on an NTAG or ISO 15693 tag (Elegoo, Anycubic, TigerTag, ...)
-    be overwritten; other tag kinds are still refused."""
+    be overwritten, and data no decoder recognizes; other tag kinds are
+    still refused."""
     if tag.kind == KIND_MIFARE_CLASSIC:
         return ("This is a MIFARE Classic tag (Bambu Lab, Creality and Snapmaker spools use"
                 " these); it is not written")
@@ -342,6 +387,10 @@ def refusal(tag, decoded_format, force=False):
         return ("This tag holds %s data; only blank, OpenSpool and OpenPrintTag tags are"
                 " overwritten. Write with FORCE=1 to replace it (the %s data is lost)"
                 % (decoded_format, decoded_format))
+    if not decoded_format and not force and not blank(tag):
+        return ("This tag holds data LaneTag for Klipper does not recognize; only blank,"
+                " OpenSpool and OpenPrintTag tags are overwritten. Write with FORCE=1 to"
+                " replace it (that data is lost)")
     return None
 
 
