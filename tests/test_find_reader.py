@@ -189,6 +189,14 @@ class PluginTest(unittest.TestCase):
         self.assertTrue(old.closed)
         self.assertEqual(store.record, {"search": "done"})
 
+    def test_hint_leaves_out_the_kept_scale_bridge(self):
+        self.load(FakeStore({"scale_device": "/dev/ttyACM0"}))
+        with mock.patch("lanetag.klipper_plugin.unnamed_ports",
+                        lambda ex: [p for p in ("/dev/ttyACM0", "/dev/ttyUSB0") if p not in ex]):
+            hint = self.plugin._unnamed_hint()
+        self.assertIn("/dev/ttyUSB0", hint)
+        self.assertNotIn("/dev/ttyACM0", hint)
+
     def test_one_job_at_a_time_and_not_while_printing(self):
         self.load(FakeStore())
         self.plugin._queue_find("/dev/ttyUSB0", "reader", False)

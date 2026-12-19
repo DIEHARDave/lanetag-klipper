@@ -782,8 +782,12 @@ class LaneTagKlipper(object):
         """For a search that found nothing: ports it left alone."""
         if self._reader_device():
             return ""
+        excluded = self._reader_excluded()
+        scale = self._scale_device()
+        if scale and scale != "none":
+            excluded.append(scale)      # the scale bridge, closed while no reader is open
         try:
-            ports = unnamed_ports(self._reader_excluded())
+            ports = unnamed_ports(excluded)
         except Exception:
             return ""
         if not ports:
