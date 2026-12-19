@@ -74,6 +74,15 @@ def named_bridge(product):
     """A USB product name that says LaneTag Bridge."""
     return (product or "").strip().lower().startswith(BRIDGE_PRODUCT)
 
+
+# A LaneTag Hub (lanetag-hub firmware) names its port too: an IFS
+# multiplexer, never a tag reader, so no search probes it.
+HUB_PRODUCT = "lanetag hub"
+
+
+def named_hub(product):
+    return (product or "").strip().lower().startswith(HUB_PRODUCT)
+
 # USB serial devices seen open by someone else (another Klipper module such
 # as AFC's ACE driver, or another program): {(real path, vid, pid, product):
 # when last seen open}. They stay skipped for HELD_GRACE seconds after that,
@@ -127,7 +136,7 @@ def candidate_ports(device, excluded, in_use=None, now=None, generic=False):
         real = os.path.realpath(path)
         if real in excluded:
             continue
-        if (vid, pid) == KLIPPER_USB_ID:
+        if (vid, pid) == KLIPPER_USB_ID or named_hub(product):
             continue
         if not named_bridge(product) and not (generic and vid in PROBE_VIDS):
             continue
@@ -184,7 +193,7 @@ def list_ports(excluded=(), in_use=None):
             "product": product,
             "auto": named_bridge(product),
             "in_use": real in in_use,
-            "excluded": real in excluded or (vid, pid) == KLIPPER_USB_ID,
+            "excluded": real in excluded or (vid, pid) == KLIPPER_USB_ID or named_hub(product),
         })
     return ports
 

@@ -16,7 +16,8 @@ from test_plugin import make_plugin
 PORTS = [("/dev/ttyUSB0", "1a86", "7523", "USB Serial"),
          ("/dev/ttyACM0", "303a", "4001", "LaneTag Bridge"),
          ("/dev/ttyACM1", "303a", "1001", "USB JTAG/serial debug unit"),
-         ("/dev/ttyACM2", "1d50", "614e", "rp2040")]
+         ("/dev/ttyACM2", "1d50", "614e", "rp2040"),
+         ("/dev/ttyACM3", "2e8a", "000a", "LaneTag Hub")]
 
 
 def candidates(generic=False, excluded=()):
@@ -38,6 +39,9 @@ class SearchTest(unittest.TestCase):
     def test_klipper_mcu_never(self):
         self.assertNotIn("/dev/ttyACM2", candidates(generic=True))
 
+    def test_lanetag_hub_never(self):
+        self.assertNotIn("/dev/ttyACM3", candidates(generic=True))
+
     def test_named_bridge(self):
         self.assertTrue(detect.named_bridge("LaneTag Bridge 0.3.0"))
         self.assertFalse(detect.named_bridge("USB JTAG/serial debug unit"))
@@ -55,6 +59,7 @@ class SearchTest(unittest.TestCase):
         self.assertTrue(by_path["/dev/ttyUSB0"]["in_use"])
         self.assertTrue(by_path["/dev/ttyACM1"]["excluded"])
         self.assertTrue(by_path["/dev/ttyACM2"]["excluded"])
+        self.assertTrue(by_path["/dev/ttyACM3"]["excluded"])
         self.assertEqual(unnamed, ["/dev/ttyUSB0"])
 
     def test_stable_path_prefers_by_id(self):
