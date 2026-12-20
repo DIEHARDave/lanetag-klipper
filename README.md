@@ -15,6 +15,8 @@ the printer with a USB reader; [LaneTag Station Wi-Fi](https://github.com/DIEHAR
 is the ESP32 Wi-Fi reader, which also works with it but isn't needed.
 
 > **Parts:** the printers, boards, readers and other gear that go with this project are listed at [projects.die-hard.net/gear](https://projects.die-hard.net/gear) (Amazon affiliate links).
+>
+> **New here?** [The LaneTag family: how the pieces work together](https://projects.die-hard.net/guides/lanetag-family) shows what each LaneTag tool does and which ones you need.
 
 NFC/RFID filament tags and **Spoolman QR labels** for Klipper printers,
 as one plugin:
