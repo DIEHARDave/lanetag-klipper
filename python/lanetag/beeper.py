@@ -18,6 +18,11 @@ Kiln does not ship cmd_pwm, but printers that ran Zmod still have its
 copy. Klipper runs as user klipper there and /dev/jz_pwm belongs to root,
 so there is no beep unless something else gives Klipper access (the root
 part of v0.11 to v0.12.1 did).
+
+A platform can hand over a G-code beep instead (use_gcode): Kiln OS on the
+FLSUN V400 has an on/off buzzer behind [kiln_beeper]'s BEEP, with a fixed
+pitch, so there the frequency is ignored and a failed read (the lower
+tone) beeps twice.
 """
 
 import logging
@@ -58,6 +63,13 @@ class Beeper(object):
         self._cmd = None
         self._env = None
         self._busy = threading.Lock()
+        self._gcode = None           # fn(ms, count) from use_gcode
+
+    def use_gcode(self, beep):
+        """Beep with beep(ms, count) (a platform's G-code buzzer) from now on."""
+        self._gcode = beep
+        if self.enabled:
+            self.method = "BEEP"
 
     def find(self):
         """Look for the speaker; again on every beep until it is found
@@ -91,6 +103,8 @@ class Beeper(object):
         return self.method
 
     def describe(self):
+        if self.method == "BEEP":
+            return "buzzer via BEEP ([kiln_beeper]; fixed pitch, a failed read beeps twice)"
         if self.method == "cmd_pwm":
             return "speaker via %s" % self._cmd
         if self.method:
@@ -102,6 +116,10 @@ class Beeper(object):
         another beep is still playing."""
         if self.find() is None or frequency <= 0 or duration <= 0:
             return False
+        if self.method == "BEEP":
+            # Fixed pitch: the error tone (below 1000 Hz) is two beeps.
+            self._gcode(int(round(duration * 1000)), 2 if frequency < 1000 else 1)
+            return True
         if not self._busy.acquire(False):
             return False
         thread = threading.Thread(target=self._play, args=(frequency, duration),

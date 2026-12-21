@@ -27,8 +27,16 @@ part (a USB watcher for the stock kernel): NFC_STATUS says how to remove a
 copy of it that is still installed.
 
 Up to v0.11 the plugin folder was /data/ad5x/plugins/ff_nfc (names.py):
-migrate_kiln moves it once."""
+migrate_kiln moves it once.
 
+Kiln ports to printers without an IFS (FLSUN V400, FLSUN T1: one
+extruder, /etc/kiln/device.json names them) have one slot: the scanned
+spool becomes the active spool and LaneTag for Klipper writes its
+lane_data record (no kiln_lanes there). The stock-kernel note is the
+AD5X's and Creator 5's only, and the beep goes through Kiln's
+[kiln_beeper] (BEEP) when the image has one."""
+
+import json
 import os
 import re
 
@@ -46,6 +54,10 @@ KILN_MATERIAL_RE = re.compile(r"^[A-Za-z0-9+_.-]{1,16}$")
 # (plugins.cfg, local.cfg).
 PLUGINS_DIR = "/data/ad5x/plugins"
 ROOTS_DIR = "/data/ad5x/plugins-root"
+DEVICE_JSON = "/etc/kiln/device.json"
+# Printers whose Kiln OS boots its own kernel (ad5x.kernel=own) and can
+# fall back to the stock one; None: an image without device.json.
+OWN_KERNEL_DEVICES = (None, "ad5x", "creator5")
 CONFIG_DIR = "/home/klipper/printer_data/config"
 OLD_FOLDER = "ff_nfc"
 # The hooks FF_NFC 0.2 and KILN_NFC installed by hand, run from screen.conf.
@@ -166,17 +178,30 @@ def own_kernel(cmdline="/proc/cmdline"):
         return False
 
 
+def device_id(path=DEVICE_JSON):
+    """The printer Kiln OS was built for (/etc/kiln/device.json "id": ad5x,
+    creator5, flsunv400, ...), or None on an image without the file (an
+    AD5X or Creator 5 image older than it)."""
+    try:
+        with open(path) as handle:
+            did = json.load(handle).get("id")
+    except (IOError, OSError, ValueError, AttributeError):
+        return None
+    return str(did) if did else None
+
+
 def root_notes(plugin_dir, roots_dir=ROOTS_DIR, old_hooks=OLD_HOOKS,
-               cmdline="/proc/cmdline"):
+               cmdline="/proc/cmdline", device=None):
     """NFC_STATUS lines about the kernel and old root parts; [] when all is
     well. Root's copies are named after the plugin's folder (ff_nfc before
-    migrate_kiln moved it)."""
+    migrate_kiln moved it). device: device_id(); the stock fallback kernel
+    is only the AD5X's and Creator 5's (None counts as theirs)."""
     folder = os.path.basename(plugin_dir.rstrip("/")) if plugin_dir else NAME
     for path, owner in old_hooks:
         if os.path.exists(path):
             return ["%s's USB hook is still installed: as root, delete %s and its"
                     " line in %s" % (owner, path, SCREEN_CONF)]
-    if not own_kernel(cmdline):
+    if device in OWN_KERNEL_DEVICES and not own_kernel(cmdline):
         return ["Kiln OS is running its stock fallback kernel, which has no USB serial"
                 " drivers: USB readers work again once Kiln's own kernel is back (see"
                 " the kernel warning in Fluidd)"]
@@ -246,6 +271,7 @@ class KilnPlatform(object):
         self.ifs_materials = None
         self.spoolman_slots = None   # Kiln's spoolman plugin
         self.plugins = None          # Kiln's ad5x_plugins (api_version)
+        self.device = device_id()    # /etc/kiln/device.json id
         self._checks = []            # (slot, spool ID, label) given to AFC
         self._check_timer = None
         self._quiet_slots = set()    # slots whose backup was chosen at export
@@ -268,6 +294,19 @@ class KilnPlatform(object):
         self.ifs_materials = self.printer.lookup_object("ifs_materials", None)
         self.spoolman_slots = self.printer.lookup_object("spoolman_slots", None)
         self.plugins = self.printer.lookup_object("ad5x_plugins", None)
+        if self.printer.lookup_object("kiln_beeper", None) is not None:
+            self.core.beeper.use_gcode(self._gcode_beep)
+
+    def _gcode_beep(self, ms, count):
+        """Kiln's [kiln_beeper] (FLSUN V400 image): an on/off buzzer with a
+        fixed pitch, so a failed read is two beeps. Runs BEEP from the
+        reactor, as the beeper is called from the reader thread."""
+        script = "BEEP DURATION=%d COUNT=%d" % (ms, count)
+        gcode = self.printer.lookup_object("gcode")
+        self.core.reactor.register_callback(lambda eventtime: gcode.run_script(script))
+
+    def has_ifs(self):
+        return self.ifs is not None and self.ifs_materials is not None
 
     def spool_details(self):
         """True when IFS_SET_MATERIAL takes the slot's spool details (Kiln
@@ -479,6 +518,10 @@ class KilnPlatform(object):
                 # With AFC, AFC_IFS copies the slot into the lane and AFC
                 # writes lane_data.
                 core._write_lane_data(slot_number, info)
+        elif not self.has_ifs():
+            # No IFS (FLSUN V400, T1): no kiln_lanes either, so the one
+            # slot's record is LaneTag for Klipper's to write.
+            core._write_lane_data(slot_number, core._lane_info(scan, material or scan.material() or "", color or ""))
         if spool is None:
             what = (material or current["material"] or "?") + (" #" + color if color else "")
             respond("NFC: %s is now %s" % (label, what))
@@ -492,7 +535,7 @@ class KilnPlatform(object):
         if core.bind_card_uid and scan.uid and not is_bound(spool, scan.uid):
             core._in_background(core.spoolman.bind_uid, spool, scan.uid, scan.tag_format)
         respond("NFC: %s is now %s (Spoolman spool %d)" % (label, scan.title(), spool["id"]))
-        if self.spoolman_slots is None:
+        if self.spoolman_slots is None and self.has_ifs():
             respond("NFC: turn on Kiln's spoolman plugin (INSTALL_PLUGIN NAME=spoolman"
                     " ENABLE=1) to keep each slot's spool")
 
@@ -501,7 +544,7 @@ class KilnPlatform(object):
         kiln_lanes Moonraker component mirrors the IFS slots."""
         if self.printer.lookup_object("AFC", None) is not None:
             return "AFC"
-        return "kiln_lanes"
+        return "kiln_lanes" if self.has_ifs() else None
 
     def migrate_name(self):
         from ..klipper_plugin import PLUGIN_DIR
@@ -515,7 +558,7 @@ class KilnPlatform(object):
 
     def status_lines(self):
         from ..klipper_plugin import PLUGIN_DIR
-        lines = root_notes(PLUGIN_DIR)
+        lines = root_notes(PLUGIN_DIR, device=self.device)
         if (self.ifs_materials is not None and self.plugins is not None
                 and self.printer.lookup_object("AFC", None) is None
                 and not self.spool_details()):

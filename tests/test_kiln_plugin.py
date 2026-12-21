@@ -606,6 +606,42 @@ class PluginTest(unittest.TestCase):
         self.assertEqual(gcode.in_command, [])
         self.assertIn("Slot 1 is now PLA #112233", gcode.info[-1])
 
+    def test_without_an_ifs_spool_is_active_and_lane_data_written(self):
+        # FLSUN V400 / T1 Kiln ports: one extruder, no IFS, no kiln_lanes.
+        plugin, gcode, objects = make_plugin({"lane_data": True})
+        plugin.platform.ifs = plugin.platform.ifs_materials = None
+        plugin.bind_card_uid = False
+        written = []
+        plugin.lane_data.write_later = lambda slot, info: written.append((slot, info))
+        self.assertIsNone(plugin.lane_data_producer())
+        scan = plugin._process(type2_tag(text_record("PLA:112233")))
+        scan.spool = {"id": 8, "filament": {"material": "PETG", "color_hex": "445566"},
+                      "extra": {}}
+        plugin._handle_scan(scan)
+        # One slot: assigned straight away, no prompt.
+        self.assertIsNone(plugin.pending)
+        self.assertEqual(gcode.in_command + gcode.scripts, [])
+        self.assertEqual(objects["webhooks"].calls, [("spoolman_set_active_spool", {"spool_id": 8})])
+        self.assertEqual([slot for slot, _ in written], [1])
+        self.assertEqual(written[0][1]["spool_id"], 8)
+        self.assertFalse(any("INSTALL_PLUGIN NAME=spoolman" in line for line in gcode.info))
+
+    def test_kiln_beeper_beeps_through_gcode(self):
+        plugin, gcode, objects = make_plugin()
+        objects["kiln_beeper"] = object()
+        queued = []
+        plugin.platform.core.reactor.register_callback = lambda fn: queued.append(fn)
+        plugin.platform.ready()
+        self.assertEqual(plugin.beeper.find(), "BEEP")
+        self.assertIn("BEEP", plugin.beeper.describe())
+        ran = []
+        gcode.run_script = ran.append
+        self.assertTrue(plugin.beeper.beep(1500, 0.2))
+        self.assertTrue(plugin.beeper.beep(600, 0.6))
+        for fn in queued:
+            fn(0.)
+        self.assertEqual(ran, ["BEEP DURATION=200 COUNT=1", "BEEP DURATION=600 COUNT=2"])
+
     def _spoolman_by_filament(self, spools):
         plugin, gcode, objects = make_plugin()
         objects["webhooks"]._remote_methods["spoolman_set_active_spool"] = True
@@ -692,6 +728,23 @@ class RootNotesTest(unittest.TestCase):
         notes = self.notes()
         self.assertEqual(len(notes), 1)
         self.assertIn("stock fallback kernel", notes[0])
+
+    def test_stock_kernel_note_only_where_kiln_has_one(self):
+        self.write(self.cmdline, "console=ttyS0,115200 root=/dev/mmcblk0p5 rootwait\n")
+        for device in ("ad5x", "creator5", None):
+            self.assertEqual(len(kiln.root_notes("/data/ad5x/plugins/lanetag_klipper", self.roots,
+                                                 (), self.cmdline, device)), 1, device)
+        for device in ("flsunv400", "flsunt1"):
+            self.assertEqual(kiln.root_notes("/data/ad5x/plugins/lanetag_klipper", self.roots,
+                                             (), self.cmdline, device), [], device)
+
+    def test_device_id(self):
+        path = os.path.join(self.dir, "device.json")
+        self.assertIsNone(kiln.device_id(path))
+        self.write(path, '{"id": "flsunv400", "name": "FLSUN V400"}')
+        self.assertEqual(kiln.device_id(path), "flsunv400")
+        self.write(path, "not json")
+        self.assertIsNone(kiln.device_id(path))
 
     def test_old_hand_hook(self):
         self.write(self.old, "FF_NFC_HOOK_VERSION=1\n")
