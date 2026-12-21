@@ -8,7 +8,7 @@ import unittest
 from helpers import text_record, type2_tag
 
 from lanetag.registry import (META, NAMESPACE, LocalRegistry, RegistryError, new_record, plan_measure,
-                              remaining_weight, view)
+                              random_uid, remaining_weight, view)
 from lanetag.tag import Filament
 
 from test_plugin import make_plugin
@@ -80,6 +80,52 @@ class RegistryTest(unittest.TestCase):
         del db.db["spool_2"]
         self.assertEqual(db.create(filament(), "04C3")["id"], "3")
         self.assertEqual(db.db[META]["revision"], 3)   # one per write call
+
+    def test_create_writes_next_id_before_the_record(self):
+        # SPEC.md 6.2: a crash between the two writes must not reuse the id
+        db = FakeDb()
+        db.create(filament(), "04A1", "openspool")
+        self.assertEqual(db.writes, [META, "spool_1", META])
+
+        class Crash(FakeDb):
+            def _put(self, key, value):
+                if key.startswith("spool_"):
+                    raise RegistryError("crash")
+                FakeDb._put(self, key, value)
+        crashed = Crash()
+        with self.assertRaises(RegistryError):
+            crashed.create(filament(), "04A1", "openspool")
+        self.assertEqual(crashed.db[META]["next_id"], 2)
+        crashed.__class__ = FakeDb
+        self.assertEqual(crashed.create(filament(), "04A1", "openspool")["id"], "2")
+
+    def test_random_uid_is_never_stored(self):
+        self.assertTrue(random_uid("08A1B2C3"))
+        self.assertTrue(random_uid("08:a1:b2:c3"))
+        self.assertFalse(random_uid("04A1B2C3"))
+        self.assertFalse(random_uid("08A1B2C3D4E5F6"))     # 7-byte UIDs are fixed
+        self.assertEqual(new_record(1, filament(), "08A1B2C3", "openspool", "x")["tags"], [])
+        db = FakeDb()
+        with self.assertRaises(RegistryError):
+            db.create(filament(), "08A1B2C3", "openspool")
+        self.assertEqual(db.writes, [])
+        self.assertIsNone(db.find_by_uid("08A1B2C3"))
+
+    def test_unknown_format_major_is_left_alone(self):
+        db = FakeDb()
+        meta = {"format": "2.0", "owner": "lanetag-klipper", "next_id": 4, "revision": 7}
+        db.db = {META: dict(meta),
+                 "spool_3": dict(new_record(3, filament(), "04A1", "openspool", "2026-12-18T20:00:00Z"))}
+        with self.assertRaises(RegistryError):
+            db.update("3", {"comment": "x"})
+        with self.assertRaises(RegistryError):
+            db.create(filament(), "04B2")
+        self.assertEqual(db.writes, [])
+        self.assertEqual(db.db[META], meta)
+        # A newer minor of the same major is written back as this one's format
+        db.db[META] = dict(meta, format="1.3")
+        db.update("3", {"comment": "x"})
+        self.assertEqual(db.db["spool_3"]["comment"], "x")
 
     def test_live_spool_keeps_its_tag(self):
         # SPEC.md 6.2: a tag belongs to one spool; create is refused while a
@@ -154,7 +200,9 @@ class RegistryTest(unittest.TestCase):
     def test_plan_measure(self):
         record = {"initial_weight": 1000, "spool_weight": 200, "used_weight": 0, "filament": {}}
         self.assertEqual(plan_measure(900, record), {"used_weight": 300})
-        self.assertEqual(plan_measure(1300, record), {"used_weight": 0})       # never below 0
+        self.assertEqual(plan_measure(1200, record), {"used_weight": 0})       # exactly full
+        # More on the spool than its full weight (a refill): that is the new full weight
+        self.assertEqual(plan_measure(1300, record), {"initial_weight": 1100, "used_weight": 0})
         self.assertEqual(plan_measure(150, record), {"used_weight": 1000})
         with self.assertRaises(ValueError):       # no empty spool weight
             plan_measure(900, {"initial_weight": 1000, "filament": {}})

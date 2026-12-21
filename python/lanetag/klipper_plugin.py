@@ -47,7 +47,8 @@ from .camera import DECODERS as QR_DECODERS
 from .decoders.ndef import text_message, type2_image
 from .platforms import make_platform, option_default
 from .pressure_advance import PressureAdvance
-from .registry import TRACKER, LocalRegistry, RegistryError, plan_measure, view as local_view
+from .registry import (TRACKER, LocalRegistry, RegistryError, plan_measure, random_uid,
+                       view as local_view)
 from .runout import BackupLanes
 from .scale import SAVE_KINDS, ScaleSync, plan_save
 from .remote import API_VERSION, RemoteError, tag_from_json
@@ -1510,8 +1511,9 @@ class LaneTagKlipper(object):
 
     def _lookup_local(self, scan):
         """Worker thread, no Spoolman: the tag's local spool. A tag with a
-        material and none yet gets one when it is weighed."""
-        if not self.use_local or scan.is_qr or not scan.uid:
+        material and none yet gets one when it is weighed. A random UID (new
+        on every read) names no spool and gets none."""
+        if not self.use_local or scan.is_qr or not scan.uid or random_uid(scan.uid):
             return
         try:
             scan.local = self.registry.find_by_uid(scan.uid)
