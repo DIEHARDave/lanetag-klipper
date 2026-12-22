@@ -248,14 +248,15 @@ class LaneData(object):
         thread.start()
         return thread
 
-    def write_later(self, slot, info, delay=DELAY):
+    def write_later(self, slot, info, delay=DELAY, pa=None):
         """write() at once and again after delay, on timer threads; failures
-        are only logged."""
+        are only logged. pa: called at each write for the PA_KEYS to set (None:
+        none), so a value looked up after the assignment is not written over."""
         info = dict(info, scan_time=info.get("scan_time") or utc_now())
 
         def run():
             try:
-                key = self.write(slot, info)
+                key = self.write(slot, info if pa is None else dict(info, **(pa() or {})))
                 LOGGER.info("lanetag_klipper: lane_data %s set for slot %d", key, slot)
             except (urllib.error.URLError, OSError, ValueError) as exc:
                 LOGGER.warning("lanetag_klipper: could not write lane_data for slot %d: %s", slot, exc)

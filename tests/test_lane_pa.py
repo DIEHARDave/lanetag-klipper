@@ -73,8 +73,8 @@ class FakeWriter(object):
     def __init__(self):
         self.writes, self.pa_writes = [], []
 
-    def write_later(self, slot, info):
-        self.writes.append((slot, info))
+    def write_later(self, slot, info, pa=None):
+        self.writes.append((slot, info if pa is None else dict(info, **(pa() or {}))))
 
     def write_pa(self, slot, spool_id, fields):
         pass
@@ -118,6 +118,15 @@ class CoreTest(unittest.TestCase):
                                                               "pressure_advance_nozzle_high_flow": False})])
         plugin.publish_lane_pa(7)                            # another spool: nothing
         self.assertEqual(len(plugin.lane_data.pa_writes), 1)
+
+    def test_later_write_takes_a_value_looked_up_since(self):
+        plugin, pa, _ = plugin_writing()
+        later = []
+        plugin.lane_data.write_later = lambda slot, info, pa=None: later.append((info, pa))
+        plugin._write_lane_data(1, {"spool_id": 9})
+        self.assertIsNone(later[0][1]()["pressure_advance"])          # the write at once
+        pa._cache[9] = {"extra": {"pa_c5_04": "0.02"}, "title": "PETG"}
+        self.assertEqual(later[0][1]()["pressure_advance"], 0.02)     # the write 5 s later
 
     def test_heads_own_nozzle(self):
         plugin, pa, _ = plugin_writing()

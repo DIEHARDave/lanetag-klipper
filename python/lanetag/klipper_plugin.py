@@ -1868,7 +1868,11 @@ class LaneTagKlipper(object):
                     LOGGER.info("lanetag_klipper: %s writes lane_data; LaneTag for Klipper leaves it alone"
                                 " (lane_data: always writes it anyway)", producer)
                 return
-        self.lane_data.write_later(slot_number, self._with_lane_pa(slot_number, info))
+        pa = self._lane_pa(slot_number, info.get("spool_id"))
+        if pa is None:
+            self.lane_data.write_later(slot_number, info)
+        else:
+            self.lane_data.write_later(slot_number, info, pa=pa)
 
     def _slot_head(self, slot_number):
         """The head a slot feeds (pa_slot_head), or None where the platform does not say."""
@@ -1878,21 +1882,21 @@ class LaneTagKlipper(object):
         except Exception:
             return None
 
-    def _with_lane_pa(self, slot_number, info):
-        """info with the pressure advance the slot's spool gets (lane-status-spec
-        REFERENCE section 7) while pa_override is on; a spool not looked up yet is
-        looked up, and its record follows (publish_lane_pa)."""
+    def _lane_pa(self, slot_number, spool_id):
+        """While pa_override is on: a function giving the pressure advance keys of the
+        slot's lane record (lane-status-spec REFERENCE section 7), called at each write
+        so a value looked up meanwhile is the one written; a spool not looked up yet is
+        looked up, and its record follows (publish_lane_pa). Else None."""
         pa = getattr(self, "pressure_advance", None)
         if pa is None or not hasattr(self.lane_data, "write_pa"):
-            return info
-        spool_id = info.get("spool_id")
+            return None
         self._lane_pa_slots[slot_number] = spool_id
-        fields = pa.lane_fields(spool_id, self._slot_head(slot_number))
-        if fields is None:
-            return info
+        head = self._slot_head(slot_number)
+        if pa.lane_fields(spool_id, head) is None:
+            return None
         if spool_id and not pa.known(spool_id):
             pa.prefetch(spool_id)
-        return dict(info, **fields)
+        return lambda: pa.lane_fields(spool_id, head)
 
     def publish_lane_pa(self, spool_id=None):
         """On the reactor: spool_id's stored pressure advance changed (None: every
