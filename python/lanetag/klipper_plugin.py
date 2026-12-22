@@ -47,6 +47,7 @@ from .camera import DECODERS as QR_DECODERS
 from .decoders.ndef import text_message, type2_image
 from .platforms import make_platform, option_default
 from .pressure_advance import PressureAdvance
+from .lane_data import PA_KEYS as LANE_PA_KEYS
 from .registry import (TRACKER, LocalRegistry, RegistryError, plan_measure, random_uid,
                        view as local_view)
 from .runout import BackupLanes
@@ -322,6 +323,7 @@ class LaneTagKlipper(object):
                           if self.lane_data_mode != "off" and lane_data_class is not None
                           else None)
         self._yielded_to = None      # the producer last left lane_data to
+        self._lane_pa_slots = {}     # slot -> spool id of the lane records carrying pressure advance
         self.remote_result = None     # outcome of the last network scan
         self.settings = self._vendor_settings(config)
         self.excluded_ports = []
@@ -1866,7 +1868,48 @@ class LaneTagKlipper(object):
                     LOGGER.info("lanetag_klipper: %s writes lane_data; LaneTag for Klipper leaves it alone"
                                 " (lane_data: always writes it anyway)", producer)
                 return
-        self.lane_data.write_later(slot_number, info)
+        self.lane_data.write_later(slot_number, self._with_lane_pa(slot_number, info))
+
+    def _slot_head(self, slot_number):
+        """The head a slot feeds (pa_slot_head), or None where the platform does not say."""
+        slot_head = getattr(self.platform, "pa_slot_head", None)
+        try:
+            return slot_head(slot_number) if slot_head is not None else None
+        except Exception:
+            return None
+
+    def _with_lane_pa(self, slot_number, info):
+        """info with the pressure advance the slot's spool gets (lane-status-spec
+        REFERENCE section 7) while pa_override is on; a spool not looked up yet is
+        looked up, and its record follows (publish_lane_pa)."""
+        pa = getattr(self, "pressure_advance", None)
+        if pa is None or not hasattr(self.lane_data, "write_pa"):
+            return info
+        spool_id = info.get("spool_id")
+        self._lane_pa_slots[slot_number] = spool_id
+        fields = pa.lane_fields(spool_id, self._slot_head(slot_number))
+        if fields is None:
+            return info
+        if spool_id and not pa.known(spool_id):
+            pa.prefetch(spool_id)
+        return dict(info, **fields)
+
+    def publish_lane_pa(self, spool_id=None):
+        """On the reactor: spool_id's stored pressure advance changed (None: every
+        slot's, after NFC_PA_SETUP); the lane records LaneTag for Klipper wrote for
+        it get the new keys."""
+        pa = getattr(self, "pressure_advance", None)
+        if self.lane_data is None or pa is None or not hasattr(self.lane_data, "write_pa"):
+            return
+        if spool_id is not None and not pa.owns_pressure_advance():
+            return
+        for slot_number, held in sorted(self._lane_pa_slots.items()):
+            if not held or (spool_id is not None and held != spool_id):
+                continue
+            fields = pa.lane_fields(held, self._slot_head(slot_number))
+            if fields is None:
+                fields = dict((key, None) for key in LANE_PA_KEYS)
+            self.lane_data.write_pa_later(slot_number, held, fields)
 
     def _set_active_spool(self, spool_id):
         try:

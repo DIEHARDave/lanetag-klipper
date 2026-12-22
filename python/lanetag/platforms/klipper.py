@@ -511,6 +511,10 @@ class KlipperPlatform(object):
         else:
             respond("NFC: %s now has %s (not in Spoolman)" % (label, text))
 
+    def pa_slot_head(self, slot_number):
+        """The head a lane_data slot feeds: a slot per head with several toolheads, else T0."""
+        return slot_number - 1 if self.multi_head() else 0
+
     def lane_data_producer(self):
         """AFC writes lane_data for its lanes; with one toolhead nothing
         does, and LaneTag for Klipper writes slot 1 (several toolheads: a

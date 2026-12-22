@@ -334,6 +334,10 @@ class ZmodPlatform(object):
         else:
             respond("NFC: %s is now %s #%s" % (label, material or "?", zmod_color))
 
+    def pa_slot_head(self, slot_number):
+        """The head a slot feeds: its own head on the Creator 5, the one head on an AD5X."""
+        return slot_number - 1 if self._toolchanger() else 0
+
     def lane_data_producer(self):
         """Who writes lane_data here: AFC (full AFC); zmod_afcplus while
         HelixScreen runs (helix = 1); else Zmod's own slot mirror

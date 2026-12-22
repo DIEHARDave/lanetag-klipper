@@ -216,6 +216,22 @@ PA T0: 0.045 from Spoolman pa_c5_04 (spool 9 SUNLU PLA+ 2.0 Red), after the swap
   at the start of the print belongs to the old spool. After a swap that
   head no longer uses it. The next print measures again as usual.
 
+## Screens and lane_data
+
+While `pa_override` is on, a printer screen leaves pressure advance to
+LaneTag for Klipper (`pa_override` in the `lanetag_klipper` object).
+
+- A screen that measures or tunes a K saves it through the
+  `pressure_advance` endpoint ([remote-api.md](remote-api.md)). It goes
+  where the printer's own measured values go.
+- In the lane records LaneTag for Klipper writes itself, each lane shows
+  the K its spool gets: `pressure_advance`, `pressure_advance_source`
+  (`spoolman`) and `pressure_advance_nozzle_mm`. These are the
+  lane-status-spec keys. LaneTag for Klipper writes lane records only
+  where nothing else writes them (no AFC, no Zmod slot mirror, not the U1,
+  not Kiln with an IFS). Spoolman only: without it, a value belongs to a
+  print's filament preset, not to a lane's spool.
+
 ## Troubleshooting
 
 | Console says | Fix |

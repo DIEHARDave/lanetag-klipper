@@ -65,8 +65,22 @@ def entry_key(entries, slot):
 # HelixScreen takes an entry holding "vendor", "spool_name" or a helix_ key
 # for its own and ignores it when it re-reads lane_data, so this module
 # writes only the shared spellings (vendor_name, name).
+# lane-status-spec REFERENCE section 7: the pressure advance the lane's spool gets, published
+# while LaneTag for Klipper sets pressure advance itself (pa_override).
+PA_KEYS = ("pressure_advance", "pressure_advance_source", "pressure_advance_nozzle_mm")
 SPOOL_KEYS = ("name", "spool_name", "vendor", "color_name", "spoolman_vendor_id",
-              "scan_time", "remaining_weight_g", "total_weight_g", "filament_id")
+              "scan_time", "remaining_weight_g", "total_weight_g", "filament_id") + PA_KEYS
+
+
+def apply_pa(value, info):
+    """Set the PA_KEYS info has (None: removed); keys info lacks stay as they are."""
+    for key in PA_KEYS:
+        if key in info:
+            if info[key] is None:
+                value.pop(key, None)
+            else:
+                value[key] = info[key]
+    return value
 
 
 def same_spool(existing, info):
@@ -125,7 +139,7 @@ def lane_value(existing, slot, info):
         # When the spool was set, so HelixScreen can order this record
         # against an edit made on its screen.
         value["scan_time"] = info["scan_time"]
-    return value
+    return apply_pa(value, info)
 
 
 # Kiln: what describes the spool rather than the slot; another spool's goes.
@@ -200,6 +214,35 @@ class LaneData(object):
         if value != entries.get(key):
             self._request("POST", body={"namespace": NAMESPACE, "key": key, "value": value})
         return key
+
+    def write_pa(self, slot, spool_id, fields):
+        """Set the slot's PA_KEYS when its entry still holds spool_id; returns the key
+        written, else None."""
+        entries = self.entries()
+        key = entry_key(entries, slot)
+        current = entries.get(key)
+        if not isinstance(current, dict) or not spool_id or current.get("spool_id") != spool_id:
+            return None
+        value = apply_pa(dict(current), fields)
+        if value == current:
+            return None
+        self._request("POST", body={"namespace": NAMESPACE, "key": key, "value": value})
+        return key
+
+    def write_pa_later(self, slot, spool_id, fields):
+        """write_pa() on a thread; failures are only logged."""
+        def run():
+            try:
+                key = self.write_pa(slot, spool_id, fields)
+                if key:
+                    LOGGER.info("lanetag_klipper: lane_data %s pressure advance %s", key,
+                                fields.get("pressure_advance"))
+            except (urllib.error.URLError, OSError, ValueError) as exc:
+                LOGGER.warning("lanetag_klipper: could not write lane_data for slot %d: %s", slot, exc)
+        thread = threading.Thread(target=run, name="lanetag_klipper lane_data")
+        thread.daemon = True
+        thread.start()
+        return thread
 
     def write_later(self, slot, info, delay=DELAY):
         """write() at once and again after delay, on timer threads; failures

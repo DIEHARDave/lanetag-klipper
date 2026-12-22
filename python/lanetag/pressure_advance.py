@@ -630,9 +630,11 @@ class PressureAdvance(object):
         except SpoolmanError as exc:
             self._finish(entry, "failed", str(exc))
             return
-        cached = self._cache.get(entry["spool"])
-        if cached is not None:
-            cached["extra"] = dict(cached.get("extra") or {}, **{entry["field"]: json.dumps(entry["value"])})
+        # the filament as just read, with the new value
+        self._cache[entry["spool"]] = {
+            "extra": dict(filament.get("extra") or {}, **{entry["field"]: json.dumps(entry["value"])}),
+            "title": spool_title(spool)}
+        self._changed(entry["spool"])
         self._finish(entry, "saved", "%s = %s on filament %s (spool %s)"
                      % (entry["field"], entry["value"], entry["filament"], entry["spool"]))
 
@@ -734,6 +736,37 @@ class PressureAdvance(object):
             self._write(entry)
         return entry
 
+    # lane_data (lane-status-spec REFERENCE section 7) ------------------------------
+
+    def lane_fields(self, spool_id, head):
+        """The pressure advance keys of a lane record whose spool_id feeds head: the
+        spool's stored value for head's nozzle, the K pa_override gives it. None while
+        LaneTag for Klipper does not set pressure advance (the keys stay as they are);
+        the keys set to None (removed) while the value is not known. Spoolman only: a
+        printer DB value belongs to a print's preset, not to a lane's spool."""
+        if head is None or head not in self._heads() or not self.owns_pressure_advance() \
+                or self.store != "spoolman":
+            return None
+        cleared = dict((key, None) for key in ("pressure_advance", "pressure_advance_source",
+                                               "pressure_advance_nozzle_mm"))
+        if not spool_id or isinstance(spool_id, str):
+            return cleared
+        value = self.value_for(self._cache.get(spool_id), head)
+        if value is None:
+            return cleared
+        return {"pressure_advance": round(value, 4), "pressure_advance_source": "spoolman",
+                "pressure_advance_nozzle_mm": round(self.nozzle(head)[0], 2)}
+
+    def known(self, spool_id):
+        """spool_id's values are in the cache (looked up)."""
+        return spool_id in self._cache
+
+    def _changed(self, spool_id):
+        """Thread: spool_id's cached values changed; lane records holding it follow."""
+        publish = getattr(self.core, "publish_lane_pa", None)
+        if publish is not None and spool_id and not isinstance(spool_id, str):
+            self.core._post(publish, spool_id)
+
     def _finish(self, entry, state, message):
         with self._lock:
             entry["state"], entry["message"] = state, message
@@ -819,6 +852,7 @@ class PressureAdvance(object):
                 self._cache[spool_id] = {
                     "extra": dict((spool.get("filament") or {}).get("extra") or {}),
                     "title": spool_title(spool)}
+                self._changed(spool_id)
             finally:
                 left.discard(spool_id)
 
@@ -986,6 +1020,10 @@ class PressureAdvance(object):
         pa_activate = getattr(platform, "pa_activate", None)
         if pa_activate is not None:
             pa_activate(self)
+        # pa_override may have changed: the lane records LaneTag for Klipper wrote follow
+        publish = getattr(core, "publish_lane_pa", None)
+        if publish is not None:
+            publish()
 
     # Setup (NFC_PA_SETUP) -------------------------------------------------
 
@@ -1176,6 +1214,7 @@ class PressureAdvance(object):
                 self._cache[spool_id] = {
                     "extra": dict((spool.get("filament") or {}).get("extra") or {}),
                     "title": spool_title(spool)}
+                self._changed(spool_id)
             finally:
                 self._fetching.discard(spool_id)
 

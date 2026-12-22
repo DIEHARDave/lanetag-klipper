@@ -36,6 +36,11 @@ or null), `assign` and `cancel`.
 | `registry_revision` | Changes whenever a local spool (no Spoolman, namespace `local_spools`) changes. Contract 1.1 key, published ahead of the rest of 1.1. |
 | `pa_override` | LaneTag for Klipper sets pressure advance itself (the `pa_override` setting on and `SET_PRESSURE_ADVANCE` wrapped). A screen leaves pressure advance alone while it is true. |
 
+Lane records LaneTag for Klipper writes itself (where no producer does)
+carry `pressure_advance`, `pressure_advance_source` and
+`pressure_advance_nozzle_mm` while `pa_override` is true (contract 1.1,
+proposed).
+
 `lane` is the producer's name for a slot, the one `NFC_ASSIGN LANE=` takes:
 AFC's lane name, `E0`.. with zmod_afclite, otherwise `lane<n>`. It stays the
 same when the label changes.
