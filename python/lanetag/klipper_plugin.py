@@ -38,8 +38,9 @@ from .lane_tags import (CONTRACT_VERSION, OBJECT_NAME as LANE_TAGS_OBJECT, LaneT
                         reader_details, reader_port)
 from .names import ENDPOINT_PREFIXES, LEGACY_NAMES, NAME
 from .readers.base import ReaderError
-from .readers.detect import (READER_TYPES, bridge_without_reader, list_ports, open_reader,
-                              open_scale_bridge, resolve_port, stable_path, unnamed_ports)
+from .readers.detect import (READER_TYPES, USBPORT, bridge_without_reader, list_ports,
+                              moved_ports, open_reader, open_scale_bridge, port_usb_id,
+                              resolve_port, stable_path, unnamed_ports)
 from .reader_store import ReaderStore, StoreError, old_install
 from .spoolman import (Spoolman, SpoolmanError, is_bound, normalize_uid, orca_filament_id, spool_color,
                        spool_title, tag_format)
@@ -310,6 +311,9 @@ class LaneTagKlipper(object):
         self.reader_store = ReaderStore(moonraker_url)
         self._reader_record = None
         self._old_install = False
+        # (kept port, port) pairs a moved reader or scale bridge was looked
+        # for on and not found: not probed again for the same kept port.
+        self._moved_tried = set()
         # NFC_FIND_READER / the ports endpoint: a port to try, done by the
         # reader thread, which owns the ports.
         self.find_job = None
@@ -595,37 +599,40 @@ class LaneTagKlipper(object):
             self._load_reader_record()
             reader = self._run_find_job(reader)
             if reader is None:
-                generic = self._first_search("search")
-                try:
-                    reader = open_reader(
-                        self.reader_type, self._reader_device(), self.baud, self.ccid_match,
-                        lambda uid: decoders.mifare_keysets(uid, self.settings),
-                        self._reader_excluded(), generic=generic)
-                except ReaderError as exc:
+                # A kept reader moved to another USB socket is followed there.
+                reader = self._open_moved_reader()
+                generic = reader is None and self._first_search("search")
+                if reader is None:
+                    try:
+                        reader = open_reader(
+                            self.reader_type, self._reader_device(), self.baud, self.ccid_match,
+                            lambda uid: decoders.mifare_keysets(uid, self.settings),
+                            self._reader_excluded(), generic=generic)
+                    except ReaderError as exc:
+                        if generic:
+                            self._save_reader_record(search="done")
+                        error = str(exc) + self._unnamed_hint() + self._moved_hint()
+                        if error != last_error:
+                            last_error = error
+                            self._post(self._reader_changed, "searching", "", last_error)
+                        self._wake.wait(self.retry_interval)
+                        self._wake.clear()
+                        continue
+                    except Exception as exc:
+                        LOGGER.exception("lanetag_klipper: unexpected error opening the reader")
+                        self._post(self._reader_changed, "error", "", str(exc))
+                        self._wake.wait(self.retry_interval)
+                        self._wake.clear()
+                        continue
                     if generic:
-                        self._save_reader_record(search="done")
-                    error = str(exc) + self._unnamed_hint()
-                    if error != last_error:
-                        last_error = error
-                        self._post(self._reader_changed, "searching", "", last_error)
-                    self._wake.wait(self.retry_interval)
-                    self._wake.clear()
-                    continue
-                except Exception as exc:
-                    LOGGER.exception("lanetag_klipper: unexpected error opening the reader")
-                    self._post(self._reader_changed, "error", "", str(exc))
-                    self._wake.wait(self.retry_interval)
-                    self._wake.clear()
-                    continue
-                if generic:
-                    # An install that found its reader by probing every
-                    # USB-serial port: keep that port, so it is found again
-                    # without the old search.
-                    path = serial_port(reader)
-                    self._save_reader_record(search="done",
-                                             device=stable_path(path) if path else None)
-                else:
-                    self._restate_kept("device", serial_port(reader))
+                        # An install that found its reader by probing every
+                        # USB-serial port: keep that port, so it is found
+                        # again without the old search.
+                        path = serial_port(reader)
+                        self._save_reader_record(search="done",
+                                                 device=stable_path(path) if path else None)
+                    else:
+                        self._restate_kept("device", serial_port(reader))
                 last_error = None
                 self._scale_search_at = 0.
                 if self._scale_bridge is None:
@@ -739,14 +746,26 @@ class LaneTagKlipper(object):
             return
         self._reader_record = record
 
+    # A kept usbport: port also keeps the device on it ("<key>_usb": vid,
+    # pid, product), so the device is found again on another socket.
+    KEPT_PORT_KEYS = ("device", "scale_device")
+
     def _save_reader_record(self, **changes):
         """Updates the kept record (None values remove a key)."""
-        record = dict(self._reader_record or {})
+        old = self._reader_record or {}
+        record = dict(old)
         for key, value in changes.items():
             if value is None or value == "":
                 record.pop(key, None)
             else:
                 record[key] = value
+        for key in self.KEPT_PORT_KEYS:
+            if key in changes:
+                usb = self._kept_usb_id(record.get(key, ""), old.get(key, ""), old.get(key + "_usb"))
+                if usb:
+                    record[key + "_usb"] = usb
+                else:
+                    record.pop(key + "_usb", None)
         self._reader_record = record
         try:
             self.reader_store.save(record)
@@ -755,11 +774,35 @@ class LaneTagKlipper(object):
             return False
         return True
 
+    @staticmethod
+    def _kept_usb_id(port, old_port, old_usb):
+        """The device to keep with a kept port: what is on a usbport: port
+        now, else (unplugged) what was kept with it before; None for other
+        names (by-id links survive a move already)."""
+        if not port.startswith(USBPORT):
+            return None
+        try:
+            usb = port_usb_id(resolve_port(port))
+        except Exception as exc:
+            LOGGER.debug("lanetag_klipper: device on %s: %s", port, exc)
+            usb = None
+        return usb or (old_usb if port == old_port else None)
+
     def _restate_kept(self, key, path):
         """A port kept as a plain /dev/tty path (before usbport: names)
-        is kept again by a name that survives the boot order."""
-        kept = (self._reader_record or {}).get(key, "")
-        if not path or not kept.startswith("/dev/tty"):
+        is kept again by a name that survives the boot order; a usbport:
+        port kept before its device was (0.15) gets its device added."""
+        record = self._reader_record or {}
+        kept = record.get(key, "")
+        if not path:
+            return
+        if kept.startswith(USBPORT):
+            now = resolve_port(kept)
+            if not record.get(key + "_usb") and now and \
+                    os.path.realpath(now) == os.path.realpath(path):
+                self._save_reader_record(**{key: kept})
+            return
+        if not kept.startswith("/dev/tty"):
             return
         stable = stable_path(path)
         if stable != kept and os.path.realpath(kept) == os.path.realpath(path):
@@ -774,6 +817,77 @@ class LaneTagKlipper(object):
         if key == "search":
             return not self._reader_device()
         return not self._scale_device()
+
+    # A kept port with nothing plugged in it: the device moved? -------------
+
+    def _moved_candidates(self, key):
+        """For a kept usbport: port (not one the config names) that is
+        empty now: the free ports on other sockets with the same device."""
+        record = self._reader_record or {}
+        if (key == "device" and self.device) or (key == "scale_device" and self.scale_device != "auto"):
+            return []
+        kept = record.get(key, "")
+        if not kept.startswith(USBPORT):
+            return []
+        excluded = self._reader_excluded() if key == "device" else list(self.excluded_ports)
+        other = record.get("scale_device" if key == "device" else "device", "")
+        if other and other != "none":
+            excluded.append(other)
+        try:
+            return moved_ports(kept, record.get(key + "_usb"), excluded)
+        except Exception as exc:
+            LOGGER.debug("lanetag_klipper: looking for a moved %s: %s", key, exc)
+            return []
+
+    def _moved_port(self, key):
+        """The one port the kept device was moved to, "" when there isn't
+        exactly one (two alike devices need a pick) or it was tried."""
+        ports = self._moved_candidates(key)
+        if len(ports) != 1:
+            return ""
+        kept = (self._reader_record or {}).get(key, "")
+        return "" if (kept, ports[0]) in self._moved_tried else ports[0]
+
+    def _keep_moved(self, key, kept, port, description):
+        saved = self._save_reader_record(**{key: port})
+        LOGGER.info("lanetag_klipper: %s moved from %s to %s", description, kept, port)
+        self._post(self.gcode.respond_info, "NFC: %s moved to another USB socket%s"
+                   % (description, _kept(port, saved)))
+
+    def _open_moved_reader(self):
+        """The reader on the socket it was moved to, else None."""
+        port = self._moved_port("device")
+        if not port:
+            return None
+        kept = self._reader_record["device"]
+        try:
+            reader = open_reader(
+                self.reader_type, port, self.baud, self.ccid_match,
+                lambda uid: decoders.mifare_keysets(uid, self.settings),
+                self._reader_excluded())
+        except Exception as exc:
+            # Not the reader after all (another device of the same kind):
+            # left alone from now on.
+            self._moved_tried.add((kept, port))
+            LOGGER.info("lanetag_klipper: the reader kept on %s is not on %s: %s", kept, port, exc)
+            return None
+        self._keep_moved("device", kept, port, reader.describe())
+        return reader
+
+    def _moved_hint(self):
+        """For a kept port with nothing plugged in it: what to do."""
+        if self.device:
+            return ""
+        kept = (self._reader_record or {}).get("device", "")
+        if not kept.startswith(USBPORT) or resolve_port(kept):
+            return ""
+        alike = self._moved_candidates("device")
+        if len(alike) > 1:
+            return ("; nothing is plugged in at its kept port %s, and %d ports have the same kind"
+                    " of device (%s): pick the reader with NFC_FIND_READER"
+                    % (kept, len(alike), ", ".join(alike)))
+        return ("; nothing is plugged in at its kept port %s (moved to another USB socket?"
+                " pick it with NFC_FIND_READER)" % kept)
 
     def _reader_device(self):
         """The reader's port: device: in the config, else the kept one."""
@@ -949,8 +1063,17 @@ class LaneTagKlipper(object):
         path = getattr(reader, "path", None)
         if path:
             excluded.append(path)
-        bridge = open_scale_bridge(device, self.baud, excluded, generic=generic)
-        if bridge is not None and not generic:
+        # A kept scale bridge moved to another USB socket is followed there.
+        moved = "" if generic else self._moved_port("scale_device")
+        bridge = open_scale_bridge(moved or device, self.baud, excluded, generic=generic)
+        if moved:
+            kept = self._reader_record["scale_device"]
+            if bridge is not None:
+                self._keep_moved("scale_device", kept, moved,
+                                 "the scale bridge (%s)" % bridge.describe())
+            else:
+                self._moved_tried.add((kept, moved))
+        elif bridge is not None and not generic:
             self._restate_kept("scale_device", bridge.path)
         if generic:
             self._save_reader_record(scale_search="done",

@@ -40,8 +40,9 @@ BRIDGE_PRODUCT = "lanetag bridge"
 SERIAL_BY_ID = "/dev/serial/by-id"
 # A tty by where it is plugged in, for systems without udev's by-id links
 # (Zmod's mdev): usbport:<USB interface>, such as usbport:1-1.2:1.0. It
-# survives other devices being plugged in first; moving the reader to
-# another USB socket needs a new pick.
+# survives other devices being plugged in first. A kept port also keeps
+# what device was on it (port_usb_id), so a reader moved to another USB
+# socket is followed there (moved_ports); two alike devices need a pick.
 USBPORT = "usbport:"
 SYS_TTY = "/sys/class/tty"
 
@@ -197,6 +198,41 @@ def list_ports(excluded=(), in_use=None):
             "excluded": real in excluded or (vid, pid) == KLIPPER_USB_ID or named_hub(product),
         })
     return ports
+
+
+def port_usb_id(path):
+    """The device on a USB serial tty, to know it again on another socket:
+    {"vid", "pid", "product"}, or None (nothing there, or not USB)."""
+    if not path:
+        return None
+    real = os.path.realpath(path)
+    for tty, vid, pid, product in usb_serial_ports():
+        if os.path.realpath(tty) == real:
+            return {"vid": vid, "pid": pid, "product": product or ""}
+    return None
+
+
+def moved_ports(kept, usb_id, excluded=(), in_use=None):
+    """Where the device of a port kept as usbport:<interface> may have gone
+    when nothing is plugged in there now: the usbport: names of the free
+    ports on other sockets with the same device (USB vendor, product and
+    product name). One means it was moved there; several (two alike
+    readers) can't be told apart. [] when the kept port is not a usbport:
+    name, still has a tty, or its device is not known (usb_id None). Ports
+    that are excluded or that another program has open are never named."""
+    if not kept.startswith(USBPORT) or not usb_id or resolve_port(kept):
+        return []
+    found = []
+    for port in list_ports(excluded, in_use):
+        if port["excluded"] or port["in_use"] or not port["stable"].startswith(USBPORT):
+            continue
+        if (port["vid"], port["pid"]) != (usb_id.get("vid"), usb_id.get("pid")):
+            continue
+        if usb_id.get("product") and (port["product"] or "") != usb_id["product"]:
+            continue
+        if port["stable"] != kept:
+            found.append(port["stable"])
+    return found
 
 
 def unnamed_ports(excluded=()):
