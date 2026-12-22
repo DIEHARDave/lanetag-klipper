@@ -37,9 +37,10 @@ or null), `assign` and `cancel`.
 | `pa_override` | LaneTag for Klipper sets pressure advance itself (the `pa_override` setting on and `SET_PRESSURE_ADVANCE` wrapped). A screen leaves pressure advance alone while it is true. |
 
 Lane records LaneTag for Klipper writes itself (where no producer does)
-carry `pressure_advance`, `pressure_advance_source` and
-`pressure_advance_nozzle_mm` while `pa_override` is true (contract 1.1,
-proposed).
+carry `pressure_advance`, `pressure_advance_source`,
+`pressure_advance_nozzle_mm` and `pressure_advance_nozzle_high_flow` while
+`pa_override` is true, all null for a spool with no stored value (contract
+1.1, proposed).
 
 `lane` is the producer's name for a slot, the one `NFC_ASSIGN LANE=` takes:
 AFC's lane name, `E0`.. with zmod_afclite, otherwise `lane<n>`. It stays the

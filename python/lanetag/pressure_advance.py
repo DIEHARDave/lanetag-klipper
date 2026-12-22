@@ -677,7 +677,8 @@ class PressureAdvance(object):
         writes it on a thread. Raises ValueError when there is nowhere to keep it.
 
         local_id (a local spool, registry.py): its record's filament gets
-        pressure_advance and pressure_advance_nozzle_mm (lane-status-spec PR #18).
+        pressure_advance, pressure_advance_nozzle_mm and pressure_advance_nozzle_high_flow
+        (lane-status-spec SPEC 6.1).
         Otherwise where measured values go: the Spoolman field pa_<key>_<nozzle> of
         spool_id's filament (else the head's spool's), or the head's print preset in
         the printer DB. A local spool's value also goes to the printer DB when the
@@ -715,11 +716,12 @@ class PressureAdvance(object):
         """Thread: write plan_save's entry; returns it with state saved or failed."""
         self.last = entry
         if "local" in entry:
-            diameter = self.nozzle(entry["head"])[0]
+            diameter, high_flow = self.nozzle(entry["head"])
             try:
                 self.core.registry.update(entry["local"], filament_patch={
                     "pressure_advance": round(entry["value"], 4),
-                    "pressure_advance_nozzle_mm": round(diameter, 2)})
+                    "pressure_advance_nozzle_mm": round(diameter, 2),
+                    "pressure_advance_nozzle_high_flow": high_flow})
             except Exception as exc:
                 self._finish(entry, "failed", "local spool %s: %s" % (entry["local"], exc))
                 return entry
@@ -742,20 +744,24 @@ class PressureAdvance(object):
         """The pressure advance keys of a lane record whose spool_id feeds head: the
         spool's stored value for head's nozzle, the K pa_override gives it. None while
         LaneTag for Klipper does not set pressure advance (the keys stay as they are);
-        the keys set to None (removed) while the value is not known. Spoolman only: a
+        every key null while the spool has no stored value: the slicer's K a print then
+        runs with is not the spool's. Spoolman only: a
         printer DB value belongs to a print's preset, not to a lane's spool."""
         if head is None or head not in self._heads() or not self.owns_pressure_advance() \
                 or self.store != "spoolman":
             return None
         cleared = dict((key, None) for key in ("pressure_advance", "pressure_advance_source",
-                                               "pressure_advance_nozzle_mm"))
+                                               "pressure_advance_nozzle_mm",
+                                               "pressure_advance_nozzle_high_flow"))
         if not spool_id or isinstance(spool_id, str):
             return cleared
         value = self.value_for(self._cache.get(spool_id), head)
         if value is None:
             return cleared
+        diameter, high_flow = self.nozzle(head)
         return {"pressure_advance": round(value, 4), "pressure_advance_source": "spoolman",
-                "pressure_advance_nozzle_mm": round(self.nozzle(head)[0], 2)}
+                "pressure_advance_nozzle_mm": round(diameter, 2),
+                "pressure_advance_nozzle_high_flow": high_flow}
 
     def known(self, spool_id):
         """spool_id's values are in the cache (looked up)."""

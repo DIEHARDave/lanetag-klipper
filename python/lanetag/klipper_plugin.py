@@ -47,7 +47,7 @@ from .camera import DECODERS as QR_DECODERS
 from .decoders.ndef import text_message, type2_image
 from .platforms import make_platform, option_default
 from .pressure_advance import PressureAdvance
-from .lane_data import PA_KEYS as LANE_PA_KEYS
+from .lane_data import PA_KEYS as LANE_PA_KEYS, REMOVE as LANE_REMOVE
 from .registry import (TRACKER, LocalRegistry, RegistryError, plan_measure, random_uid,
                        view as local_view)
 from .runout import BackupLanes
@@ -1907,8 +1907,8 @@ class LaneTagKlipper(object):
             if not held or (spool_id is not None and held != spool_id):
                 continue
             fields = pa.lane_fields(held, self._slot_head(slot_number))
-            if fields is None:
-                fields = dict((key, None) for key in LANE_PA_KEYS)
+            if fields is None:      # pa_override is off now: the keys go
+                fields = dict((key, LANE_REMOVE) for key in LANE_PA_KEYS)
             self.lane_data.write_pa_later(slot_number, held, fields)
 
     def _set_active_spool(self, spool_id):
@@ -2608,12 +2608,15 @@ class LaneTagKlipper(object):
         return {"spool": scan.spool["id"], "scan": scan.summary()}
 
     def _ep_pressure_advance(self, web_request):
-        """A pressure advance K a screen found for a head (its calibration or a tuner),
-        kept where LaneTag for Klipper keeps measured values, so pa_override uses it:
-        head, k (0 to 2); nozzle_mm and high_flow: the nozzle it was found on, refused
-        when the head has another (unset: unknown, fits); spool: a Spoolman spool id, a
-        {"tracker": "spoolman"|"local", "id"} ref, else the head's spool; source:
-        "calibration", "tuned" or "user" (default). Answers with the saved entry."""
+        """lane-status-spec REFERENCE Part D 1.1 pressure_advance: a K a screen found for
+        the spool on a head (its calibration or a tuner), kept where LaneTag for Klipper
+        keeps measured values, so pa_override uses it. head, k (above 0, below 2);
+        nozzle_mm and high_flow: the nozzle it was found on, refused when the head has
+        another (unset: unknown, fits); source: "calibration", "tuned" or "user"
+        (default); spool_ref: the spool it was found on, {"tracker": "spoolman"|"local",
+        "id"}, refused when it is no longer the head's. Replies {"spool_ref"}: the spool
+        that got it, null when the value went to the head's filament preset (no
+        Spoolman, no local spool named)."""
         params = web_request.params
         head = self._param(web_request, "head", int, minval=0)
         k = self._param(web_request, "k", float)
@@ -2625,15 +2628,8 @@ class LaneTagKlipper(object):
         source = self._param(web_request, "source", str)
         if source is not None and source not in ("calibration", "tuned", "user"):
             raise self.printer.command_error("NFC: source must be calibration, tuned or user")
-        ref, local_id = params.get("spool"), None
-        if isinstance(ref, dict) and ref.get("tracker") == TRACKER:
-            local_id = str(ref.get("id") or "").strip()
-            if not local_id:
-                raise self.printer.command_error("NFC: a local spool ref needs an id")
-            spool_id = None
-        else:
-            spool_id = self._spool_ref(ref)
         pa = self.pressure_advance
+        spool_id, local_id = self._pa_spool(head, params.get("spool_ref"))
         why = pa.nozzle_mismatch(head, self._param(web_request, "nozzle_mm", float, minval=0.05, maxval=3.),
                                  high_flow)
         if why:
@@ -2645,7 +2641,35 @@ class LaneTagKlipper(object):
         entry = self._wait_background(pa.save, entry)
         if entry["state"] != "saved":
             raise self.printer.command_error("NFC: pressure advance not saved: %s" % entry["message"])
-        return {"pressure_advance": dict(entry)}
+        if entry.get("local"):
+            return {"spool_ref": {"tracker": TRACKER, "id": entry["local"]}}
+        if entry.get("spool"):
+            return {"spool_ref": {"tracker": "spoolman", "id": str(entry["spool"])}}
+        return {"spool_ref": None}
+
+    def _pa_spool(self, head, ref):
+        """(Spoolman spool id, local spool id) a pressure_advance K goes to: the head's
+        Spoolman spool, which a spoolman ref must name. A local ref is taken while the
+        head has no Spoolman spool: which local spool feeds a head is not known until
+        the registry keeps lanes (spool_lane)."""
+        held = self.platform.pa_head_spool(head) if self.pressure_advance.store == "spoolman" else None
+        if ref is None:
+            return held, None
+        if not isinstance(ref, dict) or ref.get("tracker") not in ("spoolman", TRACKER) \
+                or ref.get("id") in (None, ""):
+            raise self.printer.command_error('NFC: spool_ref must be {"tracker": "spoolman" or "local", "id"}')
+        spool_id = str(ref["id"]).strip()
+        if ref["tracker"] == TRACKER:
+            if held:
+                raise self.printer.command_error("NFC: local spool %s is no longer on T%d (Spoolman spool %s is)"
+                                                 % (spool_id, head, held))
+            return None, spool_id
+        if not spool_id.isdigit() or int(spool_id) < 1:
+            raise self.printer.command_error("NFC: a Spoolman spool_ref id is a spool number")
+        if held != int(spool_id):
+            raise self.printer.command_error("NFC: spool %s is no longer on T%d (%s)" % (
+                spool_id, head, "spool %s is" % held if held else "no spool is known there"))
+        return held, None
 
     def _ep_write(self, web_request):
         param = lambda key, kind, **kw: self._param(web_request, key, kind, **kw)

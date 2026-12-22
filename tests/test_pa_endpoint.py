@@ -49,19 +49,26 @@ class SpoolmanTest(unittest.TestCase):
         plugin.pressure_advance._cache[7] = {"extra": {}, "title": "PLA"}    # looked up at load
         reply = plugin._ep_pressure_advance(Request(head=0, k=0.031, nozzle_mm=0.4, source="calibration"))
         self.assertEqual(patches(spoolman), [("/v1/filament/70", {"extra": {"pa_c5_04": "0.031"}})])
-        entry = reply["pressure_advance"]
+        self.assertEqual(reply, {"spool_ref": {"tracker": "spoolman", "id": "7"}})
+        entry = plugin.pressure_advance.last
         self.assertEqual((entry["state"], entry["spool"], entry["field"], entry["source"]),
                          ("saved", 7, "pa_c5_04", "calibration"))
-        self.assertEqual(plugin.pressure_advance.last, entry)
         # pa_override reads it from the cache straight away
         self.assertEqual(plugin.pressure_advance.head_value(0), 0.031)
 
-    def test_named_spool_wins(self):
+    def test_spool_ref_must_still_be_the_heads(self):
         plugin, spoolman = c5_spoolman()
-        plugin._ep_pressure_advance(Request(head=0, k=0.02, spool={"tracker": "spoolman", "id": "9"}))
-        self.assertEqual(patches(spoolman), [("/v1/filament/90", {"extra": {"pa_c5_04": "0.02"}})])
-        plugin._ep_pressure_advance(Request(head=0, k=0.025, spool=7))
-        self.assertEqual(patches(spoolman)[-1], ("/v1/filament/70", {"extra": {"pa_c5_04": "0.025"}}))
+        reply = plugin._ep_pressure_advance(Request(head=0, k=0.025, spool_ref={"tracker": "spoolman", "id": "7"}))
+        self.assertEqual(reply, {"spool_ref": {"tracker": "spoolman", "id": "7"}})
+        for ref, why in (({"tracker": "spoolman", "id": "9"}, "spool 9 is no longer on T0 (spool 7 is)"),
+                         ({"tracker": "local", "id": "3"}, "local spool 3 is no longer on T0 (Spoolman spool 7 is)")):
+            with self.assertRaises(plugin.printer.command_error) as caught:
+                plugin._ep_pressure_advance(Request(head=0, k=0.02, spool_ref=ref))
+            self.assertIn(why, str(caught.exception))
+        with self.assertRaises(plugin.printer.command_error) as caught:
+            plugin._ep_pressure_advance(Request(head=1, k=0.02, spool_ref={"tracker": "spoolman", "id": 9}))
+        self.assertIn("spool 9 is no longer on T1 (no spool is known there)", str(caught.exception))
+        self.assertEqual(patches(spoolman), [("/v1/filament/70", {"extra": {"pa_c5_04": "0.025"}})])
 
     def test_integer_k_is_taken(self):
         plugin, spoolman = c5_spoolman()
@@ -80,8 +87,10 @@ class SpoolmanTest(unittest.TestCase):
         for params in ({"k": 0.03}, {"head": 0}, {"head": 9, "k": 0.03}, {"head": 0, "k": 2.5}, {"head": 0, "k": 0},
                        {"head": 0, "k": -0.1}, {"head": 0, "k": "0.03"}, {"head": 0, "k": 0.03, "high_flow": 1},
                        {"head": 0, "k": 0.03, "source": "guess"},
-                       {"head": 0, "k": 0.03, "spool": {"tracker": "other", "id": "1"}},
-                       {"head": 0, "k": 0.03, "spool": {"tracker": "local"}}):
+                       {"head": 0, "k": 0.03, "spool_ref": {"tracker": "other", "id": "1"}},
+                       {"head": 0, "k": 0.03, "spool_ref": {"tracker": "local"}},
+                       {"head": 0, "k": 0.03, "spool_ref": 7},
+                       {"head": 0, "k": 0.03, "spool_ref": {"tracker": "spoolman", "id": "x"}}):
             with self.assertRaises(plugin.printer.command_error, msg=params):
                 plugin._ep_pressure_advance(Request(**params))
         self.assertEqual(patches(spoolman), [])
@@ -132,7 +141,8 @@ class PrinterDbTest(unittest.TestCase):
         plugin, _, _, pa = c5_on_db()
         pa.head_presets = {0: "Sunlu PLA+ @C5"}
         plugin._ep_pressure_advance(Request(head=0, k=0.031, source="calibration"))
-        plugin._ep_pressure_advance(Request(head=0, k=0.032, source="tuned"))
+        reply = plugin._ep_pressure_advance(Request(head=0, k=0.032, source="tuned"))
+        self.assertEqual(reply, {"spool_ref": None})
         self.assertEqual(pa.db.data["filaments"], {"Sunlu PLA+ @C5": {"04": {"value": 0.032, "source": "tuned"}}})
         self.assertEqual(pa.head_value(0), 0.032)
 
@@ -154,26 +164,28 @@ class LocalSpoolTest(unittest.TestCase):
         plugin, _, _, pa = c5_on_db()
         plugin.registry = FakeRegistry()
         pa.head_presets = {0: "Sunlu PLA+ @C5"}
-        reply = plugin._ep_pressure_advance(Request(head=0, k=0.031234, spool={"tracker": "local", "id": "3"}))
+        reply = plugin._ep_pressure_advance(Request(head=0, k=0.031234, spool_ref={"tracker": "local", "id": "3"}))
         self.assertEqual(plugin.registry.updates, [("3", {"pressure_advance": 0.0312,
-                                                          "pressure_advance_nozzle_mm": 0.4})])
+                                                          "pressure_advance_nozzle_mm": 0.4,
+                                                          "pressure_advance_nozzle_high_flow": False})])
         self.assertEqual(pa.db.data["filaments"]["Sunlu PLA+ @C5"]["04"]["value"], 0.031234)
-        self.assertEqual(reply["pressure_advance"]["state"], "saved")
-        self.assertIn("local spool 3", reply["pressure_advance"]["message"])
+        self.assertEqual(reply, {"spool_ref": {"tracker": "local", "id": "3"}})
+        self.assertIn("local spool 3", pa.last["message"])
 
     def test_local_spool_without_preset(self):
         plugin, _, _, pa = c5_on_db()
         plugin.registry = FakeRegistry()
-        plugin._ep_pressure_advance(Request(head=0, k=0.03, spool={"tracker": "local", "id": 3}))
+        plugin._ep_pressure_advance(Request(head=0, k=0.03, spool_ref={"tracker": "local", "id": 3}))
         self.assertEqual(plugin.registry.updates, [("3", {"pressure_advance": 0.03,
-                                                          "pressure_advance_nozzle_mm": 0.4})])
+                                                          "pressure_advance_nozzle_mm": 0.4,
+                                                          "pressure_advance_nozzle_high_flow": False})])
         self.assertEqual(pa.db.data["filaments"], {})
 
     def test_unknown_local_spool_refused(self):
         plugin, _, _, pa = c5_on_db()
         plugin.registry = FakeRegistry(fail=True)
         with self.assertRaises(plugin.printer.command_error) as caught:
-            plugin._ep_pressure_advance(Request(head=0, k=0.03, spool={"tracker": "local", "id": "8"}))
+            plugin._ep_pressure_advance(Request(head=0, k=0.03, spool_ref={"tracker": "local", "id": "8"}))
         self.assertIn("local spool 8: no local spool 8", str(caught.exception))
 
 

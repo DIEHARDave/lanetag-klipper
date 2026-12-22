@@ -67,16 +67,20 @@ def entry_key(entries, slot):
 # writes only the shared spellings (vendor_name, name).
 # lane-status-spec REFERENCE section 7: the pressure advance the lane's spool gets, published
 # while LaneTag for Klipper sets pressure advance itself (pa_override).
-PA_KEYS = ("pressure_advance", "pressure_advance_source", "pressure_advance_nozzle_mm")
+PA_KEYS = ("pressure_advance", "pressure_advance_source", "pressure_advance_nozzle_mm",
+           "pressure_advance_nozzle_high_flow")
+# apply_pa: the key goes (pa_override turned off); None writes null (no stored K)
+REMOVE = "remove"
 SPOOL_KEYS = ("name", "spool_name", "vendor", "color_name", "spoolman_vendor_id",
               "scan_time", "remaining_weight_g", "total_weight_g", "filament_id") + PA_KEYS
 
 
 def apply_pa(value, info):
-    """Set the PA_KEYS info has (None: removed); keys info lacks stay as they are."""
+    """Set the PA_KEYS info has (None: null, REMOVE: the key goes); keys info lacks stay
+    as they are."""
     for key in PA_KEYS:
         if key in info:
-            if info[key] is None:
+            if info[key] == REMOVE:
                 value.pop(key, None)
             else:
                 value[key] = info[key]

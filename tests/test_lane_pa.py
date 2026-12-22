@@ -13,16 +13,21 @@ from lanetag import lane_data  # noqa: E402
 from test_pa_endpoint import Request, c5_spoolman  # noqa: E402
 from test_pressure_advance import FakeExtruder  # noqa: E402
 
-PA = {"pressure_advance": 0.031, "pressure_advance_source": "spoolman", "pressure_advance_nozzle_mm": 0.4}
+PA = {"pressure_advance": 0.031, "pressure_advance_source": "spoolman", "pressure_advance_nozzle_mm": 0.4,
+      "pressure_advance_nozzle_high_flow": False}
 CLEARED = dict((k, None) for k in lane_data.PA_KEYS)
+REMOVED = dict((k, lane_data.REMOVE) for k in lane_data.PA_KEYS)
 
 
 class LaneValueTest(unittest.TestCase):
-    def test_keys_set_and_removed(self):
+    def test_keys_set_nulled_and_removed(self):
         value = lane_data.lane_value({}, 1, dict({"spool_id": 7, "material": "PLA"}, **PA))
         self.assertEqual(value["pressure_advance"], 0.031)
         self.assertEqual(value["pressure_advance_nozzle_mm"], 0.4)
+        self.assertIs(value["pressure_advance_nozzle_high_flow"], False)
         value = lane_data.lane_value(value, 1, dict({"spool_id": 7}, **CLEARED))
+        self.assertEqual(dict((k, value[k]) for k in lane_data.PA_KEYS), CLEARED)    # null, not the slicer's
+        value = lane_data.lane_value(value, 1, dict({"spool_id": 7}, **REMOVED))
         self.assertFalse(set(lane_data.PA_KEYS) & set(value))
 
     def test_keys_not_in_info_stay(self):
@@ -97,7 +102,8 @@ class CoreTest(unittest.TestCase):
         plugin._write_lane_data(1, {"spool_id": 7, "material": "PLA"})
         self.assertEqual(plugin.lane_data.writes, [(1, {"spool_id": 7, "material": "PLA", "pressure_advance": 0.0312,
                                                         "pressure_advance_source": "spoolman",
-                                                        "pressure_advance_nozzle_mm": 0.4})])
+                                                        "pressure_advance_nozzle_mm": 0.4,
+                                                        "pressure_advance_nozzle_high_flow": False})])
         self.assertEqual(prefetched, [])
 
     def test_unknown_spool_is_looked_up_and_followed(self):
@@ -108,7 +114,8 @@ class CoreTest(unittest.TestCase):
         pa._cache[9] = {"extra": {"pa_c5_04": "0.02"}, "title": "PETG"}
         plugin.publish_lane_pa(9)
         self.assertEqual(plugin.lane_data.pa_writes, [(2, 9, {"pressure_advance": 0.02, "pressure_advance_source": "spoolman",
-                                                              "pressure_advance_nozzle_mm": 0.4})])
+                                                              "pressure_advance_nozzle_mm": 0.4,
+                                                              "pressure_advance_nozzle_high_flow": False})])
         plugin.publish_lane_pa(7)                            # another spool: nothing
         self.assertEqual(len(plugin.lane_data.pa_writes), 1)
 
@@ -118,7 +125,8 @@ class CoreTest(unittest.TestCase):
         pa._cache[7] = {"extra": {"pa_c5_04": "0.03", "pa_c5_06_hf": "0.018"}, "title": "PLA"}
         plugin._write_lane_data(2, {"spool_id": 7})
         info = plugin.lane_data.writes[0][1]
-        self.assertEqual((info["pressure_advance"], info["pressure_advance_nozzle_mm"]), (0.018, 0.6))
+        self.assertEqual((info["pressure_advance"], info["pressure_advance_nozzle_mm"],
+                          info["pressure_advance_nozzle_high_flow"]), (0.018, 0.6, True))
 
     def test_without_pa_override_nothing_is_added(self):
         plugin, pa, prefetched = plugin_writing(owns=False)
@@ -128,7 +136,7 @@ class CoreTest(unittest.TestCase):
         plugin.publish_lane_pa(7)
         self.assertEqual(plugin.lane_data.pa_writes, [])
         plugin.publish_lane_pa()                             # NFC_PA_SETUP turned it off: cleared
-        self.assertEqual(plugin.lane_data.pa_writes, [(1, 7, CLEARED)])
+        self.assertEqual(plugin.lane_data.pa_writes, [(1, 7, REMOVED)])
 
     def test_saved_value_reaches_the_lane(self):
         plugin, pa, _ = plugin_writing()
@@ -136,7 +144,8 @@ class CoreTest(unittest.TestCase):
         plugin._ep_pressure_advance(Request(head=0, k=0.027))
         self.assertEqual(plugin.lane_data.pa_writes[-1], (1, 7, {"pressure_advance": 0.027,
                                                                  "pressure_advance_source": "spoolman",
-                                                                 "pressure_advance_nozzle_mm": 0.4}))
+                                                                 "pressure_advance_nozzle_mm": 0.4,
+                                                                 "pressure_advance_nozzle_high_flow": False}))
 
     def test_producer_writes_nothing(self):
         plugin, pa, _ = plugin_writing()

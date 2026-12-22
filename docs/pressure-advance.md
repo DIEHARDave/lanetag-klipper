@@ -226,8 +226,10 @@ LaneTag for Klipper (`pa_override` in the `lanetag_klipper` object).
   where the printer's own measured values go.
 - In the lane records LaneTag for Klipper writes itself, each lane shows
   the K its spool gets: `pressure_advance`, `pressure_advance_source`
-  (`spoolman`) and `pressure_advance_nozzle_mm`. These are the
-  lane-status-spec keys. LaneTag for Klipper writes lane records only
+  (`spoolman`), `pressure_advance_nozzle_mm` and
+  `pressure_advance_nozzle_high_flow`. These are the lane-status-spec keys.
+  A spool with no stored value has them all null: the slicer's value a
+  print then runs with is not the spool's. LaneTag for Klipper writes lane records only
   where nothing else writes them (no AFC, no Zmod slot mirror, not the U1,
   not Kiln with an IFS). Spoolman only: without it, a value belongs to a
   print's filament preset, not to a lane's spool.
