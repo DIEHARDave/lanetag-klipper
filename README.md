@@ -1189,6 +1189,42 @@ full, current, from the page and from LaneTag for HelixScreen). Picking a
 lane, a load cell (HX711) and the automatic send after a real tag scan are
 not yet tried on hardware.
 
+### Bluetooth scale on the printer
+
+A printer with Bluetooth of its own (the FLSUN V400's Speeder Pad, a
+Raspberry Pi) reads a Bluetooth kitchen scale itself, with no LaneTag Bridge:
+LaneTag for Klipper talks to BlueZ (`bluetoothd`) on the system D-Bus. It reads
+the same scales as LaneTag and the Bridge: the Renpho ES-SNG01, Etekcity
+ESN00, "CA" scales (AccuWeight CK780BLE and others) and AiLink scales. The
+weights work as on the Bridge: a scanned spool's settled weight goes to
+Spoolman (or a local spool), and the scale page and NFC_WEIGH work the same.
+No tag reader has to be plugged in for it: with a LaneTag Station on Wi-Fi as
+the reader, the printer's Bluetooth still weighs the spools it scans.
+
+- It is on by itself when the printer has a Bluetooth adapter
+  (`scale_bluetooth: auto`) and no LaneTag Bridge brings a scale; a Bridge's
+  scale comes first. `scale_bluetooth: off` turns it off, `on` also says in
+  NFC_STATUS why it can't run.
+- It looks for ES-SNG01 (a Renpho) unless you pick another scale on the
+  scale page (its "Bluetooth scale" card lists the scales it hears; the name's
+  start or the address is enough) or set `scale_name:` in `[lanetag_klipper]`.
+  Once connected it finds that scale again by its address, also after a
+  Klipper restart.
+- Zero: a Renpho is told to tare; an AiLink scale can't be told, so the empty
+  pan resting is taken as its zero (kept over restarts); other scales use
+  their own Tare button.
+- It needs the Python package dbus-fast (Kiln OS's V400 image has it) and
+  BlueZ's default D-Bus policy, which lets Klipper's user talk to `bluetoothd`.
+- **FLSUN V400 (Speeder Pad):** Bluetooth works under the mainline kernel only.
+  On FLSun's 4.9 kernel the pad has none, and NFC_STATUS and the scale page say
+  so ("the Speeder Pad has Bluetooth only under the mainline kernel").
+
+**Status:** tested against BlueZ 5.79 and dbus-fast 3.1.2 (the V400 Kiln OS
+image's versions) with two virtual Bluetooth controllers (`btvirt`) and a fake
+Renpho ES-SNG01: found, connected, 765 g read, tare sent, the link dropped and
+found again, found again after a restart. Not yet run on a real pad with a real
+scale.
+
 (The thin SPI bridge protocol in [docs/pn5180-bridge.md](docs/pn5180-bridge.md),
 where LaneTag for Klipper's own PN5180 and RC522 drivers do the chip work, has no
 firmware. LaneTag Bridge covers the same chips.)

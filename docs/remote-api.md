@@ -284,15 +284,17 @@ here), or `""`.
 ## POST /printer/lanetag_klipper/scale
 
 The scale page (`/server/lanetag/scale`) and LaneTag for HelixScreen's scale
-screen: everything they show, and their commands. Needs a LaneTag Bridge
-(firmware 0.2.0 or later) as the reader. All fields are optional:
+screen: everything they show, and their commands. The scale is a LaneTag
+Bridge's (firmware 0.2.0 or later), or one the printer reads with its own
+Bluetooth (README: Bluetooth scale on the printer). All fields are optional:
 
 | Field | |
 |-------|--|
 | `hold` | Seconds, up to 300, in which no weight goes to Spoolman on its own (the page is open). Send it with every poll. |
-| `action` | `tare`, `calibrate` (with `grams`), `empty`, `full`, `current` (save the weight for the spool to weigh, as `NFC_SCALE_SAVE`), `pick` (with `spool`, a Spoolman spool id, and an optional `label`: weigh that spool instead of the last scan until a newer scan; `spool: 0` forgets it), or `settings` (with `settings`). |
+| `action` | `tare`, `calibrate` (with `grams`), `empty`, `full`, `current` (save the weight for the spool to weigh, as `NFC_SCALE_SAVE`), `pick` (with `spool`, a Spoolman spool id, and an optional `label`: weigh that spool instead of the last scan until a newer scan; `spool: 0` forgets it), `settings` (with `settings`), or `bluetooth` (with `name`). |
 | `grams` | `calibrate`: the known weight on the pan. |
 | `settings` | Bridge settings to change: `chip`, `scale` (`off`, `hx711`, `bluetooth`), `scale_name`, `hx_dout`, `hx_sck` and the reader's pins. The bridge restarts with them. Refused while printing. |
+| `name` | `bluetooth`: the scale the printer's own Bluetooth looks for, its name's start or its address (48 characters at most); `""` for the default, ES-SNG01. Kept in Moonraker's database; refused while `scale_name:` is set in `[lanetag_klipper]`. |
 
 An action runs in the reader's thread; the answer's `action` has its `id`
 and `state` (`running`, `done`, `failed`, with `message`). Poll until the
@@ -316,6 +318,22 @@ same `id` is done.
   "action": {"id": 3, "action": "current", "state": "done", "message": ""},
   "printing": false}}
 ```
+
+`bluetooth` is the printer's own Bluetooth scale, null when it is off or the
+printer has no Bluetooth (and could not have it):
+
+```json
+"bluetooth": {"available": true, "note": "", "state": "connected", "device": "ES-SNG01",
+              "address": "CF:EA:05:19:31:76", "family": "Renpho", "error": "", "can_tare": true,
+              "name": "ES-SNG01", "name_from": "default", "used": true}
+```
+
+`state` is `searching`, `connecting`, `connected` or `unavailable` (then
+`note` says why, e.g. "the Speeder Pad has Bluetooth only under the mainline
+kernel; ..."); `name_from` is `config` (`scale_name:`), `saved` (picked here)
+or `default`; `used` is true while it is the scale shown in `scale` (no
+LaneTag Bridge brings one). While it searches, `nearby` lists the scales it
+hears (`name`, `address`, `rssi` or null, `why`).
 
 `last.tracker` is `"spoolman"`, `"local"` for a local spool (no Spoolman;
 `spool_id` is then a string), or null when the scan has no spool.

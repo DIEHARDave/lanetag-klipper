@@ -70,6 +70,14 @@ class FlsunPlatform(KlipperPlatform):
         return KlipperPlatform.migrate_extras(self) + [
             os.path.join(home, k, "klippy", "extras") for k in ("klipper-upstream", "klipper")]
 
+    def bluetooth_hint(self):
+        """The V400's Speeder Pad (its mainboard at MAINBOARD_PATHS[1]) on
+        FLSun's 4.9 kernel has no Bluetooth: say so for a Bluetooth scale."""
+        if os.path.exists(MAINBOARD_PATHS[1]):
+            from ..bluetooth_scale import speeder_pad_note
+            return speeder_pad_note()
+        return None
+
     def pa_default_key(self):
         return "t1"             # Spoolman field pa_t1_<nozzle>, e.g. pa_t1_04
 
