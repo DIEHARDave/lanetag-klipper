@@ -104,7 +104,9 @@ class Beeper(object):
 
     def describe(self):
         if self.method == "BEEP":
-            return "buzzer via BEEP ([kiln_beeper]; fixed pitch, a failed read beeps twice)"
+            error = getattr(self, "gcode_error", None)
+            return "buzzer via BEEP ([kiln_beeper]; fixed pitch, a failed read beeps twice)%s" % (
+                "; the last BEEP failed: %s" % error if error else "")
         if self.method == "cmd_pwm":
             return "speaker via %s" % self._cmd
         if self.method:

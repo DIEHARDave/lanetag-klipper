@@ -37,6 +37,7 @@ AD5X's and Creator 5's only, and the beep goes through Kiln's
 [kiln_beeper] (BEEP) when the image has one."""
 
 import json
+import logging
 import os
 import re
 
@@ -45,6 +46,8 @@ from ..lane_data import KilnLaneData
 from ..names import NAME
 from ..spoolman import is_bound
 from ..tag import normalize_color
+
+LOGGER = logging.getLogger(NAME)
 
 UNSET_MATERIALS = ("NONE", "N/A", "?", "")
 # What IFS_SET_MATERIAL accepts as TYPE= (Kiln's parse_material).
@@ -300,10 +303,25 @@ class KilnPlatform(object):
     def _gcode_beep(self, ms, count):
         """Kiln's [kiln_beeper] (FLSUN V400 image): an on/off buzzer with a
         fixed pitch, so a failed read is two beeps. Runs BEEP from the
-        reactor, as the beeper is called from the reader thread."""
+        reactor, as the beeper is called from the reader thread. A BEEP that
+        fails (the buzzer's GPIO missing, as under another kernel) only
+        shows in NFC_STATUS: an error out of a reactor callback would stop
+        Klipper."""
         script = "BEEP DURATION=%d COUNT=%d" % (ms, count)
         gcode = self.printer.lookup_object("gcode")
-        self.core.reactor.register_callback(lambda eventtime: gcode.run_script(script))
+        beeper = self.core.beeper
+
+        def run(eventtime):
+            try:
+                gcode.run_script(script)
+            except Exception as exc:
+                text = str(exc) or type(exc).__name__
+                if text != getattr(beeper, "gcode_error", None):
+                    LOGGER.warning("lanetag_klipper: BEEP failed: %s", text)
+                beeper.gcode_error = text
+            else:
+                beeper.gcode_error = None
+        self.core.reactor.register_callback(run)
 
     def has_ifs(self):
         return self.ifs is not None and self.ifs_materials is not None
