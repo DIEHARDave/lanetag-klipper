@@ -19,6 +19,7 @@ API and websocket, so there is no extra port or server on the printer:
 | `lanetag_klipper/create_spool` | `POST http://<printer>:7125/printer/lanetag_klipper/create_spool` |
 | `lanetag_klipper/write` | `POST http://<printer>:7125/printer/lanetag_klipper/write` |
 | `lanetag_klipper/write_cancel` | `POST http://<printer>:7125/printer/lanetag_klipper/write_cancel` |
+| `lanetag_klipper/pressure_advance` | `POST http://<printer>:7125/printer/lanetag_klipper/pressure_advance` |
 
 The last six are for a printer screen. They do what the `NFC_*` commands do,
 take JSON parameters and print nothing in the console. They are part of the
@@ -320,3 +321,43 @@ same `id` is done.
 `spool_id` is then a string), or null when the scan has no spool.
 `local_new` is true for a scan without Spoolman whose first saved weight
 adds a local spool.
+
+## POST /printer/lanetag_klipper/pressure_advance
+
+A pressure advance K a screen found for a head, from its own calibration
+or a tuner. LaneTag for Klipper keeps it where it keeps the values the
+printer measures, so `pa_override` uses it from the next
+`SET_PRESSURE_ADVANCE`. A screen saves through here instead of its own
+store while `pa_override` is true. Contract 1.1 (proposed, lane-status-spec
+PR #18).
+
+| Field | |
+|-------|--|
+| `head` | Required. The head, 0-based (`T0` = 0). |
+| `k` | Required. The linear K, above 0 and below 2. |
+| `nozzle_mm` | The nozzle diameter the K was found on. Refused when the head has another size. Unset: unknown, accepted. |
+| `high_flow` | `true` or `false`: found on a high-flow nozzle. Refused when the head's nozzle differs. Unset: taken as the head's. |
+| `spool` | A Spoolman spool id, or a spool ref `{"tracker": "spoolman" or "local", "id"}`. Default: the spool LaneTag for Klipper knows on the head. |
+| `source` | `calibration`, `tuned` or `user` (default). |
+
+Where it goes:
+
+- With Spoolman: the filament field `pa_<key>_<nozzle>` of the spool's
+  filament (`pa_u1_04`, `pa_c5_06_hf`), the same field the printer's own
+  calibration fills and LaneTag OrcaSync reads.
+- Without Spoolman: the printer database (namespace `lanetag_pa`), under
+  the OrcaSlicer filament preset the head printed with last. `calibration`
+  is kept as source `measured`.
+- A local spool (`"tracker": "local"`): its record's
+  `filament.pressure_advance` (4 decimals) and
+  `filament.pressure_advance_nozzle_mm`, and the printer database too when
+  the head has a preset.
+
+The answer comes once the value is written. A failure is an error.
+
+```json
+{"result": {"pressure_advance": {
+  "head": 0, "value": 0.031, "spool": 7, "filament": 70, "field": "pa_c5_04",
+  "field_name": "PA: Creator 5 0.4", "source": "calibration", "state": "saved",
+  "message": "pa_c5_04 = 0.031 on filament 70 (spool 7)"}}}
+```

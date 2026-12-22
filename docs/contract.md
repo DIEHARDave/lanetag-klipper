@@ -58,6 +58,7 @@ See [remote-api.md](remote-api.md) for parameters and replies.
 | `write`, `write_cancel` | Write a spool onto the next tag; stop waiting. |
 | `scale` | Contract 1.1 (proposed): the scale's weight, the spool to weigh, and the scale commands. |
 | `ports` | Contract 1.1 (proposed): the USB serial ports, and a picked port tried for the reader or the scale bridge and kept. |
+| `pressure_advance` | Contract 1.1 (proposed): save a K a screen found for a head where LaneTag for Klipper keeps measured values, so `pa_override` uses it. |
 
 ## Screen lease
 

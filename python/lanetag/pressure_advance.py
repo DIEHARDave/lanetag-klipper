@@ -640,7 +640,8 @@ class PressureAdvance(object):
         """Thread: the head's value for its nozzle on its preset, in Moonraker's database."""
         nozzle = nozzle_suffix(*self.nozzle(entry["head"]))
         try:
-            filaments = self.db.set_value(entry["preset"], nozzle, entry["value"])
+            filaments = self.db.set_value(entry["preset"], nozzle, entry["value"],
+                                          entry.get("db_source") or "measured")
         except Exception as exc:
             self._finish(entry, "failed", "Moonraker database: %s" % exc)
             return
@@ -654,6 +655,84 @@ class PressureAdvance(object):
         if not any(f.get("key") == field for f in fields):
             spoolman.request("POST", "/v1/field/filament/" + field, body={
                 "name": name, "field_type": "float", "order": FIELD_ORDER})
+
+    # A value from a screen (lanetag_klipper/pressure_advance) ---------------------
+
+    def nozzle_mismatch(self, head, nozzle_mm=None, high_flow=None):
+        """Why a value found on nozzle_mm (high_flow) is not head's, or None when it fits.
+        Unset means unknown and fits, as lane-status-spec's pressure_advance_nozzle_mm."""
+        diameter, head_hf = self.nozzle(head)
+        found_hf = head_hf if high_flow is None else bool(high_flow)
+        if (nozzle_mm is not None and round(float(nozzle_mm), 2) != round(diameter, 2)) \
+                or found_hf != head_hf:
+            found = nozzle_label(diameter if nozzle_mm is None else nozzle_mm, found_hf)
+            return "the value was found on a %s nozzle, T%d has %s" % (
+                found, head, nozzle_label(diameter, head_hf))
+        return None
+
+    def plan_save(self, head, value, spool_id=None, local_id=None, source=None):
+        """On the reactor: the entry a screen's value for head goes in, before save()
+        writes it on a thread. Raises ValueError when there is nowhere to keep it.
+
+        local_id (a local spool, registry.py): its record's filament gets
+        pressure_advance and pressure_advance_nozzle_mm (lane-status-spec PR #18).
+        Otherwise where measured values go: the Spoolman field pa_<key>_<nozzle> of
+        spool_id's filament (else the head's spool's), or the head's print preset in
+        the printer DB. A local spool's value also goes to the printer DB when the
+        head has a preset, as that is what pa_override reads without Spoolman."""
+        if head not in self._heads():
+            raise ValueError("this printer has no T%d" % head)
+        if not valid_value(value):
+            # 0 (pressure advance off) is never stored: a stored 0 reads as no value
+            raise ValueError("k must be above 0 and below %g" % MAX_VALUE)
+        entry = {"head": head, "value": round(float(value), 6), "spool": None, "filament": None,
+                 "field": self.field_for(head), "field_name": self.field_name(head),
+                 "source": source or "user", "db_source": "measured" if source == "calibration" else
+                 (source or "user"), "state": "pending", "message": "", "time": time.time()}
+        if local_id is not None:
+            entry["local"] = str(local_id)
+            preset = self.head_presets.get(head) if self.store == "moonraker" else None
+            if preset:
+                entry["preset"] = preset
+            return entry
+        if self.store == "moonraker":
+            preset = self.head_presets.get(head)
+            if not preset:
+                raise ValueError("no OrcaSlicer filament preset known for T%d (pressure advance is"
+                                 " kept per preset without Spoolman)" % head)
+            entry["preset"] = preset
+            return entry
+        if self.core.spoolman is None or not self.core.use_spoolman:
+            raise ValueError("Spoolman is off ([lanetag_klipper] spoolman)")
+        entry["spool"] = spool_id or self.core.platform.pa_head_spool(head)
+        if not entry["spool"]:
+            raise ValueError("no spool known for T%d" % head)
+        return entry
+
+    def save(self, entry):
+        """Thread: write plan_save's entry; returns it with state saved or failed."""
+        self.last = entry
+        if "local" in entry:
+            diameter = self.nozzle(entry["head"])[0]
+            try:
+                self.core.registry.update(entry["local"], filament_patch={
+                    "pressure_advance": round(entry["value"], 4),
+                    "pressure_advance_nozzle_mm": round(diameter, 2)})
+            except Exception as exc:
+                self._finish(entry, "failed", "local spool %s: %s" % (entry["local"], exc))
+                return entry
+            done = "pressure_advance = %s on local spool %s" % (round(entry["value"], 4), entry["local"])
+            if entry.get("preset"):
+                self._write_db(entry)
+                if entry["state"] == "failed":
+                    return entry
+                done += "; " + entry["message"]
+            self._finish(entry, "saved", done)
+        elif entry.get("preset"):
+            self._write_db(entry)
+        else:
+            self._write(entry)
+        return entry
 
     def _finish(self, entry, state, message):
         with self._lock:

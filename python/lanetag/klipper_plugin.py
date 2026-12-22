@@ -67,7 +67,8 @@ SPOOLMAN_REMOTE_METHOD = "spoolman_set_active_spool"
 # Seconds after klippy:ready before an install with the old names moves.
 MIGRATE_DELAY = 10.
 REMOTE_ENDPOINTS = ("scan", "assign", "cancel", "info", "screen", "consumed", "rescan",
-                    "prompt", "create_spool", "write", "write_cancel", "scale", "ports")
+                    "prompt", "create_spool", "write", "write_cancel", "scale", "ports",
+                    "pressure_advance")
 # Bridge settings the scale page may change (lanetag-bridge docs/protocol.md, F8).
 BRIDGE_SETTING_KEYS = {"chip": str, "scale": str, "scale_name": str, "sda": int, "scl": int,
                        "rx": int, "tx": int, "sck": int, "miso": int, "mosi": int, "ss": int,
@@ -2562,6 +2563,46 @@ class LaneTagKlipper(object):
     def _ep_create_spool(self, web_request):
         scan = self._create_spool()
         return {"spool": scan.spool["id"], "scan": scan.summary()}
+
+    def _ep_pressure_advance(self, web_request):
+        """A pressure advance K a screen found for a head (its calibration or a tuner),
+        kept where LaneTag for Klipper keeps measured values, so pa_override uses it:
+        head, k (0 to 2); nozzle_mm and high_flow: the nozzle it was found on, refused
+        when the head has another (unset: unknown, fits); spool: a Spoolman spool id, a
+        {"tracker": "spoolman"|"local", "id"} ref, else the head's spool; source:
+        "calibration", "tuned" or "user" (default). Answers with the saved entry."""
+        params = web_request.params
+        head = self._param(web_request, "head", int, minval=0)
+        k = self._param(web_request, "k", float)
+        if head is None or k is None:
+            raise self.printer.command_error("NFC: head and k are required")
+        high_flow = params.get("high_flow")
+        if high_flow is not None and not isinstance(high_flow, bool):
+            raise self.printer.command_error("NFC: high_flow must be true or false")
+        source = self._param(web_request, "source", str)
+        if source is not None and source not in ("calibration", "tuned", "user"):
+            raise self.printer.command_error("NFC: source must be calibration, tuned or user")
+        ref, local_id = params.get("spool"), None
+        if isinstance(ref, dict) and ref.get("tracker") == TRACKER:
+            local_id = str(ref.get("id") or "").strip()
+            if not local_id:
+                raise self.printer.command_error("NFC: a local spool ref needs an id")
+            spool_id = None
+        else:
+            spool_id = self._spool_ref(ref)
+        pa = self.pressure_advance
+        why = pa.nozzle_mismatch(head, self._param(web_request, "nozzle_mm", float, minval=0.05, maxval=3.),
+                                 high_flow)
+        if why:
+            raise self.printer.command_error("NFC: %s" % why)
+        try:
+            entry = pa.plan_save(head, k, spool_id, local_id, source)
+        except ValueError as exc:
+            raise self.printer.command_error("NFC: %s" % exc)
+        entry = self._wait_background(pa.save, entry)
+        if entry["state"] != "saved":
+            raise self.printer.command_error("NFC: pressure advance not saved: %s" % entry["message"])
+        return {"pressure_advance": dict(entry)}
 
     def _ep_write(self, web_request):
         param = lambda key, kind, **kw: self._param(web_request, key, kind, **kw)
