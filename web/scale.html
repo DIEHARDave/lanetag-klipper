@@ -10,7 +10,9 @@
      "Scale page"). While it is open, weights are saved only when a
      button here asks (hold). Without Spoolman they go to the printer's
      local spools (tracker "local"). The ports card picks the reader's
-     and the scale bridge's USB ports: POST /printer/lanetag_klipper/ports. -->
+     and the scale bridge's USB ports: POST /printer/lanetag_klipper/ports.
+     The Bluetooth card is for a scale the printer reads with its own
+     Bluetooth (no LaneTag Bridge): action "bluetooth" picks it. -->
 <style>
 :root { color-scheme: dark; --bg:#121212; --card:#1e1e1e; --line:#2e2e2e; --text:#e6e6e6;
   --dim:#9a9a9a; --accent:#f57c00; --ok:#43a047; --bad:#e53935; }
@@ -128,6 +130,19 @@ footer a { color:var(--accent); }
     <p class="hint" id="options"></p>
   </section>
 
+  <section id="btCard" class="hidden">
+    <h2>Bluetooth scale (this printer's Bluetooth)</h2>
+    <div class="state" id="btState"></div>
+    <div class="row">
+      <label>Scale name or address <input id="btOwnName" size="22"></label>
+      <button id="btSave" class="main">Use this scale</button>
+      <button id="btDefault">Default (ES-SNG01)</button>
+    </div>
+    <p class="hint" id="btHint">The name's start is enough (ES-SNG01 is a Renpho). LaneTag for Klipper looks for it
+      while it isn't connected, and the scales it hears are listed below.</p>
+    <table id="btNearby" class="hidden"></table>
+  </section>
+
   <section id="portsCard">
     <h2>Reader and scale ports</h2>
     <p class="hint">LaneTag for Klipper opens CCID readers and LaneTag Bridges that name themselves by
@@ -166,23 +181,59 @@ function esc(t) { return String(t).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&
 function show(id, on) { $(id).classList.toggle("hidden", !on); }
 function grams(v) { return (v === null || v === undefined || v === "") ? "–" : Math.round(v) + " g"; }
 function message(kind, text) { const m = $("msg"); m.className = "msg " + kind; m.textContent = text; }
+function rssi(v) { return v === null || v === undefined ? "signal –" : esc(v) + " dBm"; }
+
+// The printer's own Bluetooth scale (v.bluetooth): shown when it is the
+// scale, or when this printer could have Bluetooth but has none now.
+let btTouched = false;
+function renderBluetooth(v) {
+  const bt = v.bluetooth;
+  const shown = !!bt && (bt.used || !bt.available) && !(v.bridge && v.bridge.scale_capable);
+  show("btCard", shown);
+  if (!shown) return;
+  let state = !bt.available ? "No Bluetooth: " + bt.note
+    : (bt.device || bt.name) + ": " + bt.state + (bt.address ? " (" + bt.address + ")" : "") +
+      (bt.family ? " · " + bt.family : "") + (bt.error ? " · " + bt.error : "");
+  $("btState").textContent = state;
+  const fixed = bt.name_from === "config";
+  if (!btTouched) $("btOwnName").value = bt.name;
+  $("btOwnName").disabled = $("btSave").disabled = $("btDefault").disabled = fixed || !bt.available || busy;
+  $("btHint").textContent = fixed
+    ? "scale_name is set in printer.cfg ([lanetag_klipper]): change it there to look for another scale."
+    : "The name's start is enough (ES-SNG01 is a Renpho). While it isn't connected, the scales this printer" +
+      " hears are listed below; Use fills in one of them.";
+  const list = bt.available && bt.state !== "connected" ? (v.nearby || []) : [];
+  show("btNearby", list.length > 0 && !fixed);
+  $("btNearby").innerHTML = list.map((s, i) =>
+    "<tr><td>" + esc(s.name || "(no name)") + " · " + esc(s.address) + " · " + rssi(s.rssi) + " · " + esc(s.why || "") +
+    "</td><td><button data-i='" + i + "'>Use</button></td></tr>").join("");
+  $("btNearby").querySelectorAll("button").forEach(b => b.onclick = () => {
+    const s = list[+b.dataset.i];
+    $("btOwnName").value = s.name || s.address;
+    btTouched = true;
+  });
+}
 
 function render(v) {
   view = v;
-  const bridge = v.bridge, scale = v.scale;
-  $("reader").textContent = v.reader.state === "connected"
+  const bridge = v.bridge, scale = v.scale, bt = v.bluetooth;
+  // The printer's own Bluetooth reads the scale (no LaneTag Bridge brings one).
+  const ownBt = !!(bt && bt.used);
+  $("reader").textContent = (v.reader.state === "connected"
     ? v.reader.name + (bridge ? (bridge.scale_only ? " · scale: LaneTag Bridge " + bridge.firmware + " on " + bridge.port
                                                 : " · bridge " + bridge.firmware + " on " + bridge.board) : "")
-    : "Reader " + v.reader.state;
+    : "Reader " + v.reader.state) + (ownBt ? " · scale: this printer's Bluetooth" : "");
   const capable = bridge && bridge.scale_capable;
-  show("noBridge", !capable);
-  if (!capable) {
-    $("noBridgeText").textContent = v.reader.state !== "connected"
+  show("noBridge", !capable && !ownBt);
+  if (!capable && !ownBt) {
+    $("noBridgeText").textContent = (v.reader.state !== "connected"
       ? "The NFC reader isn't connected."
       : !bridge ? "No LaneTag Bridge found. Plug one in (lanetag-bridge firmware 0.2.0 or later): it can be the reader, or sit next to your reader just for the scale."
-      : "The bridge runs firmware " + bridge.firmware + ", which has no scale yet: update it to 0.2.0 or later.";
+      : "The bridge runs firmware " + bridge.firmware + ", which has no scale yet: update it to 0.2.0 or later.") +
+      (bt && !bt.available ? " Bluetooth scale: " + bt.note + "." : "");
   }
   show("setupCard", !!capable);
+  renderBluetooth(v);
   show("scaleCard", !!scale);
   show("spoolCard", !!scale);
   if (scale) {
@@ -222,7 +273,8 @@ function render(v) {
 
 function label(action) {
   return {tare: "Zero", calibrate: "Calibrate", empty: "Save as empty spool", full: "Save as full spool",
-          current: "Save current weight", settings: "Save setup", pick: "Pick spool"}[action] || action;
+          current: "Save current weight", settings: "Save setup", pick: "Pick spool",
+          bluetooth: "Use this scale"}[action] || action;
 }
 
 function renderSpool(v) {
@@ -280,7 +332,7 @@ function renderNearby(v) {
   const list = (v.nearby || []);
   show("nearby", list.length > 0 && $("source").value === "bluetooth");
   $("nearby").innerHTML = list.map((s, i) =>
-    "<tr><td>" + esc(s.name || "(no name)") + " · " + esc(s.address) + " · " + esc(s.rssi) + " dBm · " + esc(s.why || "") +
+    "<tr><td>" + esc(s.name || "(no name)") + " · " + esc(s.address) + " · " + rssi(s.rssi) + " · " + esc(s.why || "") +
     "</td><td><button data-i='" + i + "'>Use</button></td></tr>").join("");
   $("nearby").querySelectorAll("button").forEach(b => b.onclick = () => {
     const s = list[+b.dataset.i];
@@ -370,6 +422,10 @@ $("saveSetup").onclick = () => {
   setupTouched = false;
   act({action: "settings", settings: settings});
 };
+
+$("btOwnName").addEventListener("input", () => { btTouched = true; });
+$("btSave").onclick = () => { btTouched = false; act({action: "bluetooth", name: $("btOwnName").value.trim()}); };
+$("btDefault").onclick = () => { btTouched = false; act({action: "bluetooth", name: ""}); };
 
 // Ports: the reader picker (POST /printer/lanetag_klipper/ports).
 let portsWaiting = 0;

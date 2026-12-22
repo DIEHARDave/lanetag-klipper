@@ -556,6 +556,14 @@ class KilnPlatform(object):
             return {"retry": 10.}
         return migrate_kiln(PLUGIN_DIR)
 
+    def bluetooth_hint(self):
+        """Why this printer has no Bluetooth for a scale now, when it could
+        have: the V400's Speeder Pad on FLSun's 4.9 kernel. None otherwise."""
+        if self.device == "flsunv400":
+            from ..bluetooth_scale import speeder_pad_note
+            return speeder_pad_note()
+        return None
+
     def status_lines(self):
         from ..klipper_plugin import PLUGIN_DIR
         lines = root_notes(PLUGIN_DIR, device=self.device)

@@ -52,7 +52,9 @@ from .lane_data import PA_KEYS as LANE_PA_KEYS, REMOVE as LANE_REMOVE
 from .registry import (TRACKER, LocalRegistry, RegistryError, plan_measure, random_uid,
                        view as local_view)
 from .runout import BackupLanes
+from .bluetooth_scale import BluetoothScale, adapters as bluetooth_adapters
 from .scale import SAVE_KINDS, ScaleSync, plan_save
+from .scale_frames import DEFAULT_NAME as BLUETOOTH_DEFAULT_NAME
 from .remote import API_VERSION, RemoteError, tag_from_json
 from .tag import KIND_QR, KIND_TYPE2, TECH_CAMERA, TECH_ISO14443A, Tag, normalize_color
 
@@ -75,7 +77,8 @@ REMOTE_ENDPOINTS = ("scan", "assign", "cancel", "info", "screen", "consumed", "r
 BRIDGE_SETTING_KEYS = {"chip": str, "scale": str, "scale_name": str, "sda": int, "scl": int,
                        "rx": int, "tx": int, "sck": int, "miso": int, "mosi": int, "ss": int,
                        "rst": int, "busy": int, "hx_dout": int, "hx_sck": int}
-SCALE_ACTIONS = ("tare", "calibrate", "settings", "pick") + SAVE_KINDS
+SCALE_ACTIONS = ("tare", "calibrate", "settings", "pick", "bluetooth") + SAVE_KINDS
+SCALE_BLUETOOTH_MODES = ("auto", "on", "off")
 # Options other sections name a serial port with; their /dev paths are never
 # probed for a reader.
 CONFIG_PORT_OPTIONS = ("serial", "serial_port", "port", "device", "dev")
@@ -282,6 +285,15 @@ class LaneTagKlipper(object):
             auto_send=config.getboolean("scale_auto_send", True),
             min_weight=config.getint("scale_min_weight", 50, minval=1),
             window=config.getfloat("scale_send_window", 120., minval=5.))
+        # The printer's own Bluetooth reads a kitchen scale when no LaneTag
+        # Bridge brings one (bluetooth_scale.py): auto (when the host has a
+        # Bluetooth adapter), on (and NFC_STATUS says why not), or off.
+        self.scale_bluetooth = config.getchoice(
+            "scale_bluetooth", dict((m, m) for m in SCALE_BLUETOOTH_MODES), "auto")
+        # The Bluetooth scale to look for: its name's start or its address.
+        # Unset: the one picked on the scale page, else ES-SNG01 (Renpho).
+        self.scale_name = config.get("scale_name", "").strip()
+        self.ble_scale = None         # BluetoothScale, once the reader thread started it
         # NFC_SCALE_TARE / _CALIBRATE / NFC_WEIGH for the reader thread,
         # which owns the serial port: [(kind, arg, completion)].
         self._scale_jobs = []
@@ -597,6 +609,7 @@ class LaneTagKlipper(object):
         last_error = None
         while not self._stop.is_set():
             self._load_reader_record()
+            self._keep_bluetooth_scale()
             reader = self._run_find_job(reader)
             if reader is None:
                 # A kept reader moved to another USB socket is followed there.
@@ -615,13 +628,13 @@ class LaneTagKlipper(object):
                         if error != last_error:
                             last_error = error
                             self._post(self._reader_changed, "searching", "", last_error)
-                        self._wake.wait(self.retry_interval)
+                        self._idle(self.retry_interval)
                         self._wake.clear()
                         continue
                     except Exception as exc:
                         LOGGER.exception("lanetag_klipper: unexpected error opening the reader")
                         self._post(self._reader_changed, "error", "", str(exc))
-                        self._wake.wait(self.retry_interval)
+                        self._idle(self.retry_interval)
                         self._wake.clear()
                         continue
                     if generic:
@@ -674,7 +687,7 @@ class LaneTagKlipper(object):
                 scan = self._process(tag)
                 self._post(self._handle_scan, scan)
             reader = self._arrange_scale(reader)
-            source = self._scale_bridge if self._scale_bridge is not None else reader
+            source = self._scale_source(reader)
             try:
                 self._scale_tick(source)
             except ReaderError as exc:
@@ -699,6 +712,92 @@ class LaneTagKlipper(object):
         self._drop_scale_bridge()
         if reader is not None:
             reader.close()
+        self._close_bluetooth_scale()
+
+    # The printer's own Bluetooth scale (reader thread) ------------------------
+
+    # How often the reader thread looks after the Bluetooth scale while no
+    # tag reader is open (a LaneTag Station on Wi-Fi may be the reader).
+    IDLE_SCALE_EVERY = 0.5
+
+    def _bluetooth_name(self):
+        """The Bluetooth scale to look for, and where that comes from:
+        printer.cfg (scale_name), the scale page (kept), or the default."""
+        if self.scale_name:
+            return self.scale_name, "config"
+        kept = (self._reader_record or {}).get("bluetooth_scale")
+        if kept:
+            return kept, "saved"
+        return BLUETOOTH_DEFAULT_NAME, "default"
+
+    def _keep_bluetooth_scale(self):
+        """Reader thread: start the printer's Bluetooth scale when it is
+        used, and keep it looking for the scale asked for (the kept pick
+        comes in once Moonraker answers)."""
+        if not self.use_scale or self.scale_bluetooth == "off":
+            return
+        wanted = self._bluetooth_name()[0]
+        if self.ble_scale is not None:
+            if self.ble_scale.tracker.wanted != wanted:
+                self.ble_scale.set_wanted(wanted)
+            return
+        adapters = bluetooth_adapters()
+        if not adapters and self.scale_bluetooth == "auto":
+            return
+        record = self._reader_record or {}
+        scale = BluetoothScale(wanted, zero=record.get("bluetooth_zero"), on_zero=self._keep_bluetooth_zero,
+                               linked=record.get("bluetooth_linked"), on_linked=self._keep_bluetooth_linked)
+        if adapters:
+            scale.start()
+        else:
+            scale.tracker.unavailable(self._no_bluetooth())
+        self.ble_scale = scale
+
+    def _keep_bluetooth_zero(self, zero):
+        """An AiLink scale's zero (the empty pan), kept with the reader's
+        record so a restart needs no new one."""
+        self._save_reader_record(bluetooth_zero=zero)
+
+    def _keep_bluetooth_linked(self, linked):
+        """The scale linked for the name asked for: its address still finds
+        it after a restart, whatever name BlueZ shows for it by then."""
+        self._save_reader_record(bluetooth_linked=linked)
+
+    def _close_bluetooth_scale(self):
+        if self.ble_scale is not None:
+            self.ble_scale.close()
+            self.ble_scale = None
+
+    def _no_bluetooth(self):
+        """Why this printer has no Bluetooth to read a scale with."""
+        return self._bluetooth_hint() or "this printer has no Bluetooth adapter (no /sys/class/bluetooth/hci*)"
+
+    def _scale_source(self, reader):
+        """What the reader thread reads the weight from: a LaneTag Bridge
+        with a scale (the scale bridge, or the reader itself), else the
+        printer's own Bluetooth scale, else the reader (no scale)."""
+        if self._scale_bridge is not None:
+            return self._scale_bridge
+        if self.ble_scale is not None and not getattr(reader, "has_scale", lambda: False)():
+            return self.ble_scale
+        return reader
+
+    def _idle(self, seconds):
+        """Reader thread, no reader open: waits seconds (less when woken);
+        the Bluetooth scale is looked after meanwhile."""
+        if self.ble_scale is None:
+            self._wake.wait(seconds)
+            return
+        end = time.monotonic() + seconds
+        while not self._stop.is_set() and not self._wake.is_set():
+            try:
+                self._scale_tick(self.ble_scale)
+            except Exception:
+                LOGGER.exception("lanetag_klipper: Bluetooth scale")
+            left = end - time.monotonic()
+            if left <= 0:
+                return
+            self._wake.wait(min(left, self.IDLE_SCALE_EVERY))
 
     # A second LaneTag Bridge, for its scale only (reader thread) -------------
 
@@ -1126,9 +1225,13 @@ class LaneTagKlipper(object):
         self.bridge_settings = None
         self.scale_nearby = []
 
+    # The scale source _scale_tick read last (a bridge, the Bluetooth scale).
+    _scale_used = None
+
     def _scale_tick(self, reader):
         """Reader thread, after each poll: read the bridge's scale, run the
         scale commands waiting, and send a scanned spool's weight."""
+        self._scale_used = reader
         status = None
         if self.use_scale and getattr(reader, "scale_status", None) is not None:
             status = reader.scale_status()
@@ -1178,6 +1281,8 @@ class LaneTagKlipper(object):
             return error
         if kind == "pick":
             return self._pick_spool(arg)
+        if kind == "bluetooth":
+            return self._choose_bluetooth_scale(arg)
         if kind == "weigh":
             return self._weigh(self.last, manual=True)
         if kind == "current":
@@ -1191,6 +1296,20 @@ class LaneTagKlipper(object):
         if kind in ("empty", "full"):
             return self._save_weight(self._scale_target(), kind)
         return "unknown scale command %s" % kind
+
+    def _choose_bluetooth_scale(self, name):
+        """Reader thread: the scale page picked the printer's Bluetooth
+        scale (its name's start or its address; "" for the default). Kept
+        with the reader's record."""
+        if self.ble_scale is None:
+            return "this printer's Bluetooth is not in use (%s)" % (
+                "scale_bluetooth: off" if self.scale_bluetooth == "off" else self._no_bluetooth())
+        if self.scale_name:
+            return ("scale_name is set in [%s] (%s): change it there, or remove it to pick the scale here"
+                    % (self.name, self.scale_name))
+        self._save_reader_record(bluetooth_scale=name or None)
+        self.ble_scale.set_wanted(name or BLUETOOTH_DEFAULT_NAME)
+        return ""
 
     def _scale_target(self):
         """What the scale page's saves weigh: the spool picked there, unless
@@ -1332,7 +1451,9 @@ class LaneTagKlipper(object):
             done(why)
 
     def _queue_scale_job(self, kind, arg, done):
-        if self._thread is None or self.reader_state != "connected":
+        # The printer's Bluetooth scale works without a tag reader (a
+        # LaneTag Station on Wi-Fi may be the reader).
+        if self._thread is None or (self.reader_state != "connected" and self.ble_scale is None):
             raise self.printer.command_error("NFC: no reader connected")
         with self._scale_lock:
             self._scale_jobs.append((kind, arg, done))
@@ -2188,6 +2309,9 @@ class LaneTagKlipper(object):
         bridge = self._scale_bridge
         if bridge is not None:
             lines.append("  on %s" % bridge.describe())
+        bluetooth_line = self._bluetooth_line()
+        if bluetooth_line:
+            lines.append(bluetooth_line)
         if self.last is not None:
             age = time.time() - self.last.time
             lines.append("Last scan (%s), %ds ago: %s" % (self.last.source(), age, self.last.title()))
@@ -2840,6 +2964,12 @@ class LaneTagKlipper(object):
                     raise self.printer.command_error("NFC: pick needs spool (0 to forget the pick)")
                 label = (self._param(web_request, "label", str) or "")[:40]
                 arg = (spool_id, label)
+            elif action == "bluetooth":
+                # The printer's own Bluetooth scale: its name's start or its
+                # address ("" for the default, ES-SNG01).
+                arg = (self._param(web_request, "name", str) or "").strip()
+                if len(arg) > 48:
+                    raise self.printer.command_error("NFC: a scale name has 48 characters at most")
             self._scale_action(action, arg)
         return self._scale_view()
 
@@ -2992,11 +3122,64 @@ class LaneTagKlipper(object):
             "settings": self.bridge_settings,
             "nearby": self.scale_nearby,
             "scale": self.scale.summary(),
+            "bluetooth": self._bluetooth_view(),
             "options": {"enabled": self.use_scale, "auto_send": self.scale.auto_send,
                         "min_weight": self.scale.min_weight, "window": self.scale.window},
             "last": last,
             "action": self.scale_action,
             "printing": self._printing(),
+        }
+
+    def _bluetooth_hint(self):
+        hint = getattr(self.platform, "bluetooth_hint", None)
+        return hint() if hint is not None else None
+
+    def _bluetooth_line(self):
+        """NFC_STATUS: the printer's own Bluetooth scale, when the Scale:
+        line doesn't already say it (not used, or no Bluetooth on a printer
+        that could have it); None otherwise."""
+        if not self.use_scale or self.scale_bluetooth == "off":
+            return None
+        ble = self.ble_scale
+        if ble is None:
+            hint = self._bluetooth_hint()
+            return "Bluetooth scale: %s" % hint if hint else None
+        if self._scale_used is ble and self.scale.status is not None:
+            return None
+        status = ble.tracker.status()
+        text = "Bluetooth scale (this printer's): %s %s" % (status["device"], status["state"])
+        if status.get("error"):
+            text += " (%s)" % status["error"]
+        if self._scale_used is not None and self._scale_used is not ble:
+            text += "; not used while a LaneTag Bridge brings a scale"
+        return text
+
+    def _bluetooth_view(self):
+        """For the scale page: the printer's own Bluetooth (None when it is
+        off, or the printer has none and could not have)."""
+        if not self.use_scale or self.scale_bluetooth == "off":
+            return None
+        name, name_from = self._bluetooth_name()
+        ble = self.ble_scale
+        if ble is None:
+            hint = self._bluetooth_hint()
+            if not hint:
+                return None
+            return {"available": False, "note": hint, "name": name, "name_from": name_from,
+                    "state": "unavailable", "used": False}
+        status = ble.tracker.status()
+        unavailable = status["state"] == "unavailable"
+        return {
+            "available": not unavailable,
+            "note": status.get("error", "") if unavailable else "",
+            "state": status["state"], "device": status.get("device"), "address": status.get("address"),
+            "family": status.get("family"), "error": status.get("error", ""),
+            "can_tare": bool(status.get("can_tare")),
+            # What it looks for, and where that comes from: config
+            # (scale_name), saved (picked on this page) or default.
+            "name": name, "name_from": name_from,
+            # It is the scale shown (no LaneTag Bridge brings one).
+            "used": self._scale_used is ble,
         }
 
     def _ep_write_cancel(self, web_request):
