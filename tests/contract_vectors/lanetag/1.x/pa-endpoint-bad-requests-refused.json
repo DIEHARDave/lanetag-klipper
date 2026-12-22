@@ -1,6 +1,6 @@
 {
   "contract": "1.1",
-  "case": "No spool on the head, a head the printer lacks, a K of 0 or outside 0 to 2, an unknown source and a malformed spool_ref each fail and save nothing",
+  "case": "No spool on the head, a head the printer lacks, a K of 0, of 2 or of 2.5, an unknown source and a malformed spool_ref each fail and save nothing",
   "status": {
     "lanetag_klipper": {
       "contract": "1.1",
@@ -66,6 +66,14 @@
       "params": {
         "head": 0,
         "k": 2.5
+      },
+      "error": true
+    },
+    {
+      "method": "printer.lanetag_klipper.pressure_advance",
+      "params": {
+        "head": 0,
+        "k": 2
       },
       "error": true
     },
