@@ -642,6 +642,27 @@ class PluginTest(unittest.TestCase):
             fn(0.)
         self.assertEqual(ran, ["BEEP DURATION=200 COUNT=1", "BEEP DURATION=600 COUNT=2"])
 
+    def test_failed_beep_does_not_stop_klipper(self):
+        # The buzzer's GPIO missing (another kernel): BEEP raises in the
+        # reactor callback, which would stop Klipper; NFC_STATUS says it.
+        plugin, gcode, objects = make_plugin()
+        objects["kiln_beeper"] = object()
+        queued = []
+        plugin.platform.core.reactor.register_callback = lambda fn: queued.append(fn)
+        plugin.platform.ready()
+
+        def fail(script):
+            raise Exception("BEEP: can't use the buzzer (/dev/gpiochip0 line 11): No such file")
+        gcode.run_script = fail
+        self.assertTrue(plugin.beeper.beep(1500, 0.2))
+        for fn in queued:
+            fn(0.)          # raises nothing
+        self.assertIn("the last BEEP failed: BEEP: can't use the buzzer", plugin.beeper.describe())
+        gcode.run_script = lambda script: None
+        plugin.beeper.beep(1500, 0.2)
+        queued[-1](0.)
+        self.assertNotIn("the last BEEP failed", plugin.beeper.describe())
+
     def _spoolman_by_filament(self, spools):
         plugin, gcode, objects = make_plugin()
         objects["webhooks"]._remote_methods["spoolman_set_active_spool"] = True
