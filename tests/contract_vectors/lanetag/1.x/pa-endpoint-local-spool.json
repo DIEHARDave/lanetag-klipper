@@ -1,0 +1,107 @@
+{
+  "contract": "1.1",
+  "case": "Without Spoolman, a K for a local spool goes to its record's filament, 4 decimals, with the head's nozzle; the reply names the local spool",
+  "status": {
+    "lanetag_klipper": {
+      "contract": "1.1",
+      "pending": false,
+      "screen": "helixscreen-native",
+      "pa_override": true,
+      "pressure_advance": {
+        "key": "c5",
+        "store": "moonraker"
+      },
+      "registry": "active",
+      "registry_revision": 7
+    }
+  },
+  "heads": {
+    "0": {
+      "nozzle_mm": 0.4,
+      "high_flow": false,
+      "spool_ref": null
+    }
+  },
+  "registry_before": {
+    "meta": {
+      "format": "1.0",
+      "owner": "lanetag-klipper",
+      "next_id": 4,
+      "revision": 7
+    },
+    "lanes": {},
+    "spool_3": {
+      "id": "3",
+      "registered": "2026-12-18T20:00:00Z",
+      "first_used": null,
+      "last_used": null,
+      "initial_weight": 1000,
+      "spool_weight": null,
+      "used_weight": 100,
+      "location": null,
+      "lot_nr": null,
+      "comment": null,
+      "archived": false,
+      "tags": [],
+      "last_lane": null,
+      "exported": null,
+      "updated": "2026-12-18T20:00:00Z",
+      "filament": {
+        "name": "PLA Basic",
+        "material": "PLA",
+        "density": 1.24,
+        "diameter": 1.75,
+        "weight": 1000,
+        "spool_weight": null,
+        "color_hex": "1E88E5",
+        "multi_color_hexes": null,
+        "multi_color_direction": null,
+        "settings_extruder_temp": null,
+        "settings_bed_temp": null,
+        "orca_filament_id": null,
+        "vendor": {
+          "name": "Example",
+          "empty_spool_weight": null
+        },
+        "pressure_advance": null,
+        "pressure_advance_nozzle_mm": null,
+        "pressure_advance_nozzle_high_flow": null
+      }
+    }
+  },
+  "calls": [
+    {
+      "method": "printer.lanetag_klipper.pressure_advance",
+      "params": {
+        "head": 0,
+        "k": 0.031234,
+        "spool_ref": {
+          "tracker": "local",
+          "id": "3"
+        },
+        "source": "calibration"
+      },
+      "result": {
+        "spool_ref": {
+          "tracker": "local",
+          "id": "3"
+        }
+      }
+    }
+  ],
+  "after": {
+    "lanetag_klipper": {
+      "pa_override": true
+    }
+  },
+  "registry_after": {
+    "spool_3": {
+      "filament": {
+        "pressure_advance": 0.0312,
+        "pressure_advance_nozzle_mm": 0.4,
+        "pressure_advance_nozzle_high_flow": false
+      }
+    }
+  },
+  "lane_data_written": false
+}

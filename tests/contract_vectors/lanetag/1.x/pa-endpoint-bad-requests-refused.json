@@ -1,0 +1,120 @@
+{
+  "contract": "1.1",
+  "case": "No spool on the head, a head the printer lacks, a K of 0 or outside 0 to 2, an unknown source and a malformed spool_ref each fail and save nothing",
+  "status": {
+    "lanetag_klipper": {
+      "contract": "1.1",
+      "pending": false,
+      "screen": "helixscreen-native",
+      "pa_override": true,
+      "pressure_advance": {
+        "key": "c5",
+        "store": "spoolman"
+      }
+    }
+  },
+  "heads": {
+    "0": {
+      "nozzle_mm": 0.4,
+      "high_flow": false,
+      "spool_ref": {
+        "tracker": "spoolman",
+        "id": "7"
+      }
+    },
+    "1": {
+      "nozzle_mm": 0.4,
+      "high_flow": false,
+      "spool_ref": null
+    }
+  },
+  "spoolman_before": {
+    "7": {
+      "filament": {
+        "id": 70,
+        "extra": {}
+      }
+    }
+  },
+  "calls": [
+    {
+      "method": "printer.lanetag_klipper.pressure_advance",
+      "params": {
+        "head": 1,
+        "k": 0.03
+      },
+      "error": true
+    },
+    {
+      "method": "printer.lanetag_klipper.pressure_advance",
+      "params": {
+        "head": 9,
+        "k": 0.03
+      },
+      "error": true
+    },
+    {
+      "method": "printer.lanetag_klipper.pressure_advance",
+      "params": {
+        "head": 0,
+        "k": 0
+      },
+      "error": true
+    },
+    {
+      "method": "printer.lanetag_klipper.pressure_advance",
+      "params": {
+        "head": 0,
+        "k": 2.5
+      },
+      "error": true
+    },
+    {
+      "method": "printer.lanetag_klipper.pressure_advance",
+      "params": {
+        "head": 0,
+        "k": 0.03,
+        "source": "guess"
+      },
+      "error": true
+    },
+    {
+      "method": "printer.lanetag_klipper.pressure_advance",
+      "params": {
+        "head": 0,
+        "k": 0.03,
+        "spool_ref": {
+          "tracker": "spoolman"
+        }
+      },
+      "error": true
+    },
+    {
+      "method": "printer.lanetag_klipper.pressure_advance",
+      "params": {
+        "head": 0,
+        "k": 0.03,
+        "spool_ref": {
+          "tracker": "spoolman",
+          "id": "x"
+        }
+      },
+      "error": true
+    }
+  ],
+  "after": {
+    "lanetag_klipper": {
+      "pa_override": true
+    }
+  },
+  "spoolman_after": {
+    "7": {
+      "filament": {
+        "extra": {
+          "pa_c5_04": null
+        }
+      }
+    }
+  },
+  "lane_data_written": false
+}

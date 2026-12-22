@@ -1,0 +1,105 @@
+{
+  "contract": "1.1",
+  "case": "A spool_ref that is no longer the head's spool fails and saves nothing, so a K measured on one spool never lands on another loaded since",
+  "status": {
+    "lanetag_klipper": {
+      "contract": "1.1",
+      "pending": false,
+      "screen": "helixscreen-native",
+      "pa_override": true,
+      "pressure_advance": {
+        "key": "c5",
+        "store": "spoolman"
+      }
+    }
+  },
+  "heads": {
+    "0": {
+      "nozzle_mm": 0.4,
+      "high_flow": false,
+      "spool_ref": {
+        "tracker": "spoolman",
+        "id": "7"
+      }
+    }
+  },
+  "spoolman_before": {
+    "7": {
+      "filament": {
+        "id": 70,
+        "extra": {}
+      }
+    },
+    "9": {
+      "filament": {
+        "id": 90,
+        "extra": {}
+      }
+    }
+  },
+  "calls": [
+    {
+      "method": "printer.lanetag_klipper.pressure_advance",
+      "params": {
+        "head": 0,
+        "k": 0.031,
+        "spool_ref": {
+          "tracker": "spoolman",
+          "id": "9"
+        }
+      },
+      "error": true
+    },
+    {
+      "method": "printer.lanetag_klipper.pressure_advance",
+      "params": {
+        "head": 0,
+        "k": 0.031,
+        "spool_ref": {
+          "tracker": "local",
+          "id": "3"
+        }
+      },
+      "error": true
+    },
+    {
+      "method": "printer.lanetag_klipper.pressure_advance",
+      "params": {
+        "head": 0,
+        "k": 0.025,
+        "spool_ref": {
+          "tracker": "spoolman",
+          "id": "7"
+        }
+      },
+      "result": {
+        "spool_ref": {
+          "tracker": "spoolman",
+          "id": "7"
+        }
+      }
+    }
+  ],
+  "after": {
+    "lanetag_klipper": {
+      "pa_override": true
+    }
+  },
+  "spoolman_after": {
+    "7": {
+      "filament": {
+        "extra": {
+          "pa_c5_04": "0.025"
+        }
+      }
+    },
+    "9": {
+      "filament": {
+        "extra": {
+          "pa_c5_04": null
+        }
+      }
+    }
+  },
+  "lane_data_written": false
+}

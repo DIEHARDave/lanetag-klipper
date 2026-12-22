@@ -1,0 +1,53 @@
+{
+  "contract": "1.1",
+  "case": "Without Spoolman and with no spool_ref, the K goes to the OrcaSlicer filament preset the head printed with, in lanetag-klipper's own store, and the reply's spool_ref is null",
+  "status": {
+    "lanetag_klipper": {
+      "contract": "1.1",
+      "pending": false,
+      "screen": "helixscreen-native",
+      "pa_override": true,
+      "pressure_advance": {
+        "key": "c5",
+        "store": "moonraker"
+      }
+    }
+  },
+  "heads": {
+    "0": {
+      "nozzle_mm": 0.4,
+      "high_flow": false,
+      "spool_ref": null,
+      "preset": "Generic PLA @C5"
+    }
+  },
+  "calls": [
+    {
+      "method": "printer.lanetag_klipper.pressure_advance",
+      "params": {
+        "head": 0,
+        "k": 0.03,
+        "source": "calibration"
+      },
+      "result": {
+        "spool_ref": null
+      }
+    }
+  ],
+  "after": {
+    "lanetag_klipper": {
+      "pa_override": true
+    }
+  },
+  "pa_db_after": {
+    "filaments": {
+      "Generic PLA @C5": {
+        "04": {
+          "value": 0.03,
+          "source": "measured"
+        }
+      }
+    }
+  },
+  "lane_data_written": false
+}

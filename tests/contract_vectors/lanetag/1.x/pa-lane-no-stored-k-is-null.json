@@ -1,0 +1,66 @@
+{
+  "contract": "1.1",
+  "case": "In a lane record lanetag-klipper writes, a spool with no stored K has the pressure advance keys null: the slicer's K a print then runs with is not the spool's",
+  "status": {
+    "lanetag_klipper": {
+      "contract": "1.1",
+      "pending": true,
+      "screen": "helixscreen",
+      "pa_override": true,
+      "pressure_advance": {
+        "key": "c5",
+        "store": "spoolman"
+      }
+    }
+  },
+  "scan": {
+    "spool_ref": {
+      "tracker": "spoolman",
+      "id": "12"
+    }
+  },
+  "heads": {
+    "0": {
+      "nozzle_mm": 0.4,
+      "high_flow": false,
+      "spool_ref": null,
+      "lanes": [
+        "lane1",
+        "lane2"
+      ]
+    }
+  },
+  "spoolman_before": {
+    "12": {
+      "filament": {
+        "id": 120,
+        "extra": {}
+      }
+    }
+  },
+  "calls": [
+    {
+      "method": "printer.lanetag_klipper.assign",
+      "params": {
+        "slot": 2
+      },
+      "result": {}
+    }
+  ],
+  "after": {
+    "lanetag_klipper": {
+      "pending": false,
+      "pa_override": true
+    }
+  },
+  "lane_data_written": true,
+  "lane_data_after": {
+    "lane2": {
+      "spool_id": 12,
+      "pressure_advance": null,
+      "pressure_advance_source": null,
+      "pressure_advance_nozzle_mm": null,
+      "pressure_advance_nozzle_high_flow": null
+    }
+  }
+}

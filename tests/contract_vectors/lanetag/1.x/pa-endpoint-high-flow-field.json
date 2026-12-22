@@ -1,0 +1,67 @@
+{
+  "contract": "1.1",
+  "case": "On a high-flow head the K goes to that nozzle's own field, not the standard nozzle's",
+  "status": {
+    "lanetag_klipper": {
+      "contract": "1.1",
+      "pending": false,
+      "screen": "helixscreen-native",
+      "pa_override": true,
+      "pressure_advance": {
+        "key": "c5",
+        "store": "spoolman"
+      }
+    }
+  },
+  "heads": {
+    "0": {
+      "nozzle_mm": 0.6,
+      "high_flow": true,
+      "spool_ref": {
+        "tracker": "spoolman",
+        "id": "7"
+      }
+    }
+  },
+  "spoolman_before": {
+    "7": {
+      "filament": {
+        "id": 70,
+        "extra": {}
+      }
+    }
+  },
+  "calls": [
+    {
+      "method": "printer.lanetag_klipper.pressure_advance",
+      "params": {
+        "head": 0,
+        "k": 0.018,
+        "nozzle_mm": 0.6,
+        "high_flow": true
+      },
+      "result": {
+        "spool_ref": {
+          "tracker": "spoolman",
+          "id": "7"
+        }
+      }
+    }
+  ],
+  "after": {
+    "lanetag_klipper": {
+      "pa_override": true
+    }
+  },
+  "spoolman_after": {
+    "7": {
+      "filament": {
+        "extra": {
+          "pa_c5_06_hf": "0.018",
+          "pa_c5_06": null
+        }
+      }
+    }
+  },
+  "lane_data_written": false
+}
