@@ -3,7 +3,8 @@
   "version": "0.15.2",
   "author": "DIEHARDave",
   "url": "https://github.com/DIEHARDave/lanetag-klipper",
-  "requires_os": "1.6",
+  "requires_os": "1.22",
+  "devices": ["*"],
   "requires": [],
   "conflicts": ["nfc"]
 }
