@@ -1216,11 +1216,24 @@ the reader, the printer's Bluetooth still weighs the spools it scans.
 - Zero: a Renpho is told to tare; an AiLink scale can't be told, so the empty
   pan resting is taken as its zero (kept over restarts); other scales use
   their own Tare button.
-- It needs the Python package dbus-fast (Kiln OS's V400 image has it) and
-  BlueZ's default D-Bus policy, which lets Klipper's user talk to `bluetoothd`.
+- Nothing in it is made for one printer: it works on any printer whose system
+  has these, with the printer's own Bluetooth or a USB Bluetooth adapter:
+  - a Bluetooth adapter the kernel drives (`/sys/class/bluetooth/hci0`
+    shows up): for a USB adapter, the kernel's btusb driver
+    (`CONFIG_BT_HCIBTUSB`) and the adapter's firmware;
+  - BlueZ (`bluetoothd`) running on the system D-Bus, with its default D-Bus
+    policy, which lets Klipper's user talk to it;
+  - the Python package dbus-fast in Klipper's Python (Kiln OS's V400 image
+    has it).
+
+  If one is missing, the scale stays off and NFC_STATUS and the scale page
+  say why. A USB adapter hasn't been tried yet.
 - **FLSUN V400 (Speeder Pad):** Bluetooth works under the mainline kernel only.
   On FLSun's 4.9 kernel the pad has none, and NFC_STATUS and the scale page say
   so ("the Speeder Pad has Bluetooth only under the mainline kernel").
+- **Snapmaker U1:** no Bluetooth of its own (its Wi-Fi chip's Bluetooth isn't
+  wired up, there's no `hci0`), but its kernel has btusb and `bluetoothd`
+  runs: a USB adapter, with dbus-fast added to Klipper's Python, should do.
 
 **Status:** tested against BlueZ 5.79 and dbus-fast 3.1.2 (the V400 Kiln OS
 image's versions) with two virtual Bluetooth controllers (`btvirt`) and a fake
