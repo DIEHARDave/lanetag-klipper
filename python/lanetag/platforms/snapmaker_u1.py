@@ -139,7 +139,9 @@ def detect_info(tag, filament):
     modifiers = [m for m in modifiers if m not in ("+", "PLUS")]
     info["VENDOR"] = filament.brand or "Generic"
     info["MAIN_TYPE"] = material or filament.material
-    info["SUB_TYPE"] = " ".join(modifiers)
+    # No subtype on the tag (most OpenSpool tags): "Basic", as PAXX's own
+    # OpenSpool reader (13-patch-rfid) and Snapmaker's filament list have it.
+    info["SUB_TYPE"] = " ".join(modifiers) or "Basic"
     low = _temp(filament.nozzle_min) or _temp(filament.nozzle_max)
     high = _temp(filament.nozzle_max) or _temp(filament.nozzle_min)
     if low and high:

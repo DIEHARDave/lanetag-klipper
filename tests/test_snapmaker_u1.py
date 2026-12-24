@@ -132,6 +132,12 @@ class DetectInfoTest(unittest.TestCase):
         self.assertEqual((info["HOTEND_MIN_TEMP"], info["HOTEND_MAX_TEMP"]), (240, 240))
         self.assertNotIn("BED_TEMP", info)
 
+    def test_no_subtype_is_basic(self):
+        # as PAXX's OpenSpool reader fills it in; PLA+ loses its "+" and is Basic too
+        for material in ("PETG", "PLA+"):
+            tag, fil = filament_tag(material)
+            self.assertEqual(u1.detect_info(tag, fil)["SUB_TYPE"], "Basic")
+
     def test_mifare_card_type(self):
         tag = Tag(b"\x80\xFD\xF6\x3E", "iso14443a", "mifare_classic", b"", sak=0x08)
         self.assertEqual(u1.detect_info(tag, None)["CARD_TYPE"], "M1")
