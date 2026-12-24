@@ -1227,7 +1227,13 @@ the reader, the printer's Bluetooth still weighs the spools it scans.
     has it).
 
   If one is missing, the scale stays off and NFC_STATUS and the scale page
-  say why. A USB adapter hasn't been tried yet.
+  say why.
+- **FLSUN T1 (Kiln OS):** no Bluetooth of its own; Kiln OS builds from
+  v1.3.1-rc1+58 have btusb, BlueZ and Realtek adapter firmware, so a USB
+  Bluetooth adapter is all it needs. Tested with a CSR8510-type adapter and an
+  ES-SNG01. Some cheap CSR clones fail their setup the first time they are
+  plugged in while the printer runs (`hci0: command 0x1001 tx timeout` in
+  `dmesg`): plug it in again, or leave it in and restart.
 - **FLSUN V400 (Speeder Pad):** Bluetooth works under the mainline kernel only.
   On FLSun's 4.9 kernel the pad has none, and NFC_STATUS and the scale page say
   so ("the Speeder Pad has Bluetooth only under the mainline kernel").
