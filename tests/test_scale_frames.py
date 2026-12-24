@@ -4,9 +4,16 @@ from ha-renpho-food-scale's and SpoolKid's captures, with the grams the
 scales' displays showed."""
 
 import binascii
+import os
+import sys
 import unittest
 
-from lanetag import scale_frames as sf
+# Run as a file too (Kiln's tools/check_plugin.py does): the package is in
+# python/
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "..", "python"))
+
+from lanetag import scale_frames as sf  # noqa: E402
 
 
 def frame(hex_text):
