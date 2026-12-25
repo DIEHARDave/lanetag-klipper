@@ -406,7 +406,7 @@ def make_m1d_plugin(tool=0, active="extruder", variables=None, sensors=True, siz
     """A Sovol M1D: tool T0 on [extruder], T1-T6 sharing [flexible_extruder]."""
     objects = {"toolchanger": FakeStatus(tool_number=tool, tool_numbers=list(range(7)),
                                          tool_names=["tool T%d" % n for n in range(7)]),
-               "flexible_extruder": object()}
+               "flexible_extruder": object(), "nozzle_changer": object()}
     for n in range(7):
         objects["tool T%d" % n] = FakeStatus(extruder="flexible_extruder" if n else "extruder")
         if sensors:
@@ -472,6 +472,25 @@ class SovolM1DTest(unittest.TestCase):
         self.assertEqual(platform.pa_extruder_head("extruder"), 0)
         self.assertEqual([platform.pa_extruder_name(n) for n in (0, 2, 3)],
                          ["extruder", None, "flexible_extruder"])
+
+    def test_pressure_advance_is_kept_for_the_m1d(self):
+        plugin, _, _, _ = make_m1d_plugin()  # not for its host name, SPI-XI on every Sovol
+        self.assertEqual(plugin.pressure_advance.field_for(3), "pa_m1d_04")
+        self.assertEqual(plugin.pressure_advance.field_name(3), "PA: Sovol M1D 0.4")
+
+    def test_active_spool_is_tried_again_until_moonraker_is_ready(self):
+        plugin, _, webhooks, _ = make_m1d_plugin(variables={"lanetag_slot1_spool": 5})
+        webhooks.calls.clear()
+        call = webhooks.call_remote_method
+
+        def not_registered(method, **kwargs):
+            raise CommandError("Remote method '%s' not registered" % method)
+        webhooks.call_remote_method = not_registered
+        plugin.platform._poll_head(100.)
+        webhooks.call_remote_method = call
+        plugin.platform._poll_head(102.)
+        plugin.platform._poll_head(104.)
+        self.assertEqual(webhooks.calls, [("spoolman_set_active_spool", {"spool_id": 5})])
 
     def test_nozzle_size_from_the_screen(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -76,6 +76,8 @@ M1D_SENSOR_T0 = "filament_switch_sensor nozzle_filament_0"
 # Seconds between checks of the active extruder (besides Klipper's
 # extruder:activate_extruder event, which a tool change macro may not send).
 HEAD_POLL = 2.0
+# Tries (one per HEAD_POLL) to set a head's active spool while Moonraker isn't ready for it.
+ACTIVE_SPOOL_TRIES = 15
 # Seconds between reads of Moonraker's active spool (pressure advance).
 ACTIVE_SPOOL_POLL = 5.0
 ACTIVE_SPOOL_TIMEOUT = 5.0
@@ -171,6 +173,7 @@ class KlipperPlatform(object):
         self._head_sensors = {}      # head -> its filament sensor (only when every head has one)
         self._head_sizes = (None, {})  # (user_config.ini's mtime, head -> nozzle size)
         self._heads_state = {}       # head -> {"material", "color"} scanned since the start
+        self._spool_tries = 0        # failed tries to set the active head's spool
         self._last_head = None       # the head Moonraker's active spool was set for
         self._head_timer = None
         self.sensor = None
@@ -306,9 +309,12 @@ class KlipperPlatform(object):
         head = self.active_head()
         if head is None or (head == self._last_head and not force):
             return
-        self._last_head = head
         spool = self.head_spool(head)
-        self.core._set_active_spool(spool)
+        if self.core._set_active_spool(spool) is False and self._spool_tries < ACTIVE_SPOOL_TRIES:
+            self._spool_tries += 1      # the next poll tries again
+            return
+        self._spool_tries = 0
+        self._last_head = head
         self._active_spool = spool
 
     def _head_slots(self):
@@ -367,6 +373,16 @@ class KlipperPlatform(object):
 
     def pa_auto_value(self, head):
         return None             # nothing measures pressure advance here
+
+    def _is_m1d(self):
+        return bool(self._tools) and self.printer.lookup_object("nozzle_changer", None) is not None
+
+    def pa_default_key(self):
+        """The Sovol M1D's; None: the host name (every Sovol's is SPI-XI)."""
+        return "m1d" if self._is_m1d() else None
+
+    def pa_default_name(self):
+        return "Sovol M1D" if self._is_m1d() else None
 
     def pa_active_head(self):
         """The head a SET_PRESSURE_ADVANCE without EXTRUDER= is for; None: go by the extruder's name."""

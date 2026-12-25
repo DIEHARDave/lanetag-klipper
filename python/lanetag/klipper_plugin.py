@@ -2160,10 +2160,14 @@ class LaneTagKlipper(object):
             self.lane_data.write_pa_later(slot_number, held, fields)
 
     def _set_active_spool(self, spool_id):
+        """Returns False when Moonraker could not be told (it registers the method a moment after
+        Klipper starts, and only with [spoolman])."""
         try:
             self.webhooks.call_remote_method(SPOOLMAN_REMOTE_METHOD, spool_id=spool_id)
         except Exception as exc:
             LOGGER.info("lanetag_klipper: could not set the active spool: %s", exc)
+            return False
+        return True
 
     def _in_background(self, fn, *args):
         def run():
