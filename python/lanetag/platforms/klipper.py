@@ -16,14 +16,21 @@ goes to that lane with SET_SPOOL_ID. AFC then keeps the lane's spool, makes
 it the active spool when the lane loads and writes lane_data. A tag without
 a spool sets the lane's material and color (SET_MATERIAL, SET_COLOR).
 
-Several toolheads (Klipper objects extruder, extruder1, extruder2..., no
-AFC; for example the Sovol M1D): each head holds its own filament, so a scan
+Several toolheads (Klipper objects extruder, extruder1, extruder2..., or a
+[toolchanger] whose tools share an extruder; no AFC): each head holds its own
+filament, so a scan
 asks which head, and slot n is head T(n-1). The head's spool is kept in
 save_variables (lanetag_slot<n>_spool, which OrcaSync reads too) and its
 material and color go into lane_data lane n-1. Moonraker has one active
 spool: it follows the active head (head_active_spool, on by default), set
 on each extruder change, so Spoolman books usage on the spool printing.
-Experimental: written before a multi-head printer was at hand.
+
+The Sovol M1D is the second kind: tool T0 has [extruder], tools T1-T6 all
+print with [flexible_extruder], so the toolchanger says which of the six is
+active. Its filament sensors (fil_t1..fil_t6 at the feeder, nozzle_filament_0
+for T0) tell which heads have filament, so a scan can also wait for the
+filament to be inserted, and each head's nozzle size comes from the size set
+on the printer's screen.
 
 Pressure advance (pa_override, pa_auto_calibrate off): with one toolhead
 there is one head, T0. Its spool is AFC's loaded lane's spool with AFC, else Moonraker's
@@ -36,6 +43,7 @@ USB readers: the reader search never probes a Klipper MCU (USB ID
 1d50:614e) or a port named by an [mcu] serial: option, and only probes the
 USB serial chips readers use (readers/detect.py)."""
 
+import configparser
 import glob
 import json
 import logging
@@ -62,6 +70,9 @@ OPTIONS = ("filament_sensor", "clear_active_spool", "head_active_spool")
 MAX_HEADS = 16
 # save_variables key of a head's spool (slot n = head T(n-1)); zmod.py and OrcaSync use the same.
 SPOOL_VARIABLE = "lanetag_slot%d_spool"
+# Sovol M1D: the sensor that sees a head's filament.
+M1D_SENSOR = "filament_switch_sensor fil_t%d"
+M1D_SENSOR_T0 = "filament_switch_sensor nozzle_filament_0"
 # Seconds between checks of the active extruder (besides Klipper's
 # extruder:activate_extruder event, which a tool change macro may not send).
 HEAD_POLL = 2.0
@@ -156,6 +167,9 @@ class KlipperPlatform(object):
         self.clear_active_spool = config.getboolean("clear_active_spool", True)
         self.head_active_spool = config.getboolean("head_active_spool", True)
         self.heads = []              # several toolheads: their extruder numbers
+        self._tools = {}             # a toolchanger whose tools share an extruder: head -> extruder name
+        self._head_sensors = {}      # head -> its filament sensor (only when every head has one)
+        self._head_sizes = (None, {})  # (user_config.ini's mtime, head -> nozzle size)
         self._heads_state = {}       # head -> {"material", "color"} scanned since the start
         self._last_head = None       # the head Moonraker's active spool was set for
         self._head_timer = None
@@ -188,6 +202,10 @@ class KlipperPlatform(object):
         heads = [0] if self.printer.lookup_object("extruder", None) is not None else []
         heads += [n for n in range(1, MAX_HEADS)
                   if self.printer.lookup_object("extruder%d" % n, None) is not None]
+        self._tools = self._shared_tools(len(heads))
+        if self._tools:
+            heads = sorted(self._tools)
+            self._head_sensors = self._find_head_sensors(heads)
         self.heads = heads if len(heads) > 1 else []
         if self.multi_head() and self.head_active_spool:
             self.printer.register_event_handler("extruder:activate_extruder",
@@ -201,6 +219,55 @@ class KlipperPlatform(object):
         """Several toolheads and no AFC: a slot per head."""
         return len(self.heads) > 1 and self.afc() is None
 
+    def _shared_tools(self, extruders):
+        """{tool number: its extruder's name} of a [toolchanger] with more tools than the printer
+        has extruder<n> objects (the Sovol M1D: T1-T6 share flexible_extruder), else {}."""
+        changer = self.printer.lookup_object("toolchanger", None)
+        tools = {}
+        try:
+            now = self.core.reactor.monotonic()
+            status = changer.get_status(now)
+            for number, name in zip(status["tool_numbers"], status["tool_names"]):
+                tool = self.printer.lookup_object(name).get_status(now)
+                if 0 <= number < MAX_HEADS and tool.get("extruder"):
+                    tools[number] = str(tool["extruder"])
+        except Exception:
+            return {}
+        return tools if len(tools) > max(extruders, 1) else {}
+
+    def _find_head_sensors(self, heads):
+        sensors = {}
+        for head in heads:
+            sensor = self.printer.lookup_object(M1D_SENSOR % head if head else M1D_SENSOR_T0, None)
+            if sensor is None:
+                return {}
+            sensors[head] = sensor
+        return sensors
+
+    def _head_loaded(self, head):
+        """True/False from the head's filament sensor, None without one."""
+        sensor = self._head_sensors.get(head)
+        if sensor is None:
+            return None
+        try:
+            return bool(sensor.get_status(self.core.reactor.monotonic()).get("filament_detected"))
+        except Exception:
+            return None
+
+    def _shared_extruder_head(self, name):
+        """The head printing with extruder name on a toolchanger whose tools share extruders: the only
+        tool with it, else the toolchanger's tool. None while a change is under way (the extruder is
+        active before the tool is)."""
+        heads = [head for head, extruder in self._tools.items() if extruder == name]
+        if len(heads) == 1:
+            return heads[0]
+        try:
+            number = self.printer.lookup_object("toolchanger").get_status(
+                self.core.reactor.monotonic()).get("tool_number")
+        except Exception:
+            return None
+        return number if number in heads else None
+
     def active_head(self):
         """The head printing now (the toolhead's extruder), or None."""
         toolhead = self.printer.lookup_object("toolhead", None)
@@ -208,6 +275,8 @@ class KlipperPlatform(object):
             name = toolhead.get_status(self.core.reactor.monotonic()).get("extruder", "")
         except Exception:
             return None
+        if self._tools:
+            return self._shared_extruder_head(name)
         if name == "extruder":
             return 0
         try:
@@ -247,10 +316,13 @@ class KlipperPlatform(object):
         slots = {}
         for head in self.heads:
             state = self._heads_state.get(head) or {}
+            loaded = self._head_loaded(head)
+            if loaded is None:
+                loaded = bool(state.get("material") or self.head_spool(head))
             slots[head + 1] = {"material": state.get("material", ""), "color": state.get("color", ""),
-                               "loaded": bool(state.get("material") or self.head_spool(head))}
+                               "loaded": loaded}
         return {"toolchanger": True, "current": current + 1 if current is not None else 0,
-                "valid_types": [], "palette": [], "presence": False, "slots": slots}
+                "valid_types": [], "palette": [], "presence": bool(self._head_sensors), "slots": slots}
 
     def _head_assign(self, scan, slot_number, label, respond, run_gcode):
         core = self.core
@@ -295,6 +367,56 @@ class KlipperPlatform(object):
 
     def pa_auto_value(self, head):
         return None             # nothing measures pressure advance here
+
+    def pa_active_head(self):
+        """The head a SET_PRESSURE_ADVANCE without EXTRUDER= is for; None: go by the extruder's name."""
+        return self.active_head() if self._tools and self.multi_head() else None
+
+    def pa_extruder_head(self, name):
+        """The head SET_PRESSURE_ADVANCE EXTRUDER=name is for, where names don't say (None: they do)."""
+        return self._shared_extruder_head(name) if self._tools and self.multi_head() else None
+
+    def pa_extruder_name(self, head):
+        """The extruder that sets head's pressure advance; None while another head uses it."""
+        if not self._tools:
+            return "extruder" if head == 0 else "extruder%d" % head
+        name = self._tools.get(head)
+        return name if name and self._shared_extruder_head(name) == head else None
+
+    def pa_nozzle(self, head):
+        """(diameter, high flow) of a toolchanger's head: the Sovol M1D's screen setting, else its
+        extruder's nozzle_diameter. None: the caller looks at extruder<n>."""
+        if head not in self._tools:
+            return None
+        size = self._screen_sizes().get(head)
+        if size is None:
+            extruder = self.printer.lookup_object(self._tools[head], None)
+            size = getattr(extruder, "nozzle_diameter", None)
+        if not isinstance(size, (int, float)) or isinstance(size, bool) or not size > 0:
+            return None
+        return float(size), False
+
+    def _screen_sizes(self):
+        """{head: nozzle size} from the M1D's user_config.ini ([printer_head_<n>] size), read again when
+        the screen changes it."""
+        path = getattr(self.printer.lookup_object("user_config", None), "filepath", None)
+        if not path:
+            return {}
+        try:
+            changed = os.stat(path).st_mtime
+            if changed != self._head_sizes[0]:
+                parser = configparser.RawConfigParser(strict=False)
+                parser.read(path, encoding="utf-8-sig")
+                sizes = {}
+                for head in self._tools:
+                    try:
+                        sizes[head] = float(parser.get("printer_head_%d" % head, "size"))
+                    except (configparser.Error, ValueError):
+                        pass
+                self._head_sizes = (changed, sizes)
+        except (OSError, UnicodeError, configparser.Error):
+            return {}
+        return self._head_sizes[1]
 
     def pa_head_spool(self, head):
         """T0's spool: AFC's loaded lane's spool, else Moonraker's active spool. Several toolheads:

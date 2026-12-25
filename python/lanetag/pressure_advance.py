@@ -1390,6 +1390,9 @@ class PressureAdvance(object):
                 except Exception:
                     name = "extruder"
         if head is None:
+            find = getattr(self.core.platform, "pa_extruder_head", None)
+            head = find(name) if find is not None else None
+        if head is None:
             head = self._extruder_head(name)
         if head is None:
             return self._set_pa(gcmd)

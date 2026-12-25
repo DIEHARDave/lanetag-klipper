@@ -2,6 +2,7 @@
 against a minimal fake Klipper. Ported from FLSUN_NFC's T1 tests."""
 import os
 import sys
+import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -391,6 +392,107 @@ class KlipperHeadsTest(unittest.TestCase):
         webhooks.calls.clear()
         plugin._assign(self.spool_scan(plugin), 1, gcode.respond_info, gcode.run_script)
         self.assertEqual(webhooks.calls, [])
+
+
+class FakeStatus(object):
+    def __init__(self, **status):
+        self.status = status
+
+    def get_status(self, eventtime):
+        return self.status
+
+
+def make_m1d_plugin(tool=0, active="extruder", variables=None, sensors=True, sizes=None, options=None):
+    """A Sovol M1D: tool T0 on [extruder], T1-T6 sharing [flexible_extruder]."""
+    objects = {"toolchanger": FakeStatus(tool_number=tool, tool_numbers=list(range(7)),
+                                         tool_names=["tool T%d" % n for n in range(7)]),
+               "flexible_extruder": object()}
+    for n in range(7):
+        objects["tool T%d" % n] = FakeStatus(extruder="flexible_extruder" if n else "extruder")
+        if sensors:
+            name = "fil_t%d" % n if n else "nozzle_filament_0"
+            objects["filament_switch_sensor " + name] = FakeStatus(filament_detected=n in (0, 2))
+    if sizes:
+        objects["user_config"] = type("UserConfig", (), {"filepath": sizes})()
+    original = FakePrinter.__init__
+
+    def init(self, found):
+        original(self, dict(found, **objects))
+    FakePrinter.__init__ = init
+    try:
+        return make_heads_plugin(heads=1, active=active, variables=variables, options=options)
+    finally:
+        FakePrinter.__init__ = original
+
+
+class SovolM1DTest(unittest.TestCase):
+    def test_seven_heads_from_the_toolchanger(self):
+        plugin, _, _, _ = make_m1d_plugin()
+        self.assertEqual(plugin.platform.heads, list(range(7)))
+        slots = plugin._slots()
+        self.assertEqual(sorted(slots["slots"]), [1, 2, 3, 4, 5, 6, 7])
+        self.assertEqual(slots["current"], 1)
+        self.assertEqual(plugin.platform.slot_label(slots, 7), "Head T6")
+
+    def test_filament_sensors_say_which_heads_are_loaded(self):
+        plugin, _, _, _ = make_m1d_plugin(variables={"lanetag_slot7_spool": 4})
+        slots = plugin._slots()
+        self.assertTrue(slots["presence"])
+        self.assertEqual([n for n, s in slots["slots"].items() if s["loaded"]], [1, 3])
+
+    def test_no_sensors_falls_back_to_the_spool(self):
+        plugin, _, _, _ = make_m1d_plugin(sensors=False, variables={"lanetag_slot7_spool": 4})
+        slots = plugin._slots()
+        self.assertFalse(slots["presence"])
+        self.assertEqual([n for n, s in slots["slots"].items() if s["loaded"]], [7])
+
+    def test_toolchanger_names_the_active_docked_head(self):
+        plugin, _, webhooks, _ = make_m1d_plugin(variables={"lanetag_slot4_spool": 9, "lanetag_slot6_spool": 8})
+        head = plugin.platform.active_head
+        toolhead, changer = plugin.printer.objects["toolhead"], plugin.printer.objects["toolchanger"]
+        self.assertEqual(head(), 0)
+        toolhead.extruder = "flexible_extruder"
+        self.assertIsNone(head())               # T0 -> T3 under way: the tool is still T0
+        changer.status["tool_number"] = 3
+        self.assertEqual(head(), 3)
+        webhooks.calls.clear()
+        plugin.platform._poll_head(100.)
+        changer.status["tool_number"] = 5       # same extruder: only the poll sees it
+        plugin.platform._poll_head(102.)
+        self.assertEqual(webhooks.calls, [("spoolman_set_active_spool", {"spool_id": 9}),
+                                          ("spoolman_set_active_spool", {"spool_id": 8})])
+        toolhead.extruder = "extruder"          # END_PRINT activates T0's extruder and leaves the tool
+        self.assertEqual(head(), 0)
+
+    def test_pressure_advance_names(self):
+        plugin, _, _, _ = make_m1d_plugin(tool=3, active="flexible_extruder")
+        platform = plugin.platform
+        self.assertEqual(platform.pa_active_head(), 3)
+        self.assertEqual(platform.pa_extruder_head("flexible_extruder"), 3)
+        self.assertEqual(platform.pa_extruder_head("extruder"), 0)
+        self.assertEqual([platform.pa_extruder_name(n) for n in (0, 2, 3)],
+                         ["extruder", None, "flexible_extruder"])
+
+    def test_nozzle_size_from_the_screen(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "user_config.ini")
+            with open(path, "w") as f:
+                f.write("[system_setting]\ntimezone_min = 0\n[printer_head_0]\nsize = 0.4\n"
+                        "[printer_head_2]\nsize = 0.6\n[printer_head_3]\nsize = x\n")
+            plugin, _, _, _ = make_m1d_plugin(sizes=path)
+            self.assertEqual(plugin.platform.pa_nozzle(2), (0.6, False))
+            self.assertIsNone(plugin.platform.pa_nozzle(3))
+            self.assertIsNone(plugin.platform.pa_nozzle(9))
+
+    def test_a_toolchanger_with_an_extruder_per_tool_is_unchanged(self):
+        plugin, _, _, _ = make_heads_plugin(heads=3, active="extruder2")
+        plugin.printer.objects["toolchanger"] = FakeStatus(
+            tool_number=0, tool_numbers=[0, 1, 2], tool_names=["tool a", "tool b", "tool c"])
+        for n, name in enumerate("abc"):
+            plugin.printer.objects["tool " + name] = FakeStatus(extruder="extruder%s" % (n or ""))
+        plugin.platform.ready()
+        self.assertEqual((plugin.platform._tools, plugin.platform.heads), ({}, [0, 1, 2]))
+        self.assertEqual(plugin.platform.active_head(), 2)
 
 
 class FakeGcmd(object):
