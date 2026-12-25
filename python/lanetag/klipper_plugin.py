@@ -127,6 +127,8 @@ UNSET_MATERIALS = ("NONE", "N/A", "?", "")
 class Scan(object):
     """One tag presented to the reader, decoded and looked up."""
 
+    made_up_uid = False         # NFC_TEST_SCAN without UID=
+
     def __init__(self, tag, filament, records):
         self.tag = tag
         self.filament = filament
@@ -145,7 +147,7 @@ class Scan(object):
 
     @property
     def uid(self):
-        return self.tag.uid_hex
+        return "" if self.made_up_uid else self.tag.uid_hex
 
     @property
     def can_weigh(self):
@@ -162,7 +164,7 @@ class Scan(object):
 
     def source(self):
         """What was scanned, for messages: "tag 04A1..." or "QR code"."""
-        return "QR code" if self.is_qr else "tag " + self.uid
+        return "QR code" if self.is_qr else "tag " + (self.uid or "(test)")
 
     def title(self):
         if self.spool is not None:
@@ -2388,6 +2390,8 @@ class LaneTagKlipper(object):
         tag = Tag(uid, TECH_ISO14443A, KIND_TYPE2, type2_image(message, uid),
                   sak=0x00, reader="NFC_TEST_SCAN")
         scan = self._wait_background(self._process, tag)
+        if not gcmd.get("UID", ""):
+            scan.made_up_uid = True     # never linked to the spool in Spoolman
         self._handle_scan(scan, self.gcode.run_script_from_command)
 
     # Camera QR labels ----------------------------------------------------

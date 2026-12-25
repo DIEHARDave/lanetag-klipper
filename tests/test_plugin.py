@@ -370,6 +370,7 @@ class PluginTest(unittest.TestCase):
         plugin, gcode, _ = make_plugin()
         plugin._wait_background = lambda fn, *args: fn(*args)
         gcode.commands["NFC_TEST_SCAN"](FakeGcmd(gcode, TEXT="ABS:010203"))
+        self.assertEqual(plugin.pending.uid, "")  # the made-up UID is never linked to a spool
         self.assertEqual(plugin.pending.material(), "ABS")
         gcode.commands["NFC_DUMP"](FakeGcmd(gcode, RAW=1))
         self.assertIn("NDEF text: ABS:010203", gcode.info[-1])
