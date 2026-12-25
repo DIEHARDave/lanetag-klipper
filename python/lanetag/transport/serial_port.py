@@ -109,7 +109,10 @@ class SerialPort(object):
         return bytes(buf)
 
     def flush_input(self):
-        termios.tcflush(self.fd, termios.TCIFLUSH)
+        try:
+            termios.tcflush(self.fd, termios.TCIFLUSH)
+        except termios.error as exc:            # unplugged: not an OSError
+            raise SerialError("%s: %s" % (self.path, exc.args[-1]))
 
 
 def usb_serial_ports():

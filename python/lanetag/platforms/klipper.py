@@ -76,6 +76,9 @@ M1D_SENSOR_T0 = "filament_switch_sensor nozzle_filament_0"
 # Seconds between checks of the active extruder (besides Klipper's
 # extruder:activate_extruder event, which a tool change macro may not send).
 HEAD_POLL = 2.0
+# lane_data read back at the start (Moonraker may start after Klipper): tries, seconds between them
+HEADS_READ_TRIES = 20
+HEADS_READ_RETRY = 3.0
 # Tries (one per HEAD_POLL) to set a head's active spool while Moonraker isn't ready for it.
 ACTIVE_SPOOL_TRIES = 15
 # Seconds between reads of Moonraker's active spool (pressure advance).
@@ -172,7 +175,7 @@ class KlipperPlatform(object):
         self._tools = {}             # a toolchanger whose tools share an extruder: head -> extruder name
         self._head_sensors = {}      # head -> its filament sensor (only when every head has one)
         self._head_sizes = (None, {})  # (user_config.ini's mtime, head -> nozzle size)
-        self._heads_state = {}       # head -> {"material", "color"} scanned since the start
+        self._heads_state = {}       # head -> {"material", "color"}: scanned, or lane_data's at the start
         self._spool_tries = 0        # failed tries to set the active head's spool
         self._last_head = None       # the head Moonraker's active spool was set for
         self._head_timer = None
@@ -210,6 +213,10 @@ class KlipperPlatform(object):
             heads = sorted(self._tools)
             self._head_sensors = self._find_head_sensors(heads)
         self.heads = heads if len(heads) > 1 else []
+        if self.multi_head() and self.core.lane_data is not None:
+            thread = threading.Thread(target=self._read_heads, name="lanetag_klipper heads")
+            thread.daemon = True
+            thread.start()
         if self.multi_head() and self.head_active_spool:
             self.printer.register_event_handler("extruder:activate_extruder",
                                                 self._extruder_changed)
@@ -221,6 +228,36 @@ class KlipperPlatform(object):
     def multi_head(self):
         """Several toolheads and no AFC: a slot per head."""
         return len(self.heads) > 1 and self.afc() is None
+
+    def _read_heads(self):
+        """Thread: what the heads held before the restart, from lane_data."""
+        for _ in range(HEADS_READ_TRIES):
+            try:
+                entries = self.core.lane_data.entries()
+            except Exception as exc:
+                LOGGER.debug("lanetag_klipper: lane_data not read yet: %s", exc)
+                if self.core._stop.wait(HEADS_READ_RETRY):
+                    return
+                continue
+            self.core.reactor.register_async_callback(
+                lambda eventtime: self._restore_heads(entries))
+            return
+        LOGGER.info("lanetag_klipper: could not read lane_data; the heads' materials show after a scan")
+
+    def _restore_heads(self, entries):
+        """The heads' material and color from lane_data's entries. An entry about another spool than
+        the head's (another program wrote it) is left out, and a scan since the start wins."""
+        for entry in entries.values():
+            try:
+                head = int(entry["lane"])
+                spool = int(entry.get("spool_id") or 0) or None
+            except (AttributeError, KeyError, TypeError, ValueError):
+                continue
+            if head not in self.heads or head in self._heads_state or not entry.get("material") \
+                    or spool != self.head_spool(head):
+                continue
+            self._heads_state[head] = {"material": str(entry["material"]),
+                                       "color": normalize_color(entry.get("color")) or ""}
 
     def _shared_tools(self, extruders):
         """{tool number: its extruder's name} of a [toolchanger] with more tools than the printer

@@ -347,6 +347,43 @@ class KlipperHeadsTest(unittest.TestCase):
         self.assertEqual(plugin.platform.pa_head_spool(1), 7)
         self.assertIn("T1: spool 7", plugin.platform.status_lines()[0])
 
+    def test_heads_get_their_material_back_after_a_restart(self):
+        plugin, gcode, _, _ = make_heads_plugin(variables={"lanetag_slot2_spool": 7, "lanetag_slot3_spool": 9})
+        plugin.platform._heads_state[3] = {"material": "ABS", "color": ""}      # scanned since the start
+        lanes = {"lane1": {"lane": "0", "material": "PLA", "color": "#FF0000"},  # a tag not in Spoolman
+                 "lane2": {"lane": "1", "material": "PETG", "color": "#0000FF", "spool_id": 7},
+                 "lane3": {"lane": "2", "material": "TPU", "spool_id": 8},       # another spool's
+                 "lane4": {"lane": "3", "material": "PLA"},
+                 "lane9": {"lane": "8", "material": "PLA"}, "odd": "text"}
+        reads = []
+
+        class Lanes(object):
+            def entries(self):
+                reads.append(1)
+                if len(reads) == 1:
+                    raise OSError("Moonraker is not up yet")
+                return lanes
+        plugin.lane_data = Lanes()
+        plugin._stop = type("Stop", (), {"wait": staticmethod(lambda seconds: False)})()
+        plugin.platform._read_heads()
+        self.assertEqual(len(reads), 2)
+        slots = plugin._slots()["slots"]
+        self.assertEqual([slots[n]["material"] for n in (1, 2, 3, 4)], ["PLA", "PETG", "", "ABS"])
+        self.assertEqual(slots[2]["color"], "0000FF")
+        plugin._handle_scan(self.spool_scan(plugin))
+        self.assertTrue(any("Head T1: PETG" in line for line in gcode.raw))
+
+    def test_status_names_no_reader_after_an_unplug(self):
+        plugin, _, _, _ = make_heads_plugin()
+        said = []
+        gcmd = type("Gcmd", (), {"respond_info": staticmethod(said.append)})()
+        plugin._reader_changed("connected", "PN532 v1.6 on /dev/ttyUSB0", "")
+        plugin.cmd_NFC_STATUS(gcmd)
+        self.assertIn("NFC reader: PN532 v1.6 on /dev/ttyUSB0", said[-1])
+        plugin._reader_changed("searching", "", "no NFC reader found")
+        plugin.cmd_NFC_STATUS(gcmd)
+        self.assertIn("NFC reader: searching\n  no NFC reader found", said[-1])
+
     def test_scan_asks_for_a_head(self):
         plugin, gcode, webhooks, written = make_heads_plugin()
         webhooks.calls.clear()

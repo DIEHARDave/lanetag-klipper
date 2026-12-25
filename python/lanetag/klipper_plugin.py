@@ -668,12 +668,13 @@ class LaneTagKlipper(object):
                 self._bridge_closed()
                 self._post(self._reader_changed, "searching", "", str(exc))
                 continue
-            except Exception:
+            except Exception as exc:
                 LOGGER.exception("lanetag_klipper: reader poll failed")
                 reader.close()
                 reader = None
                 self._drop_scale_bridge()
                 self._bridge_closed()
+                self._post(self._reader_changed, "error", "", str(exc))
                 self._stop.wait(self.retry_interval)
                 continue
             if tag is not None and tag.incomplete:
@@ -2287,7 +2288,9 @@ class LaneTagKlipper(object):
         return scan
 
     def cmd_NFC_STATUS(self, gcmd):
-        lines = ["NFC reader: %s%s" % (self.reader_name or self.reader_state,
+        # reader_name keeps the last reader's name while none is connected
+        reader = self.reader_name if self.reader_state == "connected" else ""
+        lines = ["NFC reader: %s%s" % (reader or self.reader_state,
                                        "" if self.enabled else " (disabled)")]
         if self.reader_state != "connected" and self.reader_error:
             lines.append("  %s" % self.reader_error)

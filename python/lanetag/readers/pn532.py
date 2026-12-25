@@ -89,9 +89,9 @@ class Pn532(object):
                  + bytes([(-sum(body)) & 0xFF, 0x00]))
         if wake:
             frame = _WAKEUP + frame
-        self.port.flush_input()
         del self._rx[:]
         try:
+            self.port.flush_input()
             self.port.write(frame)
             ack = self._read_frame(min(timeout, 0.5))
             if ack != "ack":
