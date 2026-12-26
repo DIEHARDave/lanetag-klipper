@@ -40,7 +40,11 @@ as one plugin:
   shown on Sovol's own screen too. With
   [LaneTag OrcaSync](https://github.com/DIEHARDave/lanetag-orcasync),
   regular OrcaSlicer prints on all seven heads and has the M1D's copy and
-  mirror modes. See [Other Klipper printers](#other-klipper-printers).
+  mirror modes. The M1D profiles for it are on Orca Cloud:
+  [Sovol M1D (LaneTag)](https://cloud.orcaslicer.com/b/44755deb88ec),
+  with a [zip of the M1D's plate](https://drive.google.com/file/d/1bYzhkYMeS00hpLyvKz_7Mftd5ZlMXXLQ/view)
+  ([setup steps](https://github.com/DIEHARDave/lanetag-orcasync#sovol-m1d-stock-firmware)).
+  See [Other Klipper printers](#other-klipper-printers).
 
 There are two ways to tell the printer which spool you are loading:
 
