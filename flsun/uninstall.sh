@@ -6,6 +6,7 @@ set -e
 
 CONFIG_DIR="${HOME}/printer_data/config"
 PRINTER_CFG="${CONFIG_DIR}/printer.cfg"
+PLUGIN_INCLUDES="${CONFIG_DIR}/deltakit_plugin_includes.cfg"
 MOONRAKER_CONF="${CONFIG_DIR}/moonraker.conf"
 MOONRAKER_DIR="${HOME}/moonraker"
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -22,7 +23,9 @@ for klipper in "${HOME}/klipper-upstream" "${HOME}/klipper"; do
     [ -f "$exclude" ] && sed -i -e '\|^klippy/extras/lanetag_klipper\.py$|d' \
         -e '\|^klippy/extras/flsun_nfc\.py$|d' "$exclude"
 done
-sed -i -e '/^\[include lanetag_klipper\.cfg\]/d' -e '/^\[include flsun_nfc\.cfg\]/d' "$PRINTER_CFG"
+for cfg in "$PRINTER_CFG" "$PLUGIN_INCLUDES"; do
+    [ ! -f "$cfg" ] || sed -i -e '/^\[include lanetag_klipper\.cfg\]/d' -e '/^\[include flsun_nfc\.cfg\]/d' "$cfg"
+done
 rm -f "${CONFIG_DIR}/lanetag_klipper.cfg" "${CONFIG_DIR}/flsun_nfc.cfg"
 
 msg "Removing the USB reader rules"

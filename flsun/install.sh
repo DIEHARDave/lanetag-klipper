@@ -17,6 +17,11 @@ set -e
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG_DIR="${HOME}/printer_data/config"
 PRINTER_CFG="${CONFIG_DIR}/printer.cfg"
+# Where plugins' [include] lines go with DeltaKit Klipper; the DeltaKit Updater
+# makes this file. Without it, they go in printer.cfg.
+PLUGIN_INCLUDES="${CONFIG_DIR}/deltakit_plugin_includes.cfg"
+INCLUDE_CFG="$PRINTER_CFG"
+[ ! -f "$PLUGIN_INCLUDES" ] || INCLUDE_CFG="$PLUGIN_INCLUDES"
 MOONRAKER_CONF="${CONFIG_DIR}/moonraker.conf"
 MOONRAKER_DIR="${HOME}/moonraker"
 UDEV_RULES="99-lanetag-klipper.rules 61-lanetag-klipper-mcu.rules"
@@ -63,14 +68,14 @@ for old in "${CONFIG_DIR}"/flsun_nfc_user*.cfg; do
 done
 [ -L "${CONFIG_DIR}/flsun_nfc.cfg" ] && rm -f "${CONFIG_DIR}/flsun_nfc.cfg"
 
-msg "Including lanetag_klipper.cfg in printer.cfg"
+msg "Including lanetag_klipper.cfg in $(basename "$INCLUDE_CFG")"
 ln -sfn "${REPO_DIR}/flsun/lanetag_klipper.cfg" "${CONFIG_DIR}/lanetag_klipper.cfg"
-if ! grep -qF "$INCLUDE" "$PRINTER_CFG"; then
-    cp "$PRINTER_CFG" "${PRINTER_CFG}.lanetag_klipper.bak"
+if ! grep -qsF "$INCLUDE" "$PRINTER_CFG" "$PLUGIN_INCLUDES"; then
+    cp "$INCLUDE_CFG" "${INCLUDE_CFG}.lanetag_klipper.bak"
     awk -v inc="$INCLUDE" -v mark="$SAVE_MARK" '
         !done && index($0, mark) == 1 { print inc; print ""; done = 1 }
         { print }
-        END { if (!done) { print ""; print inc } }' "${PRINTER_CFG}.lanetag_klipper.bak" > "$PRINTER_CFG"
+        END { if (!done) { print ""; print inc } }' "${INCLUDE_CFG}.lanetag_klipper.bak" > "$INCLUDE_CFG"
 fi
 
 msg "Giving Klipper (user pi) access to USB readers"
