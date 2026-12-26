@@ -26,6 +26,9 @@ MAINBOARD_PATHS = (
     "/dev/serial/by-path/platform-xhci-hcd.0.auto-usb-0:1:1.0-port0",       # T1 / T1 Pro
     "/dev/serial/by-path/platform-5200000.ehci1-controller-usb-0:1.4:1.0-port0",  # V400 (Speeder Pad)
 )
+# The V400's mainboard may be in another of the pad's USB ports: DeltaKit
+# Klipper finds it and names it in [mcu], so that port counts first.
+PAD_PORTS = "/dev/serial/by-path/platform-5200000.ehci1-controller-"
 MAINBOARD_ID = "/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0"
 
 
@@ -36,9 +39,10 @@ class Ch340Excluded(list):
 
     def __iter__(self):
         ports = list(list.__iter__(self))
-        present = [p for p in MAINBOARD_PATHS if os.path.exists(p)]
+        present = ([p for p in ports if p.startswith(PAD_PORTS) and os.path.exists(p)]
+                   or [p for p in MAINBOARD_PATHS if os.path.exists(p)])
         if present:
-            ports.extend(present)
+            ports.extend(p for p in present if p not in ports)
             # The shared by-id name is excluded only when it resolves to the
             # mainboard itself. On the T1 a udev rule pins that name to the
             # mainboard, so the reader never claims it. The V400 has no such
@@ -71,9 +75,10 @@ class FlsunPlatform(KlipperPlatform):
             os.path.join(home, k, "klippy", "extras") for k in ("klipper-upstream", "klipper")]
 
     def bluetooth_hint(self):
-        """The V400's Speeder Pad (its mainboard at MAINBOARD_PATHS[1]) on
-        FLSun's 4.9 kernel has no Bluetooth: say so for a Bluetooth scale."""
-        if os.path.exists(MAINBOARD_PATHS[1]):
+        """The V400's Speeder Pad (its mainboard on PAD_PORTS) on FLSun's 4.9
+        kernel has no Bluetooth: say so for a Bluetooth scale."""
+        if any(p.startswith(PAD_PORTS) and os.path.exists(p)
+               for p in list(self.core.excluded_ports) + [MAINBOARD_PATHS[1]]):
             from ..bluetooth_scale import speeder_pad_note
             return speeder_pad_note()
         return None

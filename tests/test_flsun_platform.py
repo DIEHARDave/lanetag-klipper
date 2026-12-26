@@ -47,6 +47,16 @@ class FlsunPlatformTest(unittest.TestCase):
         self.fake_ports({v400: "/dev/ttyUSB0", platform.MAINBOARD_ID: "/dev/ttyUSB1"})
         self.assertEqual(list(plugin.excluded_ports), [v400])
 
+    def test_v400_mainboard_in_another_port(self):
+        # Klipper's [mcu] names 1.3; a reader sits in 1.4, the usual port.
+        usual = platform.MAINBOARD_PATHS[1]
+        used = usual.replace(":1.4:", ":1.3:")
+        plugin, _, _ = make_plugin()
+        list.append(plugin.excluded_ports, used)
+        self.fake_ports({used: "/dev/ttyUSB0", usual: "/dev/ttyUSB1",
+                         platform.MAINBOARD_ID: "/dev/ttyUSB1"})
+        self.assertEqual(list(plugin.excluded_ports), [used])
+
     def test_unknown_layout_excludes_every_ch340(self):
         plugin, _, _ = make_plugin()
         self.fake_ports({})
