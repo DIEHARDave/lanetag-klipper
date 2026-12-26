@@ -35,8 +35,12 @@ as one plugin:
 * **Any other Klipper printer with Moonraker** (Sovol, Voron, RatRig, ...):
   one toolhead, or the lanes of the
   [AFC-Klipper-Add-On](https://github.com/AFCProject/AFC-Klipper-Add-On).
-  See [Other Klipper printers](#other-klipper-printers). New; not yet run on
-  a Sovol.
+  See [Other Klipper printers](#other-klipper-printers).
+* **Sovol M1D** on its stock firmware: a tag for each of the seven heads,
+  shown on Sovol's own screen too. With
+  [LaneTag OrcaSync](https://github.com/DIEHARDave/lanetag-orcasync),
+  regular OrcaSlicer prints on all seven heads and has the M1D's copy and
+  mirror modes. See [Other Klipper printers](#other-klipper-printers).
 
 There are two ways to tell the printer which spool you are loading:
 
@@ -317,7 +321,7 @@ restarts Moonraker and Klipper. Other paths: `PRINTER_DATA=...` and
   the active head on every extruder change, so Spoolman books usage on the
   spool that prints (`head_active_spool: False` turns that off). Needs
   `[save_variables]` to keep the spools over a restart. *Experimental.*
-* **Sovol M1D:** the seven heads come from Sovol's `[toolchanger]`. A scan
+* **Sovol M1D (stock firmware):** the seven heads come from Sovol's `[toolchanger]`. A scan
   asks which head, or goes to the head whose filament you insert next (its
   own filament sensors), and pressure advance values follow each head's
   nozzle size as set on the screen. SSH login is `sovol` / `sovol`.
@@ -327,8 +331,9 @@ restarts Moonraker and Klipper. Other paths: `PRINTER_DATA=...` and
   filament picked on the screen doesn't reach LaneTag. The brand is `Sovol`
   or `Generic`, the two the screen has, and silk PLA shows as `PLA`, its
   name in SovolSlicer's files, so the screen doesn't warn about a mismatch.
-  A tag that doesn't say its material leaves the screen as it was. *The
-  screen part is tested on an emulated M1D, not on a printer yet.*
+  A tag that doesn't say its material leaves the screen as it was. The
+  stock firmware has no `[spoolman]` section: add yours to
+  `moonraker.conf`. *Scans and the screen are tested on a real M1D.*
 * **With AFC:** a scan asks which lane, or goes to the lane you insert the
   filament into. A Spoolman spool goes to the lane with `SET_SPOOL_ID`, a
   plain tag sets the lane's material and color.
