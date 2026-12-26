@@ -89,7 +89,9 @@ sudo udevadm control --reload-rules
 sudo udevadm trigger --subsystem-match=usb --action=add
 sudo udevadm trigger --subsystem-match=tty --action=add
 sudo udevadm settle
-mainboard=$(readlink -f /dev/serial/by-path/platform-xhci-hcd.0.auto-usb-0:1:1.0-port0 2> /dev/null || true)
+# -e: nothing where the port does not exist (the V400, whose Klipper config names
+# the mainboard by its port, so by-id does not matter there).
+mainboard=$(readlink -e /dev/serial/by-path/platform-xhci-hcd.0.auto-usb-0:1:1.0-port0 2> /dev/null || true)
 byid=$(readlink -f /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0 2> /dev/null || true)
 if [ -n "$mainboard" ] && [ "$mainboard" != "$byid" ]; then
     die "/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0 points to $byid, not the mainboard ($mainboard). Unplug CH340 USB devices other than the mainboard and run install.sh again; don't restart Klipper until then."
