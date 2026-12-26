@@ -147,7 +147,7 @@ AD5X's MIPS CPU is impractical.
 | [OpenSpool](https://openspool.io) | NTAG21x | all | JSON NDEF record. |
 | [OpenTag3D](https://opentag3d.info) | NTAG21x / ISO 15693 | all | Spec 2.x, and the older 0.012 layout. |
 | [TigerTag](https://tigertag.io) | NTAG21x | all | Offline ID database. |
-| Bambu Lab | MIFARE Classic 1K | ACR1552U, PN532, PN5180, RC522 | Works out of the box. |
+| Bambu Lab | MIFARE Classic 1K | ACR1552U, PN532, PN5180, RC522 | Works out of the box. Tested with real Bambu Lab spool tags on a LaneTag Station Wi-Fi reader, whose decoder and keys match. |
 | Creality (CFS) | MIFARE Classic 1K | ACR1552U, PN532, PN5180, RC522 | Works out of the box, encrypted tags included. Tested with a PN532 on an AD5X (Kiln OS + AFC): a Creality Hyper PLA tag read, matched its Spoolman spool and was linked to it. |
 | Snapmaker (U1) | MIFARE Classic 1K | ACR1552U, PN532, PN5180, RC522 | Works out of the box: the key derivation is [published](https://github.com/DnG-Crafts/U1-RFID/blob/main/docs/U1%20Tag%20Protocol.md). The tag's RSA signature is not checked, so re-written tags read too. |
 | Anycubic (ACE) | NTAG21x | all | |
