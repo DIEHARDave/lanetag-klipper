@@ -30,7 +30,8 @@ print with [flexible_extruder], so the toolchanger says which of the six is
 active. Its filament sensors (fil_t1..fil_t6 at the feeder, nozzle_filament_0
 for T0) tell which heads have filament, so a scan can also wait for the
 filament to be inserted, and each head's nozzle size comes from the size set
-on the printer's screen.
+on the printer's screen. A scanned filament goes onto that screen too
+(option sovol_screen, sovol_screen.py).
 
 Pressure advance (pa_override, pa_auto_calibrate off): with one toolhead
 there is one head, T0. Its spool is AFC's loaded lane's spool with AFC, else Moonraker's
@@ -52,7 +53,7 @@ import re
 import threading
 import urllib.request
 
-from .. import rename
+from .. import rename, sovol_screen
 from ..lane_data import LaneData
 from ..names import NAME
 from ..spoolman import is_bound
@@ -65,7 +66,7 @@ QR_WIDTH = 1024
 # (AFC fetches it from Spoolman after the command returns).
 AFC_CHECK_DELAY = 5.0
 # The [lanetag_klipper] options only this platform reads.
-OPTIONS = ("filament_sensor", "clear_active_spool", "head_active_spool")
+OPTIONS = ("filament_sensor", "clear_active_spool", "head_active_spool", "sovol_screen")
 # Several toolheads: the extruder numbers looked for (extruder1 .. extruder15).
 MAX_HEADS = 16
 # save_variables key of a head's spool (slot n = head T(n-1)); zmod.py and OrcaSync use the same.
@@ -171,6 +172,7 @@ class KlipperPlatform(object):
         self.sensor_name = config.get("filament_sensor", "filament_sensor")
         self.clear_active_spool = config.getboolean("clear_active_spool", True)
         self.head_active_spool = config.getboolean("head_active_spool", True)
+        self.sovol_screen = config.getboolean("sovol_screen", True)
         self.heads = []              # several toolheads: their extruder numbers
         self._tools = {}             # a toolchanger whose tools share an extruder: head -> extruder name
         self._head_sensors = {}      # head -> its filament sensor (only when every head has one)
@@ -378,6 +380,7 @@ class KlipperPlatform(object):
         if self.printer.lookup_object("save_variables", None) is not None:
             run_gcode("SAVE_VARIABLE VARIABLE=%s VALUE=%d"
                       % (SPOOL_VARIABLE % slot_number, spool["id"] if spool is not None else 0))
+        self._show_on_screen(scan, head, label)
         active = self.active_head() == head
         if spool is not None:
             if active and self.head_active_spool:
@@ -395,6 +398,35 @@ class KlipperPlatform(object):
             core._set_active_spool(None)
             self._active_spool = None
         respond("NFC: %s now has %s (not in Spoolman)" % (label, text))
+
+    def _show_on_screen(self, scan, head, label):
+        """The Sovol M1D: head's filament on the printer's own screen (sovol_screen), from a thread."""
+        if not self.sovol_screen or not self._is_m1d() \
+                or self.printer.lookup_object("user_config", None) is None:
+            return
+        details = (scan.spool or {}).get("filament") or {}
+        tag = scan.filament
+        vendor = (details.get("vendor") or {}).get("name") if scan.spool is not None \
+            else getattr(tag, "brand", None)
+        material = scan.material()
+        if material and "Silk" in (getattr(tag, "modifiers", None) or ()):
+            material += " Silk"
+        request = sovol_screen.head_request(
+            head, material, normalize_color(scan.color()), vendor,
+            getattr(tag, "nozzle_min", None), getattr(tag, "nozzle_max", None), scan.nozzle_temp())
+        if request is None:
+            return
+
+        def save():
+            try:
+                sovol_screen.save(request)
+            except Exception as exc:
+                LOGGER.warning("lanetag_klipper: Sovol's screen: %s", exc)
+                self.core._post(self.core.gcode.respond_info,
+                                "NFC: Sovol's screen doesn't show %s's new filament: %s" % (label, exc))
+        thread = threading.Thread(target=save, name="lanetag_klipper sovol screen")
+        thread.daemon = True
+        thread.start()
 
     # --- pressure advance --------------------------------------------------
 

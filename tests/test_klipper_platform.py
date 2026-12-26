@@ -441,6 +441,7 @@ class FakeStatus(object):
 
 def make_m1d_plugin(tool=0, active="extruder", variables=None, sensors=True, sizes=None, options=None):
     """A Sovol M1D: tool T0 on [extruder], T1-T6 sharing [flexible_extruder]."""
+    options = dict({"sovol_screen": False}, **(options or {}))  # test_sovol_screen.py has the screen
     objects = {"toolchanger": FakeStatus(tool_number=tool, tool_numbers=list(range(7)),
                                          tool_names=["tool T%d" % n for n in range(7)]),
                "flexible_extruder": object(), "nozzle_changer": object()}

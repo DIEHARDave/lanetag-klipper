@@ -319,8 +319,15 @@ restarts Moonraker and Klipper. Other paths: `PRINTER_DATA=...` and
 * **Sovol M1D:** the seven heads come from Sovol's `[toolchanger]`. A scan
   asks which head, or goes to the head whose filament you insert next (its
   own filament sensors), and pressure advance values follow each head's
-  nozzle size as set on the screen. SSH login is `sovol` / `sovol`. A tag
-  doesn't change the filament shown on Sovol's own screen.
+  nozzle size as set on the screen. SSH login is `sovol` / `sovol`.
+  The head's filament goes onto Sovol's own screen too: material, color,
+  brand and nozzle temperatures, which SovolSlicer's sync reads as well
+  (`sovol_screen: False` leaves the screen alone). It only goes that way: a
+  filament picked on the screen doesn't reach LaneTag. The brand is `Sovol`
+  or `Generic`, the two the screen has, and silk PLA shows as `PLA`, its
+  name in SovolSlicer's files, so the screen doesn't warn about a mismatch.
+  A tag that doesn't say its material leaves the screen as it was. *The
+  screen part is tested on an emulated M1D, not on a printer yet.*
 * **With AFC:** a scan asks which lane, or goes to the lane you insert the
   filament into. A Spoolman spool goes to the lane with `SET_SPOOL_ID`, a
   plain tag sets the lane's material and color.
