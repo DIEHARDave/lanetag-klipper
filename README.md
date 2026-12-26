@@ -24,7 +24,8 @@ as one plugin:
 * **Zmod** on the **Flashforge AD5X** (four-slot IFS) and the **Flashforge
   Creator 5** (four toolheads).
 * **[Kiln OS](https://github.com/djvalic/kiln-os)** on the **Flashforge
-  AD5X**.
+  AD5X**, and on the **Snapmaker U1** with the heads' own readers
+  (experimental, see [Snapmaker U1 (Kiln OS)](#snapmaker-u1-kiln-os)).
 * **FLSUN T1 / T1 Pro** (formerly FLSUN_NFC), through
   [DeltaKit Updater](https://github.com/DIEHARDave/deltakit-updater).
 * **[OpenCreator](https://opencreatorcfw.github.io/)** on the **Flashforge
@@ -422,6 +423,28 @@ does not have it: copy the new release over the folder by hand once.
 `snapmaker_u1/uninstall.sh` removes the Firmware Config choice and puts the
 previous detection system (OpenRFID) back. It removes `/oem/.debug` only if
 the installer created it.
+
+### Snapmaker U1 (Kiln OS)
+
+**Experimental: run in the simulator only, not yet on a printer.** On a
+Snapmaker U1 with Kiln OS the plugin reads the heads' own four slot readers,
+as on Extended Firmware. Install it as on any [Kiln OS](#kiln-os) printer,
+then turn Snapmaker's reader off in `printer.cfg` and `RESTART`:
+
+```ini
+[fm175xx_reader]
+enabled: False
+```
+
+That section is the switch: while Snapmaker's reader is on, LaneTag for
+Klipper stays idle and leaves the readers alone, and `NFC_STATUS` says so.
+Remove it before you disable the plugin, or nothing reads the tags.
+
+Slots are read when the U1 asks (filament loaded, start-up,
+`FILAMENT_DT_UPDATE`, `NFC_RESCAN`). A head gets the tag's vendor, material,
+subtype, temperatures and colors. Kiln OS has no SpoolLink, so the head does
+not get its Spoolman spool. A Kiln OS version that can't hand the readers over
+is reported by `NFC_STATUS`.
 
 ## Renamed to lanetag_klipper (v0.12.0)
 

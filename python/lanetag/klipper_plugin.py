@@ -46,7 +46,7 @@ from .spoolman import (Spoolman, SpoolmanError, is_bound, normalize_uid, orca_fi
                        spool_title, tag_format)
 from .camera import DECODERS as QR_DECODERS
 from .decoders.ndef import text_message, type2_image
-from .platforms import make_platform, option_default
+from .platforms import device_platform, make_platform, option_default
 from .pressure_advance import PressureAdvance
 from .lane_data import PA_KEYS as LANE_PA_KEYS, REMOVE as LANE_REMOVE
 from .registry import (TRACKER, LocalRegistry, RegistryError, plan_measure, random_uid,
@@ -3265,4 +3265,4 @@ def merge_legacy_sections(config):
 
 
 def load_config(config, platform="zmod"):
-    return LaneTagKlipper(config, platform)
+    return LaneTagKlipper(config, device_platform(platform))

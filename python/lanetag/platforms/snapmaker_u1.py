@@ -1,5 +1,6 @@
-"""Snapmaker U1 with paxx12's Extended Firmware: LaneTag for Klipper reads
-the U1's own four slot readers in place of OpenRFID.
+"""Snapmaker U1 with paxx12's Extended Firmware or Kiln OS: LaneTag for
+Klipper reads the U1's own four slot readers in place of OpenRFID or
+Snapmaker's reader.
 
 The U1 asks for a tag read itself: when filament is loaded into a head (or
 at start-up, or on FILAMENT_DT_UPDATE), Snapmaker's filament_detect sets
@@ -32,7 +33,11 @@ is "LaneTag for Klipper" (rfid: lanetag-klipper, a choice install.sh adds
 to Firmware Config) or "External". Any other choice (Snapmaker's reader,
 OpenRFID) uses the same readers, so LaneTag for Klipper stays idle then:
 the setting is a real switch. Firmware Config restarts Klipper on a
-change, and the setting is read when Klipper is ready."""
+change, and the setting is read when Klipper is ready.
+
+On Kiln OS the switch is Klipper's own config: [fm175xx_reader] enabled:
+False. While Snapmaker's reader is on, LaneTag for Klipper stays idle.
+There is no SpoolLink there: a head gets the filament, not the spool."""
 
 import ast
 import logging
@@ -46,9 +51,11 @@ from ..readers.base import ReaderError
 from ..readers.fm175xx import SnapmakerU1Readers
 from ..spoolman import SpoolmanError, is_bound
 from ..tag import KIND_MIFARE_CLASSIC, KIND_TYPE2
+from . import kiln
 
 LOGGER = logging.getLogger("lanetag_klipper")
 
+KILN_DEVICE = "snapmakeru1"      # Kiln OS's name for this printer (kiln.device_id)
 CHANNELS = 4
 STATE_DETECTING = 1
 WATCH_INTERVAL = 0.25
@@ -220,6 +227,10 @@ class SnapmakerU1Platform(object):
     def __init__(self, core, config):
         self.core = core
         self.printer = core.printer
+        self.on_kiln = kiln.device_id() == KILN_DEVICE
+        if self.on_kiln:
+            # Kiln's camera server, as on its other printers
+            self.qr_url, self.qr_width = kiln.QR_URL, kiln.QR_WIDTH
         self.scan_tries = config.getint("slot_scan_tries", SCAN_TRIES, minval=1, maxval=100)
         self.scan_interval = config.getfloat("slot_scan_interval", SCAN_INTERVAL,
                                              minval=0., maxval=5.)
@@ -238,10 +249,21 @@ class SnapmakerU1Platform(object):
 
     def active(self):
         """Whether Filament Detection hands the readers to LaneTag for
-        Klipper (no extended2.cfg: not the Extended Firmware, so yes)."""
+        Klipper (no extended2.cfg: not the Extended Firmware, so yes). On
+        Kiln OS: whether Snapmaker's reader is off."""
+        if self.on_kiln:
+            reader = self.printer.lookup_object("fm175xx_reader", None)
+            return reader is None or not getattr(reader, "enabled", True)
         return self.rfid is None or self.rfid in ACTIVE_SETTINGS
 
     def _inactive_text(self):
+        if self.on_kiln:
+            reader = self.printer.lookup_object("fm175xx_reader", None)
+            if not hasattr(reader, "enabled"):
+                return ("this Kiln OS can't hand the heads' readers to LaneTag for Klipper;"
+                        " update Kiln OS")
+            return ("the printer's own tag reader is on; put [fm175xx_reader] with"
+                    " enabled: False in printer.cfg to use LaneTag for Klipper")
         return ("Filament Detection is %r in Firmware Config; pick 'LaneTag for Klipper'"
                 " there to use LaneTag for Klipper" % self.rfid)
 
@@ -489,6 +511,10 @@ class SnapmakerU1Platform(object):
         if not scan.tag.uid and "MAIN_TYPE" not in info and scan.spool is None:
             respond("NFC: %s has nothing the U1 can use" % scan.source())
             return
+        if self.on_kiln and not scan.tag.uid and "MAIN_TYPE" not in info:
+            respond("NFC: %s names a Spoolman spool without a material; Kiln OS keeps"
+                    " no spool for a head" % scan.source())
+            return
         if scan.tag.uid or "MAIN_TYPE" in info:
             error = self._send(channel, info)
         else:
@@ -496,7 +522,7 @@ class SnapmakerU1Platform(object):
             error = self._send(channel)
         if error:
             raise self.printer.command_error("NFC: filament_detect refused it: %s" % error)
-        if scan.spool is not None and not scan.tag.uid:
+        if scan.spool is not None and not scan.tag.uid and not self.on_kiln:
             # No UID for SpoolLink to look up (a QR label): load the spool by
             # ID. SET_SPOOL_ID binds the head's current card UID to the
             # spool, which is why the head's card was replaced (with none)
@@ -509,7 +535,9 @@ class SnapmakerU1Platform(object):
             respond("NFC: %s now has Spoolman spool %s (%s)"
                     % (label, scan.spool.get("id"), scan.title()))
             return
-        if scan.spool is not None and scan.tag.uid:
+        if self.on_kiln:
+            note = ""
+        elif scan.spool is not None and scan.tag.uid:
             note = "; SpoolLink applies Spoolman spool %s" % scan.spool.get("id")
         elif scan.tag.uid:
             note = "; SpoolLink looks up tag %s in Spoolman" % scan.tag.uid_hex
@@ -524,6 +552,8 @@ class SnapmakerU1Platform(object):
     def migrate_name(self):
         """snapmaker_u1/install.sh before v0.12 linked ff_nfc.py and wrote
         [ff_nfc] into extended/klipper/lanetag_nfc.cfg."""
+        if self.on_kiln:
+            return None         # Kiln OS came to the U1 after the rename
         from ..klipper_plugin import PLUGIN_DIR
         from .klipper import migrate_files
         from .. import rename

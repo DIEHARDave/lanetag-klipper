@@ -4,6 +4,7 @@ import os
 import sys
 import threading
 import time
+import types
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -11,7 +12,7 @@ sys.path.insert(0, os.path.join(ROOT, "python"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from lanetag import klipper_plugin  # noqa: E402
-from lanetag.platforms import snapmaker_u1 as u1  # noqa: E402
+from lanetag.platforms import kiln, snapmaker_u1 as u1  # noqa: E402
 from lanetag.readers import fm175xx  # noqa: E402
 from lanetag.tag import Filament, Tag  # noqa: E402
 from test_klipper_platform import (CommandError, FakeConfig, FakeGcode, FakePrinter,  # noqa: E402
@@ -374,6 +375,42 @@ class PlatformTest(unittest.TestCase):
             self.assertIsNotNone(plugin.platform._timer)
             self.assertFalse(any(line.startswith("Idle")
                                  for line in plugin.platform.status_lines()))
+
+    def _on_kiln(self, reader, device="snapmakeru1"):
+        """The plugin as Kiln OS's entry file loads it, with Klipper's
+        fm175xx_reader object."""
+        old = kiln.device_id
+        kiln.device_id = lambda *args: device
+        self.addCleanup(setattr, kiln, "device_id", old)
+        detect = FakeDetect()
+        objects = {"gcode": FakeGcode(), "webhooks": FakeWebhooks(), "filament_detect": detect,
+                   "fm175xx_reader": reader}
+        plugin = klipper_plugin.load_config(FakeConfig(FakePrinter(objects), {}), "kiln")
+        if device == "snapmakeru1":
+            plugin.platform.ready()
+        return plugin
+
+    def test_kiln_picks_this_platform_on_the_u1_only(self):
+        off = types.SimpleNamespace(enabled=False)
+        platform = self._on_kiln(off).platform
+        self.assertEqual(platform.name, "snapmaker_u1")
+        self.assertTrue(platform.active())
+        self.assertIsNotNone(platform._timer)
+        self.assertEqual(platform.qr_url, kiln.QR_URL)
+        self.assertIsNone(platform.migrate_name())
+        for device in ("ad5x", "creator5", "flsunt1", None):
+            self.assertEqual(self._on_kiln(off, device).platform.name, "kiln", device)
+
+    def test_kiln_idle_while_the_printers_reader_is_on(self):
+        from lanetag.readers.base import ReaderError
+        for reader, text in ((types.SimpleNamespace(enabled=True), "enabled: False"),
+                             (object(), "update Kiln OS")):   # a Kiln OS without the switch
+            platform = self._on_kiln(reader).platform
+            self.assertFalse(platform.active())
+            self.assertIsNone(platform._timer)
+            with self.assertRaises(ReaderError):
+                platform.open_reader(None)
+            self.assertIn(text, " ".join(platform.status_lines()))
 
     def test_firmware_config_option(self):
         import yaml

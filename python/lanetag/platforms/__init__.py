@@ -14,6 +14,14 @@ CLASSES = {"zmod": zmod.ZmodPlatform, "kiln": kiln.KilnPlatform,
            "snapmaker_u1": snapmaker_u1.SnapmakerU1Platform}
 
 
+def device_platform(name):
+    """The platform for the printer: Kiln OS loads the same entry file on
+    every printer, and the Snapmaker U1's slots are not Kiln's IFS."""
+    if name == "kiln" and kiln.device_id() == snapmaker_u1.KILN_DEVICE:
+        return "snapmaker_u1"
+    return name
+
+
 def make_platform(name, core, config):
     """The platform object. The other platforms' [lanetag_klipper] options are read
     too (and ignored), so one config works on every printer."""
