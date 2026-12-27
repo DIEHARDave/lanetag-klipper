@@ -477,6 +477,11 @@ class KilnHeadSpoolTest(unittest.TestCase):
         self.assertEqual(plugin.platform.head_spool(0), 20)
         self.assertIs(self.switches(plugin), True)
 
+    def test_head_spools_in_the_status(self):
+        plugin, gcode, webhooks = self.make()
+        self.read(plugin, 2, 31)
+        self.assertEqual(plugin.get_status(0.)["head_spools"], {"0": None, "1": None, "2": 31, "3": None})
+
     def test_active_spool_follows_the_head(self):
         plugin, _, webhooks = self.make()
         self.read(plugin, 2, 30)

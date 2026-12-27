@@ -3243,7 +3243,15 @@ class LaneTagKlipper(object):
             # source, state, device, grams, settled, sent (the last weight
             # sent to Spoolman: grams, ok, message, spool_id, time).
             "scale": self.scale.summary(),
+            # Each head's spool where LaneTag keeps them (Snapmaker U1 on
+            # Kiln OS: {"0".."3": id or None}), None elsewhere: for LaneTag
+            # OrcaSync, whose lane records may lack them.
+            "head_spools": self._head_spools(),
         }
+
+    def _head_spools(self):
+        head_spools = getattr(self.platform, "head_spools", None)
+        return head_spools() if head_spools is not None else None
 
 
 def merge_legacy_sections(config):

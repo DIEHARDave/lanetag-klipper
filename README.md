@@ -465,7 +465,8 @@ filament to its own spool. It needs a `[spoolman]` section in Moonraker's
 config; `head_active_spool: False` turns it off. A head without a spool
 clears the active spool while it prints. `SET_SPOOL_ID LANE=lane2
 SPOOL_ID=12` sets a head's spool by hand (`SPOOL_ID=` empty clears it).
-Don't also link spools to the heads in HelixScreen: until HelixScreen
+The heads' spools are in the `lanetag_klipper` object's `head_spools`, which
+LaneTag OrcaSync reads. Don't also link spools to the heads in HelixScreen: until HelixScreen
 reads `switches_active_spool`, both would switch it.
 
 ## Renamed to lanetag_klipper (v0.12.0)

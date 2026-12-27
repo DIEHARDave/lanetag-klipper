@@ -49,6 +49,7 @@ active spool follows at once when that head prints.
 | `slot_reader` | The printer has a reader per slot (Snapmaker U1): no picker, no writing. |
 | `qr_scanning`, `qr_error` | A camera QR scan is running; why the last one found nothing. |
 | `registry_revision` | Changes whenever a local spool (no Spoolman, namespace `local_spools`) changes. Contract 1.1 key, published ahead of the rest of 1.1. |
+| `head_spools` | Each head's Spoolman spool where LaneTag for Klipper keeps them (the Snapmaker U1 on Kiln OS): `{"0": id or null, ...}`, by head from 0. `null` elsewhere. Contract 1.1 key, published ahead of the rest of 1.1. |
 | `pa_override` | LaneTag for Klipper sets pressure advance itself (the `pa_override` setting on and `SET_PRESSURE_ADVANCE` wrapped). A screen leaves pressure advance alone while it is true. |
 
 Lane records LaneTag for Klipper writes itself (where no producer does)

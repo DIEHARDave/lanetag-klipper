@@ -532,6 +532,14 @@ class SnapmakerU1Platform(object):
                 self.core.reactor.register_async_callback(lambda e: gcode.run_script(script))
         self._follow_head()
 
+    def head_spools(self):
+        """Each head's Spoolman spool on Kiln OS ({"0".."3": id or None}),
+        where LaneTag keeps them; None on the Extended Firmware, where
+        SpoolLink keeps them in print_task_config."""
+        if not self.on_kiln:
+            return None
+        return {str(channel): self.head_spool(channel) for channel in range(CHANNELS)}
+
     def switches_active_spool(self):
         """lane-status-spec section 6.3: on Kiln OS, switching Moonraker's
         active spool is this module's job (head_active_spool on, the readers
