@@ -44,9 +44,13 @@ heads) when the config has [save_variables], else until Klipper restarts
 (the U1 reads every loaded head again at start-up). A tag with no spool,
 or a head emptied (an unload, FILAMENT_DT_CLEAR), has none. Moonraker's
 active spool follows the active head (head_active_spool, on by default),
-so Spoolman books each head's filament to its own spool. While no head has
-a spool, the active spool is left alone (lane-status-spec section 6.3:
-switches_active_spool is false then)."""
+so Spoolman books each head's filament to its own spool; a head without a
+spool clears it. Switching is then this module's job on the printer
+(lane-status-spec section 6.3: switches_active_spool true, also while no
+head has a spool). SET_SPOOL_ID LANE= SPOOL_ID= (the spec's command, which
+a screen sends to change a head's spool; registered only when nothing else
+has it) sets or clears a head's spool, and the active spool follows at once
+when that head prints."""
 
 import ast
 import logging
@@ -316,6 +320,7 @@ class SnapmakerU1Platform(object):
         self._timer = reactor.register_timer(self._watch, reactor.monotonic() + WATCH_INTERVAL)
         if self.on_kiln:
             self._load_head_spools()
+            self._register_set_spool_id()
             if self.head_active_spool:
                 self.printer.register_event_handler("extruder:activate_extruder",
                                                     self._extruder_changed)
@@ -528,12 +533,42 @@ class SnapmakerU1Platform(object):
         self._follow_head()
 
     def switches_active_spool(self):
-        """lane-status-spec section 6.3: on Kiln OS, Moonraker's active spool
-        follows the active head while a head has a spool and Moonraker offers
-        the call. On the Extended Firmware SpoolLink switches it."""
-        return bool(self.on_kiln and self.head_active_spool and self._head_timer is not None
-                    and any(self.head_spool(c) for c in range(CHANNELS))
-                    and self.core._active_spool_method())
+        """lane-status-spec section 6.3: on Kiln OS, switching Moonraker's
+        active spool is this module's job (head_active_spool on, the readers
+        handed over), also while no head has a spool. On the Extended Firmware
+        SpoolLink switches it."""
+        return bool(self.on_kiln and self.head_active_spool and self._head_timer is not None)
+
+    def _register_set_spool_id(self):
+        """SET_SPOOL_ID LANE= SPOOL_ID= (lane-status-spec section 3), unless
+        another module has it (never shadow)."""
+        gcode = self.core.gcode
+        handlers = getattr(gcode, "ready_gcode_handlers", None) or {}
+        if "SET_SPOOL_ID" in handlers:
+            LOGGER.info("lanetag_klipper: SET_SPOOL_ID belongs to another module; not registered")
+            return
+        gcode.register_command("SET_SPOOL_ID", self.cmd_SET_SPOOL_ID,
+                               desc="Set or clear a toolhead's Spoolman spool:"
+                                    " LANE=lane1-4 (or T0-T3) SPOOL_ID= (empty or 0 clears)")
+
+    def cmd_SET_SPOOL_ID(self, gcmd):
+        lane = gcmd.get("LANE", None)
+        slot = self.core._lane_slot(lane) if lane is not None else None
+        if slot is None:
+            raise gcmd.error("SET_SPOOL_ID: LANE= is lane1-lane4 or T0-T3, not %r" % (lane,))
+        raw = gcmd.get("SPOOL_ID", "").strip()
+        try:
+            spool = int(raw) if raw else 0
+        except ValueError:
+            raise gcmd.error("SET_SPOOL_ID: bad SPOOL_ID %r" % (raw,))
+        if spool < 0:
+            raise gcmd.error("SET_SPOOL_ID: bad SPOOL_ID %r" % (raw,))
+        channel = slot - 1
+        if spool and not self._head_material(channel):
+            raise gcmd.error("SET_SPOOL_ID: toolhead %d has no filament" % (slot,))
+        self._set_head_spool(channel, spool or None)
+        gcmd.respond_info("NFC: toolhead %d: %s" % (
+            slot, "Spoolman spool %d" % spool if spool else "no spool"))
 
     def _extruder_changed(self):
         self._follow_head()
@@ -544,16 +579,13 @@ class SnapmakerU1Platform(object):
 
     def _follow_head(self):
         """Moonraker's active spool = the active head's spool (none when that
-        head has none), while any head has one."""
+        head has none)."""
         if not (self.on_kiln and self.head_active_spool and self._head_timer is not None):
             return
         current = self._current()
         if current is None or not self.core._active_spool_method():
             return
-        spools = dict((c, self.head_spool(c)) for c in range(CHANNELS))
-        if not any(spools.values()):
-            return          # no head has a spool: the active spool is the user's
-        key = (current - 1, spools.get(current - 1))
+        key = (current - 1, self.head_spool(current - 1))
         if key == self._sent:
             return
         if self.core._set_active_spool(key[1]) is False and self._spool_tries < ACTIVE_SPOOL_TRIES:

@@ -20,15 +20,21 @@ this repo too.
 **`lane_tags lanetag_klipper`** (lane-status-spec section 2.4): `contract`,
 `spec_version`, `version`, `tags.readers`, `tags.pending` (`{"uid", "spool"}`
 or null), `assign` and `cancel`. Also `switches_active_spool` (lane-status-spec
-section 6.3, contract 1.1 key published ahead of the rest of 1.1): true while
-LaneTag for Klipper switches Moonraker's active spool at every feed change, so
-a screen leaves the switching to it. Today that is a printer with several
-heads on the plain Klipper platform, and the Snapmaker U1 on Kiln OS while a
-head has a spool, each with `head_active_spool` on and Moonraker offering
-`spoolman_set_active_spool`. A single toolhead, Kiln OS on other printers,
-Z-Mod, FLSUN and the U1 on Extended Firmware (SpoolLink switches it there)
-report false: there a scan sets the active spool once at most, or something
-else switches it.
+section 6.3, contract 1.1 key published ahead of the rest of 1.1): true when
+switching Moonraker's active spool at every feed change is LaneTag for
+Klipper's job on this printer, also while no lane has a spool, so a screen
+leaves the switching to it. Today that is a printer with several heads on
+the plain Klipper platform, and the Snapmaker U1 on Kiln OS, each with
+`head_active_spool` on. A single toolhead, Kiln OS on other printers, Z-Mod,
+FLSUN and the U1 on Extended Firmware (SpoolLink switches it there) report
+false: there a scan sets the active spool once at most, or something else
+switches it.
+
+A screen changes a lane's spool with the spec's `SET_SPOOL_ID LANE=
+SPOOL_ID=` (empty or 0 clears), sent to whatever keeps the links. On the
+Snapmaker U1 with Kiln OS that is LaneTag for Klipper, which registers the
+command when nothing else has it (`LANE=` lane1-lane4 or T0-T3); the
+active spool follows at once when that head prints.
 
 **`lanetag_klipper`**, these fields:
 

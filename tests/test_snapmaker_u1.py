@@ -470,7 +470,7 @@ class KilnHeadSpoolTest(unittest.TestCase):
 
     def test_read_on_the_active_head_makes_its_spool_active(self):
         plugin, gcode, webhooks = self.make()
-        self.assertIs(self.switches(plugin), False)      # no head has a spool yet
+        self.assertIs(self.switches(plugin), True)       # its job, also with no spool yet
         self.read(plugin, 0, 20)
         self.assertEqual(webhooks.calls, [("spoolman_set_active_spool", {"spool_id": 20})])
         self.assertIn("SAVE_VARIABLE VARIABLE=lanetag_slot1_spool VALUE=20", gcode.scripts)
@@ -494,7 +494,8 @@ class KilnHeadSpoolTest(unittest.TestCase):
         self.read(plugin, 0, None)                       # another spool, not in Spoolman
         self.assertIsNone(plugin.platform.head_spool(0))
         self.assertIn("SAVE_VARIABLE VARIABLE=lanetag_slot1_spool VALUE=0", gcode.scripts)
-        self.assertIs(self.switches(plugin), False)
+        self.assertEqual(webhooks.calls[-1], ("spoolman_set_active_spool", {"spool_id": None}))
+        self.assertIs(self.switches(plugin), True)
         self.read(plugin, 1, 21)
         plugin.printer.objects["toolhead"].extruder = "extruder1"
         plugin.platform._poll_head(102.)
@@ -502,9 +503,8 @@ class KilnHeadSpoolTest(unittest.TestCase):
         # An unload empties the head without asking LaneTag
         plugin.printer.objects["print_task_config"].print_task_config["filament_type"][1] = "NONE"
         self.assertIsNone(plugin.platform.head_spool(1))
-        calls = len(webhooks.calls)
-        plugin.platform._poll_head(104.)                 # no head has a spool: left alone
-        self.assertEqual(len(webhooks.calls), calls)
+        plugin.platform._poll_head(104.)                 # the printing head has none: cleared
+        self.assertEqual(webhooks.calls[-1], ("spoolman_set_active_spool", {"spool_id": None}))
 
     def test_no_tag_keeps_the_heads_spool_and_an_empty_head_loses_it(self):
         plugin, _, _ = self.make()
@@ -533,7 +533,7 @@ class KilnHeadSpoolTest(unittest.TestCase):
         plugin, _, webhooks = self.make(offered=False)
         self.read(plugin, 0, 20)
         self.assertEqual(webhooks.calls, [])
-        self.assertIs(self.switches(plugin), False)
+        self.assertIs(self.switches(plugin), True)
         webhooks._remote_methods = {klipper_plugin.SPOOLMAN_REMOTE_METHOD: None}
         plugin.platform._poll_head(102.)
         self.assertEqual(webhooks.calls, [("spoolman_set_active_spool", {"spool_id": 20})])
@@ -559,6 +559,40 @@ class KilnHeadSpoolTest(unittest.TestCase):
         self.assertIsNone(plugin.platform.head_spool(1))
         self.assertIn("no filament to put it on", gcode.info[-1])
 
+    def test_set_spool_id(self):
+        from test_klipper_platform import CommandError
+        plugin, gcode, webhooks = self.make()
+        cmd = gcode.commands["SET_SPOOL_ID"]
+        cmd(SpoolGcmd(gcode, LANE="lane1", SPOOL_ID="12"))  # T0 prints: active at once
+        self.assertEqual(plugin.platform.head_spool(0), 12)
+        self.assertEqual(webhooks.calls, [("spoolman_set_active_spool", {"spool_id": 12})])
+        cmd(SpoolGcmd(gcode, LANE="T2", SPOOL_ID="30"))
+        self.assertEqual(plugin.platform.head_spool(2), 30)
+        self.assertEqual(len(webhooks.calls), 1)            # T2 doesn't print
+        cmd(SpoolGcmd(gcode, LANE="lane1", SPOOL_ID=""))    # cleared
+        self.assertIsNone(plugin.platform.head_spool(0))
+        self.assertEqual(webhooks.calls[-1], ("spoolman_set_active_spool", {"spool_id": None}))
+        for bad in ({"LANE": "lane9", "SPOOL_ID": "1"}, {"SPOOL_ID": "1"},
+                    {"LANE": "lane1", "SPOOL_ID": "x"}):
+            with self.assertRaises(CommandError):
+                cmd(SpoolGcmd(gcode, **bad))
+        plugin.printer.objects["print_task_config"].print_task_config["filament_type"][3] = ""
+        with self.assertRaises(CommandError):
+            cmd(SpoolGcmd(gcode, LANE="lane4", SPOOL_ID="5"))  # no filament to put it on
+
+    def test_set_spool_id_never_shadows(self):
+        old = kiln.device_id
+        kiln.device_id = lambda *args: "snapmakeru1"
+        self.addCleanup(setattr, kiln, "device_id", old)
+        gcode = FakeGcode()
+        theirs = object()
+        gcode.commands["SET_SPOOL_ID"] = theirs
+        objects = {"gcode": gcode, "webhooks": FakeWebhooks(), "filament_detect": FakeDetect(),
+                   "fm175xx_reader": types_ns(enabled=False)}
+        plugin = klipper_plugin.load_config(FakeConfig(FakePrinter(objects), {}), "kiln")
+        plugin.platform.ready()
+        self.assertIs(gcode.commands["SET_SPOOL_ID"], theirs)
+
     def test_extended_firmware_leaves_it_to_spoollink(self):
         plugin, gcode, _ = make_plugin()
         plugin.webhooks._remote_methods = {klipper_plugin.SPOOLMAN_REMOTE_METHOD: None}
@@ -566,6 +600,21 @@ class KilnHeadSpoolTest(unittest.TestCase):
         self.assertEqual(plugin.platform._head_spools, {})
         self.assertFalse(any(s.startswith("SAVE_VARIABLE") for s in gcode.scripts))
         self.assertIs(self.switches(plugin), False)
+
+
+class SpoolGcmd(object):
+    def __init__(self, gcode, **params):
+        self.gcode, self.params = gcode, params
+
+    def get(self, name, default=None):
+        return self.params.get(name, default)
+
+    def error(self, msg):
+        from test_klipper_platform import CommandError
+        return CommandError(msg)
+
+    def respond_info(self, msg):
+        self.gcode.info.append(msg)
 
 
 def types_ns(**fields):

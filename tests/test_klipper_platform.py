@@ -428,9 +428,7 @@ class KlipperHeadsTest(unittest.TestCase):
             st = plugin.printer.lookup_object("lane_tags lanetag_klipper").get_status(0.)
             return st["switches_active_spool"]
         plugin, _, webhooks, _ = make_heads_plugin()
-        self.assertIs(switches(plugin), False)  # Moonraker hasn't offered the method yet
-        webhooks._remote_methods = {"spoolman_set_active_spool": None}
-        self.assertIs(switches(plugin), True)
+        self.assertIs(switches(plugin), True)   # its job, also before Moonraker offers the call
         plugin, _, webhooks, _ = make_heads_plugin(options={"head_active_spool": False})
         webhooks._remote_methods = {"spoolman_set_active_spool": None}
         self.assertIs(switches(plugin), False)

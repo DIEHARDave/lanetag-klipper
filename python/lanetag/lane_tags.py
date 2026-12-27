@@ -15,10 +15,10 @@ went to a lane is that lane's record's business (section 6). `pending` is
 a scan still waiting for a lane: the tag's UID (None for a QR label) and
 its Spoolman spool ({"tracker": "spoolman", "id": "<id>"}, section 6) or
 None. `assign` takes LANE= (the producer's lane name) and `cancel` dismisses
-the scan. `switches_active_spool` (section 6.3) is true while this module
-switches Moonraker's active spool at every feed change (the platform's
-switches_active_spool(): only several heads on the plain Klipper platform),
-so a screen leaves the switching to it. Every key is there from the first
+the scan. `switches_active_spool` (section 6.3) is true when switching
+Moonraker's active spool at every feed change is this module's job on the
+printer (the platform's switches_active_spool()), also while no lane has a
+spool, so a screen leaves the switching to it. Every key is there from the first
 status (section 2.2).
 
 `contract` is the version of what a printer screen may rely on: this object,
