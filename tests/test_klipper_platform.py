@@ -423,6 +423,21 @@ class KlipperHeadsTest(unittest.TestCase):
         self.assertEqual(webhooks.calls[1:], [("spoolman_set_active_spool", {"spool_id": 9}),
                                               ("spoolman_set_active_spool", {"spool_id": None})])
 
+    def test_switches_active_spool(self):
+        def switches(plugin):
+            st = plugin.printer.lookup_object("lane_tags lanetag_klipper").get_status(0.)
+            return st["switches_active_spool"]
+        plugin, _, webhooks, _ = make_heads_plugin()
+        self.assertIs(switches(plugin), False)  # Moonraker hasn't offered the method yet
+        webhooks._remote_methods = {"spoolman_set_active_spool": None}
+        self.assertIs(switches(plugin), True)
+        plugin, _, webhooks, _ = make_heads_plugin(options={"head_active_spool": False})
+        webhooks._remote_methods = {"spoolman_set_active_spool": None}
+        self.assertIs(switches(plugin), False)
+        plugin, _, webhooks, _ = make_heads_plugin(heads=1)  # one toolhead: a scan, not a switch
+        webhooks._remote_methods = {"spoolman_set_active_spool": None}
+        self.assertIs(switches(plugin), False)
+
     def test_head_active_spool_off(self):
         plugin, gcode, webhooks, _ = make_heads_plugin(options={"head_active_spool": False})
         plugin.platform._follow_head(force=False)  # not registered, but harmless when called

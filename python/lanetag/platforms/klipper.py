@@ -227,6 +227,12 @@ class KlipperPlatform(object):
 
     # --- several toolheads -------------------------------------------------
 
+    def switches_active_spool(self):
+        """lane-status-spec section 6.3: this module switches Moonraker's active spool at every
+        head change (several heads, head_active_spool on) once Moonraker offers the method. A
+        single toolhead only sets it for a scan, which is the user's own edit, not a switch."""
+        return self.multi_head() and self.head_active_spool and self.core._active_spool_method()
+
     def multi_head(self):
         """Several toolheads and no AFC: a slot per head."""
         return len(self.heads) > 1 and self.afc() is None

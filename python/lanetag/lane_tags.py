@@ -7,7 +7,7 @@ publishes the spec's `tags` object in an object of its own.
      "tags": {"readers": {"lanetag_klipper": {"type", "alive", "lanes", "port"}},
               "lanes": {},
               "pending": {"uid", "spool"} or None},
-     "assign": "NFC_ASSIGN", "cancel": "NFC_CANCEL"}
+     "assign": "NFC_ASSIGN", "cancel": "NFC_CANCEL", "switches_active_spool": bool}
 
 LaneTag for Klipper has one shared reader that tags are held up to, so it serves no
 lane (`lanes` []) and `tags.lanes` stays empty: the tag of a spool that
@@ -15,7 +15,11 @@ went to a lane is that lane's record's business (section 6). `pending` is
 a scan still waiting for a lane: the tag's UID (None for a QR label) and
 its Spoolman spool ({"tracker": "spoolman", "id": "<id>"}, section 6) or
 None. `assign` takes LANE= (the producer's lane name) and `cancel` dismisses
-the scan. Every key is there from the first status (section 2.2).
+the scan. `switches_active_spool` (section 6.3) is true while this module
+switches Moonraker's active spool at every feed change (the platform's
+switches_active_spool(): only several heads on the plain Klipper platform),
+so a screen leaves the switching to it. Every key is there from the first
+status (section 2.2).
 
 `contract` is the version of what a printer screen may rely on: this object,
 the lanetag_klipper object's `choices`, `screen` and `pa_override`,
@@ -54,6 +58,12 @@ def reader_details(reader):
     return {"type": getattr(reader, "chip_type", None), "port": reader_port(reader)}
 
 
+def switches_active_spool(core):
+    """The platform's answer, False on a platform that never switches it."""
+    switches = getattr(core.platform, "switches_active_spool", None)
+    return bool(switches()) if switches is not None else False
+
+
 def pending_status(scan):
     if scan is None:
         return None
@@ -88,4 +98,5 @@ class LaneTags(object):
                      "pending": pending_status(core.pending)},
             "assign": "NFC_ASSIGN",
             "cancel": "NFC_CANCEL",
+            "switches_active_spool": switches_active_spool(core),
         }

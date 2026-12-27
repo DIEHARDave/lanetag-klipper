@@ -1685,6 +1685,12 @@ class LaneTagKlipper(object):
         label = getattr(self.platform, "slot_label", None)
         return (label(None, slot + 1) if label is not None else "slot %d" % (slot + 1)).lower()
 
+    def _active_spool_method(self):
+        """Moonraker offers spoolman_set_active_spool (it has a [spoolman] section and has
+        registered the method), whether or not this module reads Spoolman itself."""
+        methods = getattr(self.webhooks, "_remote_methods", None) or {}
+        return SPOOLMAN_REMOTE_METHOD in methods
+
     def _spoolman_available(self):
         methods = getattr(self.webhooks, "_remote_methods", None) or {}
         return self.use_spoolman and SPOOLMAN_REMOTE_METHOD in methods
