@@ -3,8 +3,8 @@ host SoC (the Snapmaker U1's built-in FM175xx chips).
 
 SpiDevice.transfer() matches the bridge's transfer() (readers/bridge.py):
 bytes out, the same number of bytes back, full duplex, so the RC522 chip
-code runs on either. The `spidev` and `gpiod` (libgpiod 1.x bindings)
-Python modules are imported only when a device is opened: printers without
+code runs on either. The `spidev` and `gpiod` (libgpiod 1.x or 2.x
+bindings: paxx12's Extended Firmware has 1, Kiln OS 2) Python modules are imported only when a device is opened: printers without
 them never load this path."""
 
 from ..readers.base import ReaderError
@@ -70,6 +70,7 @@ class GpioLine(object):
         self.default = default
         self._chip = None
         self._line = None
+        self._values = None          # libgpiod 2: (inactive, active) values
 
     def open(self):
         if self._line is not None:
@@ -80,10 +81,19 @@ class GpioLine(object):
             raise SpiError("the Python gpiod module is missing")
         path = "/dev/gpiochip%d" % self.chip_number
         try:
-            self._chip = gpiod.Chip(path)
-            line = self._chip.get_line(self.line_number)
-            line.request(consumer=self.consumer, type=gpiod.LINE_REQ_DIR_OUT,
-                         default_val=self.default)
+            if hasattr(gpiod, "LINE_REQ_DIR_OUT"):      # libgpiod 1
+                self._chip = gpiod.Chip(path)
+                line = self._chip.get_line(self.line_number)
+                line.request(consumer=self.consumer, type=gpiod.LINE_REQ_DIR_OUT,
+                             default_val=self.default)
+            else:                                       # libgpiod 2
+                from gpiod.line import Direction, Value
+                values = (Value.INACTIVE, Value.ACTIVE)
+                line = gpiod.request_lines(path, consumer=self.consumer, config={
+                    self.line_number: gpiod.LineSettings(
+                        direction=Direction.OUTPUT,
+                        output_value=values[1 if self.default else 0])})
+                self._values = values
         except (IOError, OSError) as exc:
             self.close()
             raise SpiError("%s line %d: %s (is another program, such as OpenRFID,"
@@ -97,6 +107,7 @@ class GpioLine(object):
             except Exception:
                 pass
             self._line = None
+            self._values = None
         if self._chip is not None:
             try:
                 self._chip.close()
@@ -108,6 +119,9 @@ class GpioLine(object):
         if self._line is None:
             raise SpiError("GPIO %d/%d is not open" % (self.chip_number, self.line_number))
         try:
-            self._line.set_value(1 if value else 0)
+            if self._values is None:
+                self._line.set_value(1 if value else 0)
+            else:
+                self._line.set_value(self.line_number, self._values[1 if value else 0])
         except (IOError, OSError) as exc:
             raise SpiError("GPIO %d/%d: %s" % (self.chip_number, self.line_number, exc))
