@@ -13,6 +13,22 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 msg() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 
+# drop_include FILE REGEX: takes the lines matching REGEX out of FILE, and
+# the blank line the installer put next to each (after it, above
+# SAVE_CONFIG's block; before it, at the end of a file).
+drop_include() {
+    grep -qE "$2" "$1" || return 0
+    awk -v re="$2" '
+        function flush() { if (have) print held; have = 0 }
+        pending && $0 == "" { pending = 0; next }
+        pending { if (have && held == "") have = 0; pending = 0 }
+        $0 ~ re { pending = 1; next }
+        { flush(); held = $0; have = 1 }
+        END { if (pending && have && held == "") have = 0; flush() }' "$1" > "$1.lanetag_klipper.tmp"
+    cat "$1.lanetag_klipper.tmp" > "$1"
+    rm -f "$1.lanetag_klipper.tmp"
+}
+
 [ "$(id -u)" -ne 0 ] || { echo "run as the pi user, not root" >&2; exit 1; }
 
 msg "Removing the Klipper module and config"
@@ -24,7 +40,7 @@ for klipper in "${HOME}/klipper-upstream" "${HOME}/klipper"; do
         -e '\|^klippy/extras/flsun_nfc\.py$|d' "$exclude"
 done
 for cfg in "$PRINTER_CFG" "$PLUGIN_INCLUDES"; do
-    [ ! -f "$cfg" ] || sed -i -e '/^\[include lanetag_klipper\.cfg\]/d' -e '/^\[include flsun_nfc\.cfg\]/d' "$cfg"
+    [ ! -f "$cfg" ] || drop_include "$cfg" '^[[]include (lanetag_klipper|flsun_nfc)[.]cfg[]]'
 done
 rm -f "${CONFIG_DIR}/lanetag_klipper.cfg" "${CONFIG_DIR}/flsun_nfc.cfg"
 
@@ -35,7 +51,7 @@ sudo udevadm control --reload-rules
 
 msg "Removing the Moonraker settings"
 # lanetag-nfc.conf: the name up to v0.9.0.
-sed -i -e '/^\[include lanetag-klipper\.conf\]/d' -e '/^\[include lanetag-nfc\.conf\]/d' "$MOONRAKER_CONF"
+drop_include "$MOONRAKER_CONF" '^[[]include lanetag-(klipper|nfc)[.]conf[]]'
 rm -f "${CONFIG_DIR}/lanetag-klipper.conf" "${CONFIG_DIR}/lanetag-nfc.conf"
 
 msg "Removing the scale page from Moonraker"

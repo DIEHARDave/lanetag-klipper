@@ -14,15 +14,28 @@ MOONRAKER_CONF="${CONFIG_DIR}/moonraker.conf"
 
 msg() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 
+# drop_include FILE REGEX: FILE without the lines matching REGEX, and without
+# the blank line the installer put next to each (after it, above SAVE_CONFIG's
+# block; before it, at the end of a file).
+drop_include() {
+    awk -v re="$2" '
+        function flush() { if (have) print held; have = 0 }
+        pending && $0 == "" { pending = 0; next }
+        pending { if (have && held == "") have = 0; pending = 0 }
+        $0 ~ re { pending = 1; next }
+        { flush(); held = $0; have = 1 }
+        END { if (pending && have && held == "") have = 0; flush() }' "$1"
+}
+
 [ "$(id -u)" -ne 0 ] || { echo "run as the user Klipper runs as, not root" >&2; exit 1; }
 
 msg "Removing the Klipper module and config include"
 # ff_nfc: the names up to v0.11.
 rm -f "${KLIPPER_DIR}/klippy/extras/lanetag_klipper.py" "${KLIPPER_DIR}/klippy/extras/ff_nfc.py"
-INCLUDES='\[include \(lanetag_klipper\|ff_nfc\)\.cfg\]'
-if [ -f "$PRINTER_CFG" ] && grep -qx "$INCLUDES" "$PRINTER_CFG"; then
+INCLUDES='^[[]include (lanetag_klipper|ff_nfc)[.]cfg[]]$'
+if [ -f "$PRINTER_CFG" ] && grep -qE "$INCLUDES" "$PRINTER_CFG"; then
     cp "$PRINTER_CFG" "${PRINTER_CFG}.lanetag_klipper-uninstall.bak"
-    grep -vx "$INCLUDES" "${PRINTER_CFG}.lanetag_klipper-uninstall.bak" > "$PRINTER_CFG"
+    drop_include "${PRINTER_CFG}.lanetag_klipper-uninstall.bak" "$INCLUDES" > "$PRINTER_CFG"
 fi
 # Symlinks into the clone; your own [lanetag_klipper] settings elsewhere stay.
 for cfg in lanetag_klipper.cfg ff_nfc.cfg; do
@@ -31,9 +44,10 @@ done
 
 msg "Removing the Moonraker update manager entry"
 # lanetag-nfc.conf: the name up to v0.9.0.
-if [ -f "$MOONRAKER_CONF" ] && grep -qx '\[include lanetag-\(klipper\|nfc\)\.conf\]' "$MOONRAKER_CONF"; then
+INCLUDES='^[[]include lanetag-(klipper|nfc)[.]conf[]]$'
+if [ -f "$MOONRAKER_CONF" ] && grep -qE "$INCLUDES" "$MOONRAKER_CONF"; then
     cp "$MOONRAKER_CONF" "${MOONRAKER_CONF}.lanetag_klipper-uninstall.bak"
-    grep -vx '\[include lanetag-\(klipper\|nfc\)\.conf\]' "${MOONRAKER_CONF}.lanetag_klipper-uninstall.bak" > "$MOONRAKER_CONF"
+    drop_include "${MOONRAKER_CONF}.lanetag_klipper-uninstall.bak" "$INCLUDES" > "$MOONRAKER_CONF"
 fi
 rm -f "${CONFIG_DIR}/lanetag-klipper.conf" "${CONFIG_DIR}/lanetag-nfc.conf"
 
