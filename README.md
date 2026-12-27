@@ -451,9 +451,21 @@ Remove it before you disable the plugin, or nothing reads the tags.
 
 Slots are read when the U1 asks (filament loaded, start-up,
 `FILAMENT_DT_UPDATE`, `NFC_RESCAN`). A head gets the tag's vendor, material,
-subtype, temperatures and colors. Kiln OS has no SpoolLink, so the head does
-not get its Spoolman spool. A Kiln OS version that can't hand the readers over
-is reported by `NFC_STATUS`.
+subtype, temperatures and colors. A Kiln OS version that can't hand the
+readers over is reported by `NFC_STATUS`.
+
+Kiln OS has no SpoolLink, so the plugin keeps each head's Spoolman spool
+itself: the spool the tag (or a QR label) found, in `save_variables`
+(`lanetag_slot1_spool` to `lanetag_slot4_spool`) when the config has a
+`[save_variables]` section, else until Klipper restarts (the U1 reads its
+loaded heads again at start-up). A tag with no Spoolman spool, an unload or
+`FILAMENT_DT_CLEAR` leaves the head without one. Moonraker's active spool
+then follows the head that prints, so Spoolman charges each head's
+filament to its own spool. It needs a `[spoolman]` section in Moonraker's
+config; `head_active_spool: False` turns it off. While no head has a
+spool, the active spool is left alone. Don't also link spools to the heads
+in HelixScreen: until HelixScreen reads `switches_active_spool`, both would
+switch it.
 
 ## Renamed to lanetag_klipper (v0.12.0)
 

@@ -437,6 +437,141 @@ class PlatformTest(unittest.TestCase):
         self.assertIsNone(u1.read_rfid_setting("/nonexistent/extended2.cfg"))
 
 
+class KilnHeadSpoolTest(unittest.TestCase):
+    """Kiln OS: each head's Spoolman spool, and Moonraker's active spool following the head."""
+
+    def make(self, variables=None, types=("PLA", "PLA", "PLA", "PLA"), save=True, options=None,
+             offered=True):
+        from test_klipper_platform import FakeToolhead, FakeVariables
+        old = kiln.device_id
+        kiln.device_id = lambda *args: "snapmakeru1"
+        self.addCleanup(setattr, kiln, "device_id", old)
+        gcode, webhooks = FakeGcode(), FakeWebhooks()
+        webhooks._remote_methods = {klipper_plugin.SPOOLMAN_REMOTE_METHOD: None} if offered else {}
+        objects = {"gcode": gcode, "webhooks": webhooks, "filament_detect": FakeDetect(),
+                   "fm175xx_reader": types_ns(enabled=False), "toolhead": FakeToolhead(),
+                   "print_task_config": FakePrintTaskConfig(types)}
+        if save:
+            objects["save_variables"] = FakeVariables(variables)
+        plugin = klipper_plugin.load_config(FakeConfig(FakePrinter(objects), dict(options or {})),
+                                            "kiln")
+        plugin.platform.ready()
+        return plugin, gcode, webhooks
+
+    def read(self, plugin, channel, spool_id):
+        tag, fil = filament_tag()
+        scan = klipper_plugin.Scan(tag, fil, [])
+        scan.spool = {"id": spool_id, "extra": {}} if spool_id else None
+        plugin.platform.slot_read(channel, scan)
+
+    def switches(self, plugin):
+        return plugin.printer.lookup_object("lane_tags lanetag_klipper").get_status(0.)[
+            "switches_active_spool"]
+
+    def test_read_on_the_active_head_makes_its_spool_active(self):
+        plugin, gcode, webhooks = self.make()
+        self.assertIs(self.switches(plugin), False)      # no head has a spool yet
+        self.read(plugin, 0, 20)
+        self.assertEqual(webhooks.calls, [("spoolman_set_active_spool", {"spool_id": 20})])
+        self.assertIn("SAVE_VARIABLE VARIABLE=lanetag_slot1_spool VALUE=20", gcode.scripts)
+        self.assertEqual(plugin.platform.head_spool(0), 20)
+        self.assertIs(self.switches(plugin), True)
+
+    def test_active_spool_follows_the_head(self):
+        plugin, _, webhooks = self.make()
+        self.read(plugin, 2, 30)
+        # T0 prints and has no spool: the active spool is cleared
+        self.assertEqual(webhooks.calls, [("spoolman_set_active_spool", {"spool_id": None})])
+        plugin.platform._poll_head(102.)                 # same head: nothing sent
+        self.assertEqual(len(webhooks.calls), 1)
+        plugin.printer.objects["toolhead"].extruder = "extruder2"
+        plugin.platform._extruder_changed()
+        self.assertEqual(webhooks.calls[-1], ("spoolman_set_active_spool", {"spool_id": 30}))
+
+    def test_tag_without_a_spool_and_emptied_head_have_none(self):
+        plugin, gcode, webhooks = self.make()
+        self.read(plugin, 0, 20)
+        self.read(plugin, 0, None)                       # another spool, not in Spoolman
+        self.assertIsNone(plugin.platform.head_spool(0))
+        self.assertIn("SAVE_VARIABLE VARIABLE=lanetag_slot1_spool VALUE=0", gcode.scripts)
+        self.assertIs(self.switches(plugin), False)
+        self.read(plugin, 1, 21)
+        plugin.printer.objects["toolhead"].extruder = "extruder1"
+        plugin.platform._poll_head(102.)
+        self.assertEqual(webhooks.calls[-1], ("spoolman_set_active_spool", {"spool_id": 21}))
+        # An unload empties the head without asking LaneTag
+        plugin.printer.objects["print_task_config"].print_task_config["filament_type"][1] = "NONE"
+        self.assertIsNone(plugin.platform.head_spool(1))
+        calls = len(webhooks.calls)
+        plugin.platform._poll_head(104.)                 # no head has a spool: left alone
+        self.assertEqual(len(webhooks.calls), calls)
+
+    def test_no_tag_keeps_the_heads_spool_and_an_empty_head_loses_it(self):
+        plugin, _, _ = self.make()
+        self.read(plugin, 0, 20)
+        plugin.platform.slot_empty(0)                    # head has PLA: kept
+        self.assertEqual(plugin.platform.head_spool(0), 20)
+        plugin.printer.objects["print_task_config"].print_task_config["filament_type"][0] = ""
+        plugin.platform.slot_empty(0)
+        self.assertEqual(plugin.platform._head_spools, {})
+
+    def test_spools_kept_over_a_restart(self):
+        plugin, _, webhooks = self.make(variables={"lanetag_slot1_spool": 5,
+                                                   "lanetag_slot3_spool": 9})
+        self.assertEqual((plugin.platform.head_spool(0), plugin.platform.head_spool(2)), (5, 9))
+        plugin.platform._poll_head(102.)
+        self.assertEqual(webhooks.calls, [("spoolman_set_active_spool", {"spool_id": 5})])
+
+    def test_without_save_variables_kept_in_memory(self):
+        plugin, gcode, webhooks = self.make(save=False)
+        self.read(plugin, 0, 20)
+        self.assertEqual(plugin.platform.head_spool(0), 20)
+        self.assertFalse(any(s.startswith("SAVE_VARIABLE") for s in gcode.scripts))
+        self.assertEqual(webhooks.calls, [("spoolman_set_active_spool", {"spool_id": 20})])
+
+    def test_waits_until_moonraker_offers_the_call(self):
+        plugin, _, webhooks = self.make(offered=False)
+        self.read(plugin, 0, 20)
+        self.assertEqual(webhooks.calls, [])
+        self.assertIs(self.switches(plugin), False)
+        webhooks._remote_methods = {klipper_plugin.SPOOLMAN_REMOTE_METHOD: None}
+        plugin.platform._poll_head(102.)
+        self.assertEqual(webhooks.calls, [("spoolman_set_active_spool", {"spool_id": 20})])
+        self.assertIs(self.switches(plugin), True)
+
+    def test_head_active_spool_off(self):
+        plugin, gcode, webhooks = self.make(options={"head_active_spool": False})
+        self.read(plugin, 0, 20)
+        self.assertEqual(plugin.platform.head_spool(0), 20)  # still kept
+        self.assertEqual(webhooks.calls, [])
+        self.assertIs(self.switches(plugin), False)
+
+    def test_qr_label_spool_goes_on_a_head_with_filament(self):
+        plugin, gcode, webhooks = self.make()
+        scan = klipper_plugin.Scan(Tag(b"", "qr", "qr", b""), None, [])
+        scan.spool = {"id": 44, "extra": {}}
+        slots = plugin.platform.slots()
+        plugin.platform.assign(scan, 1, slots, "Toolhead 1", gcode.respond_info, gcode.run_script)
+        self.assertEqual(plugin.platform.head_spool(0), 44)
+        self.assertIn("now has Spoolman spool 44", gcode.info[-1])
+        plugin.printer.objects["print_task_config"].print_task_config["filament_type"][1] = ""
+        plugin.platform.assign(scan, 2, slots, "Toolhead 2", gcode.respond_info, gcode.run_script)
+        self.assertIsNone(plugin.platform.head_spool(1))
+        self.assertIn("no filament to put it on", gcode.info[-1])
+
+    def test_extended_firmware_leaves_it_to_spoollink(self):
+        plugin, gcode, _ = make_plugin()
+        plugin.webhooks._remote_methods = {klipper_plugin.SPOOLMAN_REMOTE_METHOD: None}
+        self.read(plugin, 0, 20)
+        self.assertEqual(plugin.platform._head_spools, {})
+        self.assertFalse(any(s.startswith("SAVE_VARIABLE") for s in gcode.scripts))
+        self.assertIs(self.switches(plugin), False)
+
+
+def types_ns(**fields):
+    return types.SimpleNamespace(**fields)
+
+
 class FakeGcmd(object):
     def __init__(self, **params):
         self.params = params

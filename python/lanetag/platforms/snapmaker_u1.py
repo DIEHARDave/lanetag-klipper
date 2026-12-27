@@ -37,7 +37,16 @@ change, and the setting is read when Klipper is ready.
 
 On Kiln OS the switch is Klipper's own config: [fm175xx_reader] enabled:
 False. While Snapmaker's reader is on, LaneTag for Klipper stays idle.
-There is no SpoolLink there: a head gets the filament, not the spool."""
+There is no SpoolLink there, so LaneTag for Klipper keeps each head's
+Spoolman spool itself: the spool a tag read (or a QR label) found, kept in
+save_variables (lanetag_slot<n>_spool, as on other printers with several
+heads) when the config has [save_variables], else until Klipper restarts
+(the U1 reads every loaded head again at start-up). A tag with no spool,
+or a head emptied (an unload, FILAMENT_DT_CLEAR), has none. Moonraker's
+active spool follows the active head (head_active_spool, on by default),
+so Spoolman books each head's filament to its own spool. While no head has
+a spool, the active spool is left alone (lane-status-spec section 6.3:
+switches_active_spool is false then)."""
 
 import ast
 import logging
@@ -70,7 +79,13 @@ ACTIVE_SETTINGS = (RFID_SETTING, "external")
 QR_URL = "http://127.0.0.1/webcam/snapshot.jpg"   # paxx12 camera (stream-http.py)
 QR_WIDTH = 1024
 # The [lanetag_klipper] options only this platform reads.
-OPTIONS = ("slot_scan_tries", "slot_scan_interval")
+OPTIONS = ("slot_scan_tries", "slot_scan_interval", "head_active_spool")
+# Kiln OS: each head's Spoolman spool (the name the klipper platform and
+# OrcaSync use), how often the active head is checked, and how many times a
+# refused active-spool call is tried again.
+SPOOL_VARIABLE = "lanetag_slot%d_spool"
+HEAD_POLL = 2.0
+ACTIVE_SPOOL_TRIES = 15
 # Option defaults that differ from the other platforms.
 DEFAULTS = {"spoolman_auto_create": True}
 # flow_calibrator.py's line for a measured head (an out-of-range result
@@ -239,6 +254,12 @@ class SnapmakerU1Platform(object):
         self._asked = set()          # channels whose read is queued or running
         self.last_reads = {}         # channel -> short text of the last answer
         self.rfid = None             # Filament Detection when Klipper got ready
+        # Kiln OS: each head's Spoolman spool, kept here (no SpoolLink there)
+        self.head_active_spool = config.getboolean("head_active_spool", True)
+        self._head_spools = {}       # channel -> spool id
+        self._sent = None            # (channel, spool id) last made the active spool
+        self._spool_tries = 0
+        self._head_timer = None
         # Pressure advance (pa_hooks): the recorder, Snapmaker's
         # flow_calibrator and its commands this platform wraps.
         self._pa = None
@@ -293,11 +314,21 @@ class SnapmakerU1Platform(object):
             return
         reactor = self.core.reactor
         self._timer = reactor.register_timer(self._watch, reactor.monotonic() + WATCH_INTERVAL)
+        if self.on_kiln:
+            self._load_head_spools()
+            if self.head_active_spool:
+                self.printer.register_event_handler("extruder:activate_extruder",
+                                                    self._extruder_changed)
+                self._head_timer = reactor.register_timer(self._poll_head,
+                                                          reactor.monotonic() + HEAD_POLL)
 
     def disconnect(self):
         if self._timer is not None:
             self.core.reactor.unregister_timer(self._timer)
             self._timer = None
+        if self._head_timer is not None:
+            self.core.reactor.unregister_timer(self._head_timer)
+            self._head_timer = None
         self._asked.clear()
 
     def _states(self, eventtime=None):
@@ -376,6 +407,8 @@ class SnapmakerU1Platform(object):
             self.core.gcode.respond_info("NFC: toolhead %d: filament_detect refused the read: %s"
                                          % (channel + 1, error))
             return
+        if self.on_kiln:
+            self._set_head_spool(channel, scan.spool.get("id") if scan.spool is not None else None)
         self.core.gcode.respond_info("NFC: toolhead %d: %s, tag %s%s"
                                      % (channel + 1, text, uid, spool))
 
@@ -426,6 +459,8 @@ class SnapmakerU1Platform(object):
             return
         error = self._send(channel)
         self.last_reads[channel] = "no tag" + (" (%s)" % reason if reason else "")
+        if self.on_kiln and not error:
+            self._set_head_spool(channel, None)
         if error:
             self.core.gcode.respond_info("NFC: toolhead %d: filament_detect refused the clear: %s"
                                          % (channel + 1, error))
@@ -454,6 +489,78 @@ class SnapmakerU1Platform(object):
         again, so the screen and SpoolLink get the new filament."""
         if self.detect is not None and self.active() and self._loaded(channel):
             self.rescan([channel])
+
+    # Each head's spool on Kiln OS ---------------------------------------------
+
+    def _load_head_spools(self):
+        """The heads' spools save_variables kept over a restart."""
+        save_variables = self.printer.lookup_object("save_variables", None)
+        variables = getattr(save_variables, "allVariables", None) or {}
+        for channel in range(CHANNELS):
+            try:
+                spool = int(variables.get(SPOOL_VARIABLE % (channel + 1)) or 0)
+            except (TypeError, ValueError):
+                spool = 0
+            if spool > 0:
+                self._head_spools[channel] = spool
+
+    def head_spool(self, channel):
+        """The head's Spoolman spool, or None: none kept, or the head was
+        emptied since (an unload or a clear doesn't ask LaneTag)."""
+        spool = self._head_spools.get(channel)
+        return spool if spool and self._head_material(channel) else None
+
+    def _set_head_spool(self, channel, spool):
+        try:
+            spool = int(spool) if spool else None
+        except (TypeError, ValueError):
+            spool = None
+        if self._head_spools.get(channel) != spool:
+            if spool:
+                self._head_spools[channel] = spool
+            else:
+                self._head_spools.pop(channel, None)
+            if self.printer.lookup_object("save_variables", None) is not None:
+                script = "SAVE_VARIABLE VARIABLE=%s VALUE=%d" % (SPOOL_VARIABLE % (channel + 1),
+                                                                 spool or 0)
+                gcode = self.core.gcode
+                self.core.reactor.register_async_callback(lambda e: gcode.run_script(script))
+        self._follow_head()
+
+    def switches_active_spool(self):
+        """lane-status-spec section 6.3: on Kiln OS, Moonraker's active spool
+        follows the active head while a head has a spool and Moonraker offers
+        the call. On the Extended Firmware SpoolLink switches it."""
+        return bool(self.on_kiln and self.head_active_spool and self._head_timer is not None
+                    and any(self.head_spool(c) for c in range(CHANNELS))
+                    and self.core._active_spool_method())
+
+    def _extruder_changed(self):
+        self._follow_head()
+
+    def _poll_head(self, eventtime):
+        self._follow_head()
+        return eventtime + HEAD_POLL
+
+    def _follow_head(self):
+        """Moonraker's active spool = the active head's spool (none when that
+        head has none), while any head has one."""
+        if not (self.on_kiln and self.head_active_spool and self._head_timer is not None):
+            return
+        current = self._current()
+        if current is None or not self.core._active_spool_method():
+            return
+        spools = dict((c, self.head_spool(c)) for c in range(CHANNELS))
+        if not any(spools.values()):
+            return          # no head has a spool: the active spool is the user's
+        key = (current - 1, spools.get(current - 1))
+        if key == self._sent:
+            return
+        if self.core._set_active_spool(key[1]) is False and self._spool_tries < ACTIVE_SPOOL_TRIES:
+            self._spool_tries += 1      # the next poll tries again
+            return
+        self._spool_tries = 0
+        self._sent = key
 
     # Slots (for the prompt of NFC_TEST_SCAN / NFC_QR_SCAN) ------------------
 
@@ -512,8 +619,15 @@ class SnapmakerU1Platform(object):
             respond("NFC: %s has nothing the U1 can use" % scan.source())
             return
         if self.on_kiln and not scan.tag.uid and "MAIN_TYPE" not in info:
-            respond("NFC: %s names a Spoolman spool without a material; Kiln OS keeps"
-                    " no spool for a head" % scan.source())
+            # A QR label naming only a spool: the head keeps its filament
+            # and gets the spool, if it has filament to keep.
+            if not self._head_material(channel):
+                respond("NFC: %s names a Spoolman spool without a material, and %s has no"
+                        " filament to put it on" % (scan.source(), label))
+                return
+            self._set_head_spool(channel, scan.spool.get("id"))
+            respond("NFC: %s now has Spoolman spool %s (%s)"
+                    % (label, scan.spool.get("id"), scan.title()))
             return
         if scan.tag.uid or "MAIN_TYPE" in info:
             error = self._send(channel, info)
@@ -536,7 +650,8 @@ class SnapmakerU1Platform(object):
                     % (label, scan.spool.get("id"), scan.title()))
             return
         if self.on_kiln:
-            note = ""
+            self._set_head_spool(channel, scan.spool.get("id") if scan.spool is not None else None)
+            note = "; Spoolman spool %s" % scan.spool.get("id") if scan.spool is not None else ""
         elif scan.spool is not None and scan.tag.uid:
             note = "; SpoolLink applies Spoolman spool %s" % scan.spool.get("id")
         elif scan.tag.uid:
