@@ -41,7 +41,7 @@ from .readers.base import ReaderError
 from .readers.detect import (READER_TYPES, USBPORT, bridge_without_reader, list_ports,
                               moved_ports, open_reader, open_scale_bridge, port_usb_id,
                               resolve_port, stable_path, unnamed_ports)
-from .reader_store import ReaderStore, StoreError, old_install
+from .reader_store import ReaderStore, StoreError, old_checkout, old_install
 from .spoolman import (Spoolman, SpoolmanError, is_bound, normalize_uid, orca_filament_id, spool_color,
                        spool_title, tag_format)
 from .camera import DECODERS as QR_DECODERS
@@ -842,7 +842,8 @@ class LaneTagKlipper(object):
         try:
             record = self.reader_store.load()
             if not self._old_install and not record:
-                self._old_install = old_install((), self.reader_store.namespaces())
+                self._old_install = old_install((), self.reader_store.namespaces()) \
+                    or old_checkout(PLUGIN_DIR)
         except StoreError as exc:
             LOGGER.debug("lanetag_klipper: reader record: %s", exc)
             return
@@ -3024,11 +3025,40 @@ class LaneTagKlipper(object):
         self._wake.set()
         return job
 
+    # The ports as last listed, and how long a listing may take.
+    _ports_listed = None
+    PORTS_TIMEOUT = 10.
+
+    def _list_ports(self):
+        """list_ports() in a thread of its own: it goes through every
+        process's open files, too slow for Klipper's main loop. While
+        printing, the last listing is used again (no port can be picked
+        then, and the scale page asks every few seconds)."""
+        if self._ports_listed is None or not self._printing():
+            completion = self.reactor.completion()
+            excluded = self._reader_excluded()
+
+            def run():
+                try:
+                    result = list_ports(excluded)
+                except Exception:
+                    LOGGER.exception("lanetag_klipper: listing the ports failed")
+                    result = None
+                self.reactor.async_complete(completion, result)
+
+            thread = threading.Thread(target=run, name="lanetag_klipper ports")
+            thread.daemon = True
+            thread.start()
+            ports = completion.wait(self.reactor.monotonic() + self.PORTS_TIMEOUT, None)
+            if ports is not None:
+                self._ports_listed = ports
+        return [dict(entry) for entry in self._ports_listed or ()]
+
     def _ports_view(self):
         reader_path = self._reader_path()
         bridge = self._scale_bridge
         scale_path = bridge.path if bridge is not None else None
-        ports = list_ports(self._reader_excluded())
+        ports = self._list_ports()
         for entry in ports:
             real = os.path.realpath(entry["path"])
             entry["role"] = ("reader" if reader_path and os.path.realpath(reader_path) == real

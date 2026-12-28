@@ -4,6 +4,11 @@ named in the config or picked once (NFC_FIND_READER / the ports endpoint)
 and kept in Moonraker's database. An install from before 0.15 gets the old
 search once and keeps what it finds."""
 
+import os
+import shutil
+import subprocess
+import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -123,6 +128,55 @@ class OldInstallTest(unittest.TestCase):
         self.assertFalse(reader_store.old_install({"print_autopa": 1}, ["moonraker", "lanetag_klipper"]))
 
 
+@unittest.skipUnless(shutil.which("git"), "needs git")
+class OldCheckoutTest(unittest.TestCase):
+    """A default Kiln OS install wrote no saved value: its clone tells."""
+
+    def git(self, *args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", self.repo] + list(args),
+            stderr=subprocess.DEVNULL).decode().strip()
+
+    def commit(self, name):
+        self.git("commit", "-q", "--allow-empty", "-m", name)
+        return self.git("rev-parse", "HEAD")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.repo = os.path.join(tmp.name, "origin")
+        os.makedirs(self.repo)
+        self.git("init", "-q")
+        self.old = self.commit("0.14")
+        strict = self.commit("strict search")
+        self.new = self.commit("0.18")
+        self.clone = os.path.join(tmp.name, "clone")
+        self.git("clone", "-q", self.repo, self.clone)
+        self.repo = self.clone
+        patch = mock.patch.object(reader_store, "STRICT_COMMIT", strict)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_new_clone(self):
+        self.assertFalse(reader_store.old_checkout(self.clone))
+        self.git("checkout", "-q", "--detach", self.new)
+        self.assertFalse(reader_store.old_checkout(self.clone))
+
+    def test_updated_in_place(self):
+        # Kiln OS: clone, the listed version, later the next listed one.
+        self.git("checkout", "-q", "--detach", self.old)
+        self.git("checkout", "-q", "--detach", self.new)
+        self.assertTrue(reader_store.old_checkout(self.clone))
+
+    def test_unknown_is_not_old(self):
+        self.assertFalse(reader_store.old_checkout(os.path.join(self.clone, "nothing")))
+        with mock.patch.object(reader_store, "STRICT_COMMIT", "1" * 40):
+            self.git("checkout", "-q", "--detach", self.old)
+            self.assertFalse(reader_store.old_checkout(self.clone))
+        with mock.patch.object(reader_store.subprocess, "run", side_effect=OSError):
+            self.assertFalse(reader_store.old_checkout(self.clone))
+
+
 class FakeStore(object):
     def __init__(self, record=None, namespaces=(), fail=False):
         self.record = dict(record or {})
@@ -162,6 +216,10 @@ class PluginTest(unittest.TestCase):
         self.plugin, self.gcode, _ = make_plugin()
         self.plugin._post = lambda callback, *args: callback(*args)
         self.plugin._printing = lambda: False
+        # Not this checkout's own history.
+        patch = mock.patch("lanetag.klipper_plugin.old_checkout", lambda folder: False)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def load(self, store, old=False):
         self.plugin.reader_store = store
@@ -180,6 +238,42 @@ class PluginTest(unittest.TestCase):
     def test_old_install_found_through_moonraker_namespaces(self):
         self.load(FakeStore(namespaces=["lanetag_pa"]))
         self.assertTrue(self.plugin._first_search("search"))
+
+    def test_old_install_found_through_its_clone(self):
+        with mock.patch("lanetag.klipper_plugin.old_checkout", lambda folder: True):
+            self.load(FakeStore(namespaces=["moonraker"]))
+            self.assertTrue(self.plugin._first_search("search"))
+            self.load(FakeStore({"search": "done"}))
+            self.assertFalse(self.plugin._first_search("search"))
+
+    def test_ports_are_listed_off_the_main_loop_and_kept_while_printing(self):
+        class Completion(object):
+            def __init__(self):
+                self.event = threading.Event()
+
+            def wait(self, waketime, default):
+                return self.result if self.event.wait(5.) else default
+
+        def complete(completion, result):
+            completion.result = result
+            completion.event.set()
+        self.plugin.reactor.completion = Completion
+        self.plugin.reactor.async_complete = complete
+        threads = []
+
+        def listing(excluded):
+            threads.append(threading.current_thread())
+            return [{"path": "/dev/ttyUSB0", "excluded": False}]
+        self.load(FakeStore())
+        with mock.patch("lanetag.klipper_plugin.list_ports", listing):
+            self.plugin._printing = lambda: True
+            self.assertEqual(len(self.plugin._ports_view()["ports"]), 1)
+            self.plugin._ports_view()
+            self.assertEqual(len(threads), 1)
+            self.assertIsNot(threads[0], threading.current_thread())
+            self.plugin._printing = lambda: False
+            self.plugin._ports_view()
+            self.assertEqual(len(threads), 2)
 
     def test_new_install_is_strict(self):
         self.load(FakeStore(namespaces=["moonraker"]))
