@@ -53,6 +53,7 @@ has it) sets or clears a head's spool, and the active spool follows at once
 when that head prints."""
 
 import ast
+import json
 import logging
 import os
 import re
@@ -88,6 +89,9 @@ OPTIONS = ("slot_scan_tries", "slot_scan_interval", "head_active_spool")
 # OrcaSync use), how often the active head is checked, and how many times a
 # refused active-spool call is tried again.
 SPOOL_VARIABLE = "lanetag_slot%d_spool"
+# Kiln OS without [save_variables] (the U1's config has none): the heads'
+# spools in this file next to printer.cfg, so a restart keeps them
+HEAD_SPOOLS_FILE = "lanetag_head_spools.json"
 HEAD_POLL = 2.0
 ACTIVE_SPOOL_TRIES = 15
 # Option defaults that differ from the other platforms.
@@ -497,10 +501,55 @@ class SnapmakerU1Platform(object):
 
     # Each head's spool on Kiln OS ---------------------------------------------
 
+    def _head_spools_path(self):
+        """HEAD_SPOOLS_FILE in printer.cfg's folder, or None (no config file known)."""
+        start_args = getattr(self.printer, "get_start_args", None)
+        try:
+            config_file = (start_args() if start_args else {}).get("config_file")
+        except Exception:
+            config_file = None
+        if not config_file:
+            return None
+        return os.path.join(os.path.dirname(os.path.abspath(config_file)), HEAD_SPOOLS_FILE)
+
+    def _read_head_spools_file(self):
+        """{"1".."4": spool} from HEAD_SPOOLS_FILE, {} when there is none or it is damaged."""
+        path = self._head_spools_path()
+        if not path or not os.path.exists(path):
+            return {}
+        try:
+            with open(path) as handle:
+                data = json.load(handle)
+        except (OSError, ValueError) as exc:
+            LOGGER.warning("lanetag_klipper: %s not read: %s", path, exc)
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _write_head_spools_file(self):
+        """The kept spools to HEAD_SPOOLS_FILE (a new file put in place, so a power cut
+        leaves the old one or the new one)."""
+        path = self._head_spools_path()
+        if not path:
+            return
+        data = {str(channel + 1): spool for channel, spool in sorted(self._head_spools.items()) if spool}
+        tmp = path + ".tmp"
+        try:
+            with open(tmp, "w") as handle:
+                json.dump(data, handle, indent=1, sort_keys=True)
+                handle.write("\n")
+            os.replace(tmp, path)
+        except OSError as exc:
+            LOGGER.warning("lanetag_klipper: %s not written: %s", path, exc)
+
     def _load_head_spools(self):
-        """The heads' spools save_variables kept over a restart."""
+        """The heads' spools kept over a restart: save_variables', else HEAD_SPOOLS_FILE's."""
         save_variables = self.printer.lookup_object("save_variables", None)
-        variables = getattr(save_variables, "allVariables", None) or {}
+        if save_variables is None:
+            stored = self._read_head_spools_file()
+            variables = dict((SPOOL_VARIABLE % int(k), v) for k, v in stored.items()
+                             if str(k).isdigit() and 1 <= int(k) <= CHANNELS)
+        else:
+            variables = getattr(save_variables, "allVariables", None) or {}
         for channel in range(CHANNELS):
             try:
                 spool = int(variables.get(SPOOL_VARIABLE % (channel + 1)) or 0)
@@ -530,6 +579,8 @@ class SnapmakerU1Platform(object):
                                                                  spool or 0)
                 gcode = self.core.gcode
                 self.core.reactor.register_async_callback(lambda e: gcode.run_script(script))
+            elif self.on_kiln:
+                self._write_head_spools_file()
         self._follow_head()
 
     def head_spools(self):

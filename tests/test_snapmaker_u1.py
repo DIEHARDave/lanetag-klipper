@@ -1,7 +1,10 @@
 """The "snapmaker_u1" platform: answering Snapmaker's filament_detect from
 the U1's built-in slot readers, against a fake Klipper."""
+import json
 import os
+import shutil
 import sys
+import tempfile
 import threading
 import time
 import types
@@ -445,7 +448,7 @@ class KilnHeadSpoolTest(unittest.TestCase):
     """Kiln OS: each head's Spoolman spool, and Moonraker's active spool following the head."""
 
     def make(self, variables=None, types=("PLA", "PLA", "PLA", "PLA"), save=True, options=None,
-             offered=True):
+             offered=True, folder=None):
         from test_klipper_platform import FakeToolhead, FakeVariables
         old = kiln.device_id
         kiln.device_id = lambda *args: "snapmakeru1"
@@ -457,8 +460,10 @@ class KilnHeadSpoolTest(unittest.TestCase):
                    "print_task_config": FakePrintTaskConfig(types)}
         if save:
             objects["save_variables"] = FakeVariables(variables)
-        plugin = klipper_plugin.load_config(FakeConfig(FakePrinter(objects), dict(options or {})),
-                                            "kiln")
+        printer = FakePrinter(objects)
+        if folder:
+            printer.get_start_args = lambda: {"config_file": os.path.join(folder, "printer.cfg")}
+        plugin = klipper_plugin.load_config(FakeConfig(printer, dict(options or {})), "kiln")
         plugin.platform.ready()
         return plugin, gcode, webhooks
 
@@ -546,6 +551,39 @@ class KilnHeadSpoolTest(unittest.TestCase):
         self.assertEqual(plugin.platform.head_spool(0), 20)
         self.assertFalse(any(s.startswith("SAVE_VARIABLE") for s in gcode.scripts))
         self.assertEqual(webhooks.calls, [("spoolman_set_active_spool", {"spool_id": 20})])
+
+    def test_without_save_variables_kept_in_a_file(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        path = os.path.join(folder, "lanetag_head_spools.json")
+        plugin, gcode, _ = self.make(save=False, folder=folder)
+        self.read(plugin, 1, 109)
+        self.read(plugin, 3, 118)
+        with open(path) as handle:
+            self.assertEqual(json.load(handle), {"2": 109, "4": 118})
+        self.assertFalse(any(s.startswith("SAVE_VARIABLE") for s in gcode.scripts))
+        # a restart: a new module reads them back
+        plugin, _, _ = self.make(save=False, folder=folder)
+        self.assertEqual(plugin.get_status(0.)["head_spools"], {"0": None, "1": 109, "2": None, "3": 118})
+        self.read(plugin, 1, None)                     # cleared: gone from the file
+        with open(path) as handle:
+            self.assertEqual(json.load(handle), {"4": 118})
+
+    def test_damaged_head_spools_file_is_ignored(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        with open(os.path.join(folder, "lanetag_head_spools.json"), "w") as handle:
+            handle.write("{not json")
+        plugin, _, _ = self.make(save=False, folder=folder)
+        self.assertEqual(plugin.platform._head_spools, {})
+
+    def test_save_variables_wins_over_the_file(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        with open(os.path.join(folder, "lanetag_head_spools.json"), "w") as handle:
+            json.dump({"1": 7}, handle)
+        plugin, _, _ = self.make(variables={"lanetag_slot1_spool": 20}, folder=folder)
+        self.assertEqual(plugin.platform._head_spools, {0: 20})
 
     def test_waits_until_moonraker_offers_the_call(self):
         plugin, _, webhooks = self.make(offered=False)

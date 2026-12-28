@@ -457,8 +457,9 @@ readers over is reported by `NFC_STATUS`.
 Kiln OS has no SpoolLink, so the plugin keeps each head's Spoolman spool
 itself: the spool the tag (or a QR label) found, in `save_variables`
 (`lanetag_slot1_spool` to `lanetag_slot4_spool`) when the config has a
-`[save_variables]` section, else until Klipper restarts (the U1 reads its
-loaded heads again at start-up). A tag with no Spoolman spool, an unload or
+`[save_variables]` section, else in `lanetag_head_spools.json` next to
+`printer.cfg` (Kiln's U1 config has no `[save_variables]`), so a restart
+keeps them even when a tag doesn't face its reader at start-up. A tag with no Spoolman spool, an unload or
 `FILAMENT_DT_CLEAR` leaves the head without one. Moonraker's active spool
 then follows the head that prints, so Spoolman charges each head's
 filament to its own spool. It needs a `[spoolman]` section in Moonraker's
