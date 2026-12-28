@@ -80,8 +80,12 @@ class FakeDetect(object):
 
 
 class FakePrintTaskConfig(object):
-    def __init__(self, types):
+    def __init__(self, types, spools=None):
         self.print_task_config = {"filament_type": list(types)}
+        self.spools = list(spools or [0, 0, 0, 0])
+
+    def get_status(self, eventtime=None):
+        return {"filament_spool_id": list(self.spools)}
 
 
 class FakeSensor(object):
@@ -482,6 +486,15 @@ class KilnHeadSpoolTest(unittest.TestCase):
         self.read(plugin, 2, 31)
         self.assertEqual(plugin.get_status(0.)["head_spools"], {"0": None, "1": None, "2": 31, "3": None})
 
+    def test_pressure_advance_uses_the_kept_spools(self):
+        # print_task_config still has the Extended Firmware's SpoolLink spools
+        plugin, gcode, webhooks = self.make()
+        plugin.printer.objects["print_task_config"].spools = [110, 109, 3, 118]
+        self.read(plugin, 2, 31)
+        self.assertEqual(plugin.platform.pa_head_spool(2), 31)
+        self.assertIsNone(plugin.platform.pa_head_spool(0))
+        self.assertIsNone(plugin.platform.pa_head_spool(None))
+
     def test_active_spool_follows_the_head(self):
         plugin, _, webhooks = self.make()
         self.read(plugin, 2, 30)
@@ -605,6 +618,13 @@ class KilnHeadSpoolTest(unittest.TestCase):
         self.assertEqual(plugin.platform._head_spools, {})
         self.assertFalse(any(s.startswith("SAVE_VARIABLE") for s in gcode.scripts))
         self.assertIs(self.switches(plugin), False)
+
+    def test_extended_firmware_pressure_advance_uses_spoollink(self):
+        plugin, _, _ = make_plugin()
+        plugin.printer.objects["print_task_config"] = FakePrintTaskConfig(
+            ["PLA"] * 4, [110, 0, 3, 118])
+        self.assertEqual(plugin.platform.pa_head_spool(0), 110)
+        self.assertIsNone(plugin.platform.pa_head_spool(1))
 
 
 class SpoolGcmd(object):

@@ -802,8 +802,15 @@ class SnapmakerU1Platform(object):
         return None
 
     def pa_head_spool(self, head):
+        """head's spool for pressure advance: on Kiln OS the one kept here
+        (print_task_config's filament_spool_id there is whatever SpoolLink
+        last wrote on the Extended Firmware), else SpoolLink's."""
+        if head is None:
+            return None
+        if self.on_kiln:
+            return self.head_spool(head)
         config = self.printer.lookup_object("print_task_config", None)
-        if config is None or head is None:
+        if config is None:
             return None
         try:
             spool = int(config.get_status()["filament_spool_id"][head] or 0)
