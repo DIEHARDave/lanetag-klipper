@@ -114,6 +114,8 @@ OLD_OBJECT_NAME = "ff_nfc"
 INSERT_POLL = 1.0
 # Larger "spool IDs" on tags are not Spoolman's (Spoolman counts from 1).
 MAX_SPOOLMAN_ID = 10 ** 7
+# Grams for a new spool of unknown weight, only with AFC (_new_spool).
+ASSUMED_WEIGHT = 1000
 # Moonraker registers its Spoolman remote method some seconds after Klipper
 # is ready: a read in that window waits up to this long for it (once Klipper
 # has been ready this long, a missing method means Spoolman is not set up).
@@ -1757,9 +1759,9 @@ class LaneTagKlipper(object):
                     return scan
             if scan.spool is None and self.auto_create and filament is not None \
                     and filament.material:
-                scan.spool = self.spoolman.create_spool(
+                scan.spool, assumed = self._new_spool(
                     filament, tag.uid_hex, tag_format(tag.kind, filament))
-                scan.spoolman_note = "added to Spoolman"
+                scan.spoolman_note = ", ".join(filter(None, ("added to Spoolman", assumed)))
             elif scan.spool is None:
                 scan.spoolman_note = "not in Spoolman"
         except SpoolmanError as exc:
@@ -1767,6 +1769,20 @@ class LaneTagKlipper(object):
             scan.lookup_failed = True
             LOGGER.warning("lanetag_klipper: %s", exc)
         return scan
+
+    def _new_spool(self, filament, uid, fmt):
+        """Worker thread: add filament to Spoolman as a new spool. Returns
+        the spool and a note when its weight is a guess: AFC refuses a spool
+        without a weight, so with AFC an unknown one is a full 1 kg."""
+        default = None
+        # Not every AFC object is AFC (Zmod's own panel has one): the platform knows.
+        if self.lane_data_producer() == "AFC" and not getattr(
+                self.printer.lookup_object("AFC", None), "disable_weight_check", False):
+            default = ASSUMED_WEIGHT
+        spool = self.spoolman.create_spool(filament, uid, fmt, default)
+        guessed = default and not filament.weight \
+            and not (spool.get("filament") or {}).get("weight")
+        return spool, "%d g assumed" % default if guessed else ""
 
     def _lookup_local(self, scan):
         """Worker thread, no Spoolman: the tag's local spool. A tag with a
@@ -2276,7 +2292,9 @@ class LaneTagKlipper(object):
 
     def cmd_NFC_CREATE_SPOOL(self, gcmd):
         scan = self._create_spool()
-        gcmd.respond_info("NFC: added Spoolman spool %d (%s)" % (scan.spool["id"], scan.title()))
+        gcmd.respond_info("NFC: added Spoolman spool %d (%s)%s" % (
+            scan.spool["id"], scan.title(),
+            ", " + scan.spoolman_note if scan.spoolman_note else ""))
 
     def _create_spool(self):
         """NFC_CREATE_SPOOL and the create_spool endpoint: add the waiting (or last)
@@ -2289,9 +2307,8 @@ class LaneTagKlipper(object):
             raise error("NFC: the tag is already Spoolman spool %d" % scan.spool["id"])
         if not self._spoolman_available():
             raise error("NFC: Spoolman is not configured in Moonraker")
-        scan.spool = self._wait_background(self.spoolman.create_spool, scan.filament, scan.uid,
-                                           scan.tag_format)
-        scan.spoolman_note = ""
+        scan.spool, scan.spoolman_note = self._wait_background(
+            self._new_spool, scan.filament, scan.uid, scan.tag_format)
         if self.pending is scan:
             self._show_prompt(scan)
         return scan

@@ -538,6 +538,60 @@ class PluginTest(unittest.TestCase):
         Fake().create_spool(Filament("OpenSpool", material="PLA", color="000000"), "04:ef:f6", "openspool")
         self.assertEqual(calls[-1], ("POST", "/v1/spool/78/tag", {"uid": "04EFF6", "format": "openspool"}))
 
+    def test_created_spool_weight(self):
+        """The default weight is only for a spool that nothing else gives one."""
+        from lanetag.spoolman import Spoolman
+        from lanetag.tag import Filament
+        for tag_weight, known, default, expected in (
+                (0, None, 1000, 1000), (0, None, None, None), (250, None, 1000, 250),
+                (0, {"id": 1, "name": "PLA", "weight": 750}, 1000, None),
+                (0, {"id": 1, "name": "PLA"}, 1000, 1000)):
+            bodies = {}
+
+            class Fake(Spoolman):
+                def __init__(self):
+                    pass
+
+                def request(self, method, path, query=None, body=None):
+                    if path == "/v1/field/spool":
+                        return [{"key": "card_uids"}]
+                    if method == "GET":
+                        return [known] if known and path == "/v1/filament" else []
+                    bodies[path] = body
+                    return {"id": 1, "extra": {}, "tags": []}
+
+            Fake().create_spool(Filament("OpenSpool", material="PLA", weight=tag_weight),
+                                "04EFF6", "openspool", default)
+            self.assertEqual(bodies["/v1/spool"].get("initial_weight"), expected)
+            if default and not tag_weight and not known:
+                self.assertNotIn("weight", bodies["/v1/filament"])   # a guess, not the filament's
+
+    def test_weight_is_assumed_only_with_afc(self):
+        from lanetag.tag import Filament
+        plugin, _, objects = make_plugin()
+        asked = []
+
+        class Fake(object):
+            def create_spool(self, filament, uid, fmt=None, default_weight=None):
+                asked.append(default_weight)
+                return {"id": 5, "filament": {"weight": self.weight}}
+        plugin.spoolman = Fake()
+        plugin.spoolman.weight = None
+        new = lambda weight=0: plugin._new_spool(
+            Filament("OpenSpool", material="PLA", weight=weight), "04EFF6", "openspool")[1]
+        plugin.platform.lane_data_producer = lambda: None       # e.g. Zmod's own AFC panel
+        objects["AFC"] = afc = type("AFC", (), {})()
+        self.assertEqual((new(), asked.pop()), ("", None))
+        plugin.platform.lane_data_producer = lambda: "AFC"
+        self.assertEqual((new(), asked.pop()), ("1000 g assumed", 1000))
+        self.assertEqual(new(500), "")
+        plugin.spoolman.weight = 750
+        self.assertEqual(new(), "")
+        afc.disable_weight_check = True
+        plugin.spoolman.weight = None
+        del asked[:]
+        self.assertEqual((new(), asked.pop()), ("", None))
+
     def test_tag_format_matches_lanetag(self):
         from lanetag.spoolman import tag_format
         from lanetag.tag import Filament

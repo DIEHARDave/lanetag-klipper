@@ -476,8 +476,9 @@ to the head's lane with AFC's `SET_SPOOL_ID`, once AFC has finished its `PREP`.
 LaneTag then keeps no spool itself, and AFC switches the active spool. Spools
 kept from before AFC was installed move to its lanes. A tag without a Spoolman
 spool clears the lane's spool; no tag at all leaves it. AFC refuses a spool
-without a remaining weight in Spoolman. That includes a new spool added from a
-tag that has no weight on it: set the weight in Spoolman and scan it again.
+without a remaining weight in Spoolman; LaneTag then names the toolhead and the
+reason. Set the weight in Spoolman and scan it again. A new spool that LaneTag
+adds always has a weight ([1000 g](#assumed-weight) when it isn't known).
 
 ## Renamed to lanetag_klipper (v0.12.0)
 
@@ -689,6 +690,13 @@ When Moonraker has a `[spoolman]` section:
 * An unknown tag that carries filament data can be added with the prompt's
   **Add to Spoolman** button, or automatically with
   `spoolman_auto_create: True`.
+* <a id="assumed-weight"></a>**With AFC, a new spool of unknown weight is added
+  as a full 1000 g spool**, on every printer, because AFC refuses a spool without
+  a weight. That happens when the tag has no weight (OpenSpool, for example) and
+  the same filament in Spoolman has none either. LaneTag then says
+  `1000 g assumed`. For a smaller or partly used spool, correct the weight in
+  Spoolman. Without AFC, or with `[AFC] disable_weight_check: True`, the weight
+  stays empty. Spools already in Spoolman are never changed.
 * With `bind_card_uid: True` (the default), assigning a spool records the
   tag's UID on it, so the same tag is recognized next time even if it has no
   data of its own.

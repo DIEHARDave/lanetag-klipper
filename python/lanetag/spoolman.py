@@ -275,9 +275,11 @@ class Spoolman(object):
         return self.request("PATCH", "/v1/spool/%d" % spool["id"], body={
             "extra": merged_extra(spool, **{CARD_UIDS_FIELD: json.dumps(",".join(uids))})})
 
-    def create_spool(self, filament, uid, fmt=None):
+    def create_spool(self, filament, uid, fmt=None, default_weight=None):
         """Vendor, filament and spool for a decoded tag, reusing an existing
-        vendor and filament with the same name, material and color."""
+        vendor and filament with the same name, material and color.
+        default_weight: grams for a spool whose weight neither the tag nor
+        its filament in Spoolman gives (None: Spoolman gets no weight)."""
         vendor_id = None
         if filament.brand:
             vendors = self.request("GET", "/v1/vendor", {"name": filament.brand}) or []
@@ -326,6 +328,8 @@ class Spoolman(object):
         }
         if filament.weight:
             spool_body["initial_weight"] = filament.weight
+        elif default_weight and not spool_filament.get("weight"):
+            spool_body["initial_weight"] = default_weight
         spool = self.request("POST", "/v1/spool", body=spool_body)
         self.link_tag(spool, uid, fmt)
         return spool

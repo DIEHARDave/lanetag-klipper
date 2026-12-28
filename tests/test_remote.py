@@ -213,7 +213,7 @@ class EndpointTest(unittest.TestCase):
                 return {"id": spool_id, "extra": {}, "tags": [],
                         "filament": {"material": "PLA", "color_hex": "FFFFFF"}}
 
-            def create_spool(self, filament, uid, fmt):
+            def create_spool(self, filament, uid, fmt, default_weight=None):
                 return {"id": 77, "extra": {}, "tags": [],
                         "filament": {"material": filament.material}}
 
