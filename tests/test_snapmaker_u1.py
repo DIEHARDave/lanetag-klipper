@@ -470,7 +470,7 @@ class KilnHeadSpoolTest(unittest.TestCase):
     def read(self, plugin, channel, spool_id):
         tag, fil = filament_tag()
         scan = klipper_plugin.Scan(tag, fil, [])
-        scan.spool = {"id": spool_id, "extra": {}} if spool_id else None
+        scan.spool = {"id": spool_id, "remaining_weight": 500, "extra": {}} if spool_id else None
         plugin.platform.slot_read(channel, scan)
 
     def switches(self, plugin):
@@ -663,6 +663,186 @@ class KilnHeadSpoolTest(unittest.TestCase):
             ["PLA"] * 4, [110, 0, 3, 118])
         self.assertEqual(plugin.platform.pa_head_spool(0), 110)
         self.assertIsNone(plugin.platform.pa_head_spool(1))
+
+
+class FakeLane(object):
+    def __init__(self, channel, spool_id=None, standalone=True):
+        self.name, self.lane_extruder_index, self.spool_id = "e%d" % channel, channel, spool_id
+        self.extruder_obj = types_ns(is_standalone=lambda: standalone)
+
+
+class KilnAfcTest(KilnHeadSpoolTest):
+    """Kiln OS with AFC: the heads' spools are AFC's lanes'."""
+
+    def make(self, spools=(None, None, None, None), prep=True, takes=True, kept=None,
+             types=("PLA", "PLA", "PLA", "PLA")):
+        lanes = [FakeLane(n, spool) for n, spool in enumerate(spools)]
+        self.afc = types_ns(lanes=dict((lane.name, lane) for lane in lanes), prep_done=prep)
+        old = FakePrinter.lookup_object
+        afc = self.afc
+        FakePrinter.lookup_object = lambda self, name, *default: (
+            afc if name == "AFC" else old(self, name, *default))
+        self.addCleanup(setattr, FakePrinter, "lookup_object", old)
+        plugin, gcode, webhooks = super().make(kept, types)
+        run = gcode.run_script
+
+        def run_script(script):
+            run(script)
+            words = script.split()
+            if words[0] == "SET_SPOOL_ID" and takes:
+                values = dict(word.split("=") for word in words[1:])
+                spool = values["SPOOL_ID"]
+                afc.lanes[values["LANE"]].spool_id = int(spool) if spool else None
+        gcode.run_script = run_script
+        self.clock = [100.]
+        plugin.reactor.monotonic = lambda: self.clock[0]
+        return plugin, gcode, webhooks
+
+    def run_queue(self, plugin):
+        heads = plugin.platform._afc
+        for _ in range(100):
+            wake = heads._next(self.clock[0])
+            if wake == plugin.reactor.NEVER:
+                return
+            self.clock[0] = wake
+        self.fail("the queue never ends")
+
+    def sent(self, gcode):
+        return [s for s in gcode.scripts if s.startswith("SET_SPOOL_ID")]
+
+    def test_read_gives_the_spool_to_the_lane(self):
+        plugin, gcode, webhooks = self.make()
+        self.read(plugin, 1, 20)
+        self.assertEqual(plugin.platform.head_spool(1), 20)         # on its way
+        self.run_queue(plugin)
+        self.assertEqual(self.sent(gcode), ["SET_SPOOL_ID LANE=e1 SPOOL_ID=20"])
+        self.assertEqual(plugin.get_status(0.)["head_spools"],
+                         {"0": None, "1": 20, "2": None, "3": None})
+        self.assertEqual(webhooks.calls, [])                        # the active spool is AFC's
+        self.assertIs(self.switches(plugin), False)
+        self.assertFalse([s for s in gcode.scripts if "SAVE_VARIABLE" in s])
+        self.assertNotIn("SET_SPOOL_ID", gcode.commands)
+        self.assertEqual(plugin.platform.lane_data_producer(), "AFC")
+        self.assertEqual(plugin.platform.pa_head_spool(1), 20)
+
+    def test_waits_for_prep(self):
+        plugin, gcode, _ = self.make(prep=False)
+        self.read(plugin, 0, 20)
+        self.assertEqual(plugin.platform._afc._next(100.), 101.)
+        self.assertEqual(self.sent(gcode), [])
+        self.afc.prep_done = True
+        self.run_queue(plugin)
+        self.assertEqual(self.sent(gcode), ["SET_SPOOL_ID LANE=e0 SPOOL_ID=20"])
+
+    def test_the_same_spool_is_not_sent_again(self):
+        plugin, gcode, _ = self.make(spools=("20", None, None, None))
+        self.read(plugin, 0, 20)
+        self.run_queue(plugin)
+        self.assertEqual(self.sent(gcode), [])
+
+    def test_two_spools_changed_places(self):
+        plugin, gcode, _ = self.make(spools=(20, 21, None, None))
+        self.read(plugin, 0, 21)
+        self.read(plugin, 1, 20)
+        self.run_queue(plugin)
+        self.assertEqual([self.afc.lanes[n].spool_id for n in ("e0", "e1")], [21, 20])
+
+    def test_spool_moved_from_a_head_that_was_not_read(self):
+        plugin, gcode, _ = self.make(spools=(None, 21, None, None))
+        self.read(plugin, 0, 21)
+        self.run_queue(plugin)
+        self.assertEqual([self.afc.lanes[n].spool_id for n in ("e0", "e1")], [21, None])
+        self.assertIn("NFC: toolhead 1: spool 21 left e1", gcode.info)
+
+    def test_an_old_spool_goes_before_another_heads_has_come(self):
+        plugin, gcode, _ = self.make(spools=(None, 30, None, None), takes=False)
+        self.read(plugin, 0, 20)
+        self.read(plugin, 1, 21)
+        plugin.platform._afc._next(100.)
+        self.assertEqual(self.sent(gcode), ["SET_SPOOL_ID LANE=e1 SPOOL_ID=",
+                                            "SET_SPOOL_ID LANE=e0 SPOOL_ID=20"])
+
+    def test_one_at_a_time(self):
+        plugin, gcode, _ = self.make(takes=False)
+        self.read(plugin, 0, 20)
+        self.read(plugin, 1, 21)
+        heads = plugin.platform._afc
+        heads._next(100.)
+        heads._next(100.)
+        self.assertEqual(self.sent(gcode), ["SET_SPOOL_ID LANE=e0 SPOOL_ID=20"])
+        self.run_queue(plugin)
+        self.assertEqual(self.sent(gcode)[1:], ["SET_SPOOL_ID LANE=e1 SPOOL_ID=21"])
+        self.assertIn("NFC: toolhead 1: AFC did not take Spoolman spool 20; klippy.log has AFC's"
+                      " reason", gcode.info)
+
+    def test_tag_without_a_spool(self):
+        plugin, gcode, _ = self.make(spools=(20, None, None, None))
+        self.read(plugin, 0, None)
+        self.read(plugin, 1, None)
+        self.run_queue(plugin)
+        self.assertEqual(self.sent(gcode), ["SET_SPOOL_ID LANE=e0 SPOOL_ID="])
+
+    def test_spoolman_down_keeps_the_lanes_spool(self):
+        plugin, gcode, _ = self.make(spools=(20, None, None, None))
+        tag, fil = filament_tag()
+        scan = klipper_plugin.Scan(tag, fil, [])
+        scan.lookup_failed = True
+        plugin.platform.slot_read(0, scan)
+        self.assertEqual(plugin.platform.head_spool(0), 20)
+
+    def test_no_tag_keeps_the_lanes_spool(self):
+        plugin, gcode, _ = self.make(spools=(20, None, None, None), types=("NONE",) * 4)
+        plugin.platform.slot_empty(0)
+        self.assertEqual(plugin.platform.head_spool(0), 20)
+        self.assertIsNone(plugin.platform._afc._timer)
+
+    def test_empty_spool_is_refused(self):
+        plugin, gcode, _ = self.make(spools=(20, None, None, None))
+        for spool, why in (({"id": 5, "remaining_weight": 0}, "no filament left"),
+                           ({"id": 6}, "no weight")):
+            plugin.platform._afc.give(0, spool, "Sunlu PLA")
+            self.run_queue(plugin)
+            self.assertIn(why, gcode.info[-1])
+        # The old spool isn't in the feeder anymore
+        self.assertEqual(self.sent(gcode), ["SET_SPOOL_ID LANE=e0 SPOOL_ID="])
+
+    def test_a_refused_command_does_not_stop_klipper(self):
+        plugin, gcode, _ = self.make()
+
+        def refuse(script):
+            raise CommandError("busy")
+        gcode.run_script = refuse
+        self.read(plugin, 0, 20)
+        self.run_queue(plugin)
+        self.assertIn("NFC: toolhead 1: AFC did not take the spool: busy", gcode.info)
+
+    def test_head_with_an_afc_unit_is_left_alone(self):
+        plugin, gcode, _ = self.make()
+        self.afc.lanes["e0"].extruder_obj = types_ns(is_standalone=lambda: False)
+        self.read(plugin, 0, 20)
+        self.run_queue(plugin)
+        self.assertEqual(self.sent(gcode), [])
+
+    def test_lane_names(self):
+        plugin, _, _ = self.make()
+        self.assertEqual(plugin._lane_slot("e2"), 3)
+        self.assertIsNone(plugin._lane_slot("e7"))
+        self.assertEqual(plugin._lane_name(plugin.platform.slots(), 3), "e2")
+
+    def test_spools_kept_before_afc_move_to_it(self):
+        plugin, gcode, _ = self.make(spools=(None, 9, None, None), prep=False,
+                                     kept={"lanetag_slot1_spool": 20, "lanetag_slot2_spool": 21})
+        for slot in (1, 2):
+            self.assertIn("SAVE_VARIABLE VARIABLE=lanetag_slot%d_spool VALUE=0" % slot, gcode.scripts)
+        self.afc.prep_done = True
+        self.run_queue(plugin)
+        self.assertEqual(self.sent(gcode), ["SET_SPOOL_ID LANE=e0 SPOOL_ID=20"])
+
+
+# KilnHeadSpoolTest's own cases are for a printer without AFC
+for _name in [n for n in dir(KilnHeadSpoolTest) if n.startswith("test_")]:
+    if _name not in vars(KilnAfcTest):
+        setattr(KilnAfcTest, _name, None)
 
 
 class SpoolGcmd(object):

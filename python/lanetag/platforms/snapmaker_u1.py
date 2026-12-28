@@ -50,7 +50,11 @@ spool clears it. Switching is then this module's job on the printer
 head has a spool). SET_SPOOL_ID LANE= SPOOL_ID= (the spec's command, which
 a screen sends to change a head's spool; registered only when nothing else
 has it) sets or clears a head's spool, and the active spool follows at once
-when that head prints."""
+when that head prints.
+
+With AFC on Kiln OS (afc-kiln), all of that is AFC's: u1_afc.py hands the
+spool to the head's AFC lane, and nothing is kept, switched or registered
+here."""
 
 import ast
 import json
@@ -66,6 +70,7 @@ from ..readers.fm175xx import SnapmakerU1Readers
 from ..spoolman import SpoolmanError, is_bound
 from ..tag import KIND_MIFARE_CLASSIC, KIND_TYPE2
 from . import kiln
+from .u1_afc import AfcHeads
 
 LOGGER = logging.getLogger("lanetag_klipper")
 
@@ -268,6 +273,7 @@ class SnapmakerU1Platform(object):
         self._sent = None            # (channel, spool id) last made the active spool
         self._spool_tries = 0
         self._head_timer = None
+        self._afc = None             # AfcHeads while AFC runs on Kiln OS
         # Pressure advance (pa_hooks): the recorder, Snapmaker's
         # flow_calibrator and its commands this platform wraps.
         self._pa = None
@@ -324,6 +330,10 @@ class SnapmakerU1Platform(object):
         self._timer = reactor.register_timer(self._watch, reactor.monotonic() + WATCH_INTERVAL)
         if self.on_kiln:
             self._load_head_spools()
+            if self.printer.lookup_object("AFC", None) is not None:
+                self._afc = AfcHeads(self.core)
+                self._hand_over_head_spools()
+                return
             self._register_set_spool_id()
             if self.head_active_spool:
                 self.printer.register_event_handler("extruder:activate_extruder",
@@ -338,6 +348,8 @@ class SnapmakerU1Platform(object):
         if self._head_timer is not None:
             self.core.reactor.unregister_timer(self._head_timer)
             self._head_timer = None
+        if self._afc is not None:
+            self._afc.stop()
         self._asked.clear()
 
     def _states(self, eventtime=None):
@@ -417,7 +429,7 @@ class SnapmakerU1Platform(object):
                                          % (channel + 1, error))
             return
         if self.on_kiln:
-            self._set_head_spool(channel, scan.spool.get("id") if scan.spool is not None else None)
+            self._set_scanned_spool(channel, scan)
         self.core.gcode.respond_info("NFC: toolhead %d: %s, tag %s%s"
                                      % (channel + 1, text, uid, spool))
 
@@ -468,7 +480,9 @@ class SnapmakerU1Platform(object):
             return
         error = self._send(channel)
         self.last_reads[channel] = "no tag" + (" (%s)" % reason if reason else "")
-        if self.on_kiln and not error:
+        if self.on_kiln and not error and self._afc is None:
+            # (An AFC lane keeps its spool until the filament leaves the
+            # feeder: after an unload the same spool is still in it.)
             self._set_head_spool(channel, None)
         if error:
             self.core.gcode.respond_info("NFC: toolhead %d: filament_detect refused the clear: %s"
@@ -558,13 +572,36 @@ class SnapmakerU1Platform(object):
             if spool > 0:
                 self._head_spools[channel] = spool
 
+    def _hand_over_head_spools(self):
+        """AFC is new on this printer: its empty lanes get the spools kept
+        here, which would be out of date should AFC go again."""
+        kept = dict(self._head_spools)
+        for channel, spool in kept.items():
+            if self._head_material(channel):
+                self._afc.give(channel, {"id": spool}, only_empty=True)
+            self._keep_head_spool(channel, None)
+
+    def _set_scanned_spool(self, channel, scan):
+        spool = scan.spool
+        if self._afc is None:
+            self._set_head_spool(channel, spool.get("id") if spool is not None else None)
+        elif spool is not None or not scan.lookup_failed:
+            # Spoolman didn't answer: the lane keeps the spool it has
+            self._afc.give(channel, spool, scan.title())
+
     def head_spool(self, channel):
         """The head's Spoolman spool, or None: none kept, or the head was
         emptied since (an unload or a clear doesn't ask LaneTag)."""
+        if self._afc is not None:
+            return self._afc.spool(channel)
         spool = self._head_spools.get(channel)
         return spool if spool and self._head_material(channel) else None
 
     def _set_head_spool(self, channel, spool):
+        self._keep_head_spool(channel, spool)
+        self._follow_head()
+
+    def _keep_head_spool(self, channel, spool):
         try:
             spool = int(spool) if spool else None
         except (TypeError, ValueError):
@@ -581,7 +618,6 @@ class SnapmakerU1Platform(object):
                 self.core.reactor.register_async_callback(lambda e: gcode.run_script(script))
             elif self.on_kiln:
                 self._write_head_spools_file()
-        self._follow_head()
 
     def head_spools(self):
         """Each head's Spoolman spool on Kiln OS ({"0".."3": id or None}),
@@ -594,8 +630,8 @@ class SnapmakerU1Platform(object):
     def switches_active_spool(self):
         """lane-status-spec section 6.3: on Kiln OS, switching Moonraker's
         active spool is this module's job (head_active_spool on, the readers
-        handed over), also while no head has a spool. On the Extended Firmware
-        SpoolLink switches it."""
+        handed over), also while no head has a spool. With AFC it is AFC's, on
+        the Extended Firmware SpoolLink's."""
         return bool(self.on_kiln and self.head_active_spool and self._head_timer is not None)
 
     def _register_set_spool_id(self):
@@ -711,12 +747,13 @@ class SnapmakerU1Platform(object):
             return
         if self.on_kiln and not scan.tag.uid and "MAIN_TYPE" not in info:
             # A QR label naming only a spool: the head keeps its filament
-            # and gets the spool, if it has filament to keep.
-            if not self._head_material(channel):
+            # and gets the spool, if it has filament to keep (with AFC the
+            # U1 gets the spool's material from its lane).
+            if self._afc is None and not self._head_material(channel):
                 respond("NFC: %s names a Spoolman spool without a material, and %s has no"
                         " filament to put it on" % (scan.source(), label))
                 return
-            self._set_head_spool(channel, scan.spool.get("id"))
+            self._set_scanned_spool(channel, scan)
             respond("NFC: %s now has Spoolman spool %s (%s)"
                     % (label, scan.spool.get("id"), scan.title()))
             return
@@ -741,7 +778,7 @@ class SnapmakerU1Platform(object):
                     % (label, scan.spool.get("id"), scan.title()))
             return
         if self.on_kiln:
-            self._set_head_spool(channel, scan.spool.get("id") if scan.spool is not None else None)
+            self._set_scanned_spool(channel, scan)
             note = "; Spoolman spool %s" % scan.spool.get("id") if scan.spool is not None else ""
         elif scan.spool is not None and scan.tag.uid:
             note = "; SpoolLink applies Spoolman spool %s" % scan.spool.get("id")
@@ -752,8 +789,21 @@ class SnapmakerU1Platform(object):
         respond("NFC: %s now has %s%s" % (label, scan.title(), note))
 
     def lane_data_producer(self):
-        """filament_detect / print_task_config hold the U1's slot data."""
-        return "filament_detect"
+        """filament_detect / print_task_config hold the U1's slot data; with
+        AFC on Kiln OS, AFC writes its lanes."""
+        return "AFC" if self._afc is not None else "filament_detect"
+
+    def lane_slot(self, lane):
+        """The slot of an AFC lane name (e0-e3), or None."""
+        if self._afc is not None:
+            for channel, found in self._afc.lanes().items():
+                if found.name == lane:
+                    return channel + 1
+        return None
+
+    def lane_name(self, slots, n):
+        lane = self._afc.lanes().get(n - 1) if self._afc is not None else None
+        return lane.name if lane is not None else "lane%d" % n
 
     def migrate_name(self):
         """snapmaker_u1/install.sh before v0.12 linked ff_nfc.py and wrote
@@ -777,6 +827,8 @@ class SnapmakerU1Platform(object):
             lines.append("Idle: " + self._inactive_text())
         if self.detect is None:
             lines.append("No filament_detect object (not a Snapmaker U1?)")
+        if self._afc is not None:
+            lines.append("AFC keeps the toolheads' spools")
         for channel in range(CHANNELS):
             if channel in self.last_reads:
                 lines.append("Toolhead %d: %s" % (channel + 1, self.last_reads[channel]))

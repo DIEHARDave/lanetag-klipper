@@ -135,6 +135,7 @@ class Scan(object):
         self.records = records
         self.spool = None            # Spoolman spool dict
         self.spoolman_note = ""      # why there is no spool, for the prompt
+        self.lookup_failed = False   # Spoolman was not asked or did not answer
         # Without Spoolman: the tag's local spool (registry.py), or
         # local_new when weighing it would add one from the tag's data.
         self.local = None
@@ -1728,6 +1729,7 @@ class LaneTagKlipper(object):
                     filament.as_dict() if filament else "no filament data")
         if not self._wait_for_spoolman():
             scan.spoolman_note = "" if not self.use_spoolman else "Spoolman not configured"
+            scan.lookup_failed = True
             self._lookup_local(scan)
             return scan
         try:
@@ -1762,6 +1764,7 @@ class LaneTagKlipper(object):
                 scan.spoolman_note = "not in Spoolman"
         except SpoolmanError as exc:
             scan.spoolman_note = str(exc)
+            scan.lookup_failed = True
             LOGGER.warning("lanetag_klipper: %s", exc)
         return scan
 

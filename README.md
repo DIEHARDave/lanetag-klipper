@@ -470,6 +470,15 @@ The heads' spools are in the `lanetag_klipper` object's `head_spools`, which
 LaneTag OrcaSync reads. Don't also link spools to the heads in HelixScreen: until HelixScreen
 reads `switches_active_spool`, both would switch it.
 
+**With AFC** (the `afc` plugin's U1 part, simulator only so far) every head is
+an AFC lane, `e0` to `e3`, and AFC keeps the spools: a spool found on a tag goes
+to the head's lane with AFC's `SET_SPOOL_ID`, once AFC has finished its `PREP`.
+LaneTag then keeps no spool itself, and AFC switches the active spool. Spools
+kept from before AFC was installed move to its lanes. A tag without a Spoolman
+spool clears the lane's spool; no tag at all leaves it. AFC refuses a spool
+without a remaining weight in Spoolman. That includes a new spool added from a
+tag that has no weight on it: set the weight in Spoolman and scan it again.
+
 ## Renamed to lanetag_klipper (v0.12.0)
 
 Up to v0.11 the plugin's own name was `ff_nfc`: the Klipper section and
