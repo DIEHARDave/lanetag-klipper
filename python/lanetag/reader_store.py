@@ -16,6 +16,8 @@ saved port.
 """
 
 import json
+import os
+import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -29,6 +31,13 @@ TIMEOUT = 5.
 # lanetag-klipper writes (local_spools is new in 0.15).
 OLD_VARIABLE_PREFIXES = ("lanetag_", "ff_nfc_", "flsun_nfc_")
 OLD_NAMESPACES = ("lanetag_pa",)
+# A default install may have written neither. Its git clone still knows which
+# versions it had checked out: one without this commit (the strict search,
+# in 0.15.0) ran the old search.
+STRICT_COMMIT = "cd5f0deb970f1708358afe283233ecdd6cae8ce3"
+# The clone's oldest checkouts to look at. The first can be newer than the
+# version that ran: Kiln OS clones main, then checks out its listed version.
+OLDEST_CHECKOUTS = 5
 
 
 class StoreError(IOError):
@@ -42,6 +51,37 @@ def old_install(variables, namespaces):
         if str(name).lower().startswith(OLD_VARIABLE_PREFIXES):
             return True
     return any(name in OLD_NAMESPACES for name in namespaces or ())
+
+
+def old_checkout(folder):
+    """True when the plugin's git clone had a version from before 0.15
+    checked out (its HEAD log). False when that can't be told: no clone, no
+    git, no log."""
+    commits = []
+    try:
+        with open(os.path.join(folder, ".git", "logs", "HEAD"), encoding="utf-8",
+                  errors="replace") as log:
+            for line in log:
+                for commit in line.split(" ", 2)[:2]:
+                    if commit.strip("0") and commit not in commits:
+                        commits.append(commit)
+                if len(commits) >= OLDEST_CHECKOUTS:
+                    break
+    except OSError:
+        return False
+    for commit in commits[:OLDEST_CHECKOUTS]:
+        try:
+            # safe.directory: the clone may belong to another user.
+            code = subprocess.run(
+                ["git", "-c", "safe.directory=*", "-C", folder, "merge-base",
+                 "--is-ancestor", STRICT_COMMIT, commit],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=TIMEOUT).returncode
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if code == 1:       # 0: has the strict search; others: git can't tell
+            return True
+    return False
 
 
 class ReaderStore(object):

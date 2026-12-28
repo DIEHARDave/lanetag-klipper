@@ -121,8 +121,8 @@ tell it to:
 - **Or name it** in the config: `device: /dev/serial/by-id/...`. A `device:`
   wins over a picked port.
 
-**Updating from 0.14 or older:** an install that already ran here gets the
-old search once more after the update (every USB-serial port that no
+**Updating from 0.14 or older:** an install that already ran here (its
+saved values or its git clone show it) gets the old search once more after the update (every USB-serial port that no
 Klipper MCU uses, that no other section names and that nothing else has
 open) and keeps the port it finds, so a PN532 on a CH340 goes on working
 without a pick. After that the search is strict as above. If that one
