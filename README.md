@@ -1283,7 +1283,8 @@ the reader, the printer's Bluetooth still weighs the spools it scans.
   - BlueZ (`bluetoothd`) running on the system D-Bus, with its default D-Bus
     policy, which lets Klipper's user talk to it;
   - the Python package dbus-fast in Klipper's Python (Kiln OS's V400 image
-    has it).
+    has it; `klipper/install.sh` adds it when the printer has a Bluetooth
+    adapter, so run it again after adding a USB one).
 
   If one is missing, the scale stays off and NFC_STATUS and the scale page
   say why.
@@ -1296,6 +1297,10 @@ the reader, the printer's Bluetooth still weighs the spools it scans.
 - **FLSUN V400 (Speeder Pad):** Bluetooth works under the mainline kernel only.
   On FLSun's 4.9 kernel the pad has none, and NFC_STATUS and the scale page say
   so ("the Speeder Pad has Bluetooth only under the mainline kernel").
+- **Sovol M1D:** Bluetooth is built in and BlueZ runs. Sovol's two Bluetooth
+  calibration cameras share the radio: both stayed connected and sent their
+  pictures while LaneTag for Klipper searched for a scale. Not yet tried with
+  a scale there.
 - **Snapmaker U1:** no Bluetooth of its own (its Wi-Fi chip's Bluetooth isn't
   wired up, there's no `hci0`), but its kernel has btusb and `bluetoothd`
   runs: a USB adapter, with dbus-fast added to Klipper's Python, should do.
@@ -1303,8 +1308,8 @@ the reader, the printer's Bluetooth still weighs the spools it scans.
 **Status:** tested against BlueZ 5.79 and dbus-fast 3.1.2 (the V400 Kiln OS
 image's versions) with two virtual Bluetooth controllers (`btvirt`) and a fake
 Renpho ES-SNG01: found, connected, 765 g read, tare sent, the link dropped and
-found again, found again after a restart. Not yet run on a real pad with a real
-scale.
+found again, found again after a restart. On hardware: an ES-SNG01 read by a
+real Speeder Pad (1011 g) and by a T1 with a USB adapter.
 
 (The thin SPI bridge protocol in [docs/pn5180-bridge.md](docs/pn5180-bridge.md),
 where LaneTag for Klipper's own PN5180 and RC522 drivers do the chip work, has no

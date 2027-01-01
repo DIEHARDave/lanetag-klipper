@@ -10,7 +10,8 @@
 # rule and the service restarts. Running it again is safe.
 #
 # Environment: PRINTER_DATA (default ~/printer_data), KLIPPER_DIR (default
-# ~/klipper), MOONRAKER_DIR (default ~/moonraker).
+# ~/klipper), MOONRAKER_DIR (default ~/moonraker), KLIPPY_ENV (default
+# ~/klippy-env).
 
 set -e
 
@@ -18,6 +19,8 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PRINTER_DATA="${PRINTER_DATA:-${HOME}/printer_data}"
 KLIPPER_DIR="${KLIPPER_DIR:-${HOME}/klipper}"
 MOONRAKER_DIR="${MOONRAKER_DIR:-${HOME}/moonraker}"
+KLIPPY_ENV="${KLIPPY_ENV:-${HOME}/klippy-env}"
+BLUETOOTH_SYS="${BLUETOOTH_SYS:-/sys/class/bluetooth}"    # for the tests
 CONFIG_DIR="${PRINTER_DATA}/config"
 PRINTER_CFG="${CONFIG_DIR}/printer.cfg"
 MOONRAKER_CONF="${CONFIG_DIR}/moonraker.conf"
@@ -78,6 +81,17 @@ done
 if systemctl is-active --quiet pcscd.socket pcscd.service 2> /dev/null; then
     warn "pcscd is running and claims PC/SC readers (ACR122U, ACR1552U) before LaneTag for Klipper can."
     warn "If you use one of those, stop it: sudo systemctl disable --now pcscd.socket pcscd.service"
+fi
+
+# A Bluetooth scale read with the printer's own Bluetooth needs dbus-fast in
+# Klipper's Python. Tags work without it, so a failure here stops nothing.
+if ls -d "${BLUETOOTH_SYS}"/hci* > /dev/null 2>&1 && [ -x "${KLIPPY_ENV}/bin/python" ] \
+    && ! "${KLIPPY_ENV}/bin/python" -c "import dbus_fast.aio" 2> /dev/null; then
+    msg "Adding dbus-fast to Klipper's Python (Bluetooth scales)"
+    # Ready-made packages only: building it takes long on a printer.
+    "${KLIPPY_ENV}/bin/python" -m pip install --quiet --disable-pip-version-check \
+        --only-binary=:all: dbus-fast \
+        || warn "dbus-fast was not installed; a Bluetooth scale stays off until it is (run install.sh again)."
 fi
 
 msg "Adding the Moonraker update manager entry"
