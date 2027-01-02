@@ -11,10 +11,16 @@
 # sidebar_link: True
 #   False: no entry in Mainsail's sidebar (and an existing one is removed).
 #
+# The entry goes again when the plugin does: the uninstallers run
+# link.sh remove, and on Kiln OS (which runs no uninstaller) the component
+# takes it out when Moonraker stops (SIGINT, or close()) with a config that
+# no longer loads it.
+#
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import json
 import logging
 import os
+import signal
 import subprocess
 
 LOG = "lanetag_web:"
@@ -93,9 +99,52 @@ def sidebar_entry(config_dir, want):
     return "Mainsail sidebar link %s %s" % ("added to" if want else "removed from", navi)
 
 
+SECTION = "lanetag_web"
+
+
+def section_configured(config_file):
+    """Whether Moonraker, started again with config_file, would load this
+    component: True if config_file or a file it includes (as Moonraker
+    follows [include]: absolute, or relative to the including file, with
+    wildcards) has a [lanetag_web] section, False if none has, None if a
+    file can't be read or an include matches nothing (then nobody can
+    tell)."""
+    import glob
+    import re
+    include_r = re.compile(r"\[include\s+(.+?)\]\s*$")
+    section_r = re.compile(r"\[\s*" + SECTION + r"\s*\]\s*$")
+    todo, seen = [os.path.realpath(config_file)], set()
+    while todo:
+        path = todo.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        try:
+            with open(path, encoding="utf-8") as f:
+                lines = f.read().splitlines()
+        except (OSError, ValueError):
+            return None
+        for line in lines:
+            # Sections start in the first column, as Moonraker reads them
+            if section_r.match(line):
+                return True
+            m = include_r.match(line)
+            if m:
+                pattern = m.group(1).strip()
+                if not os.path.isabs(pattern):
+                    pattern = os.path.join(os.path.dirname(path), pattern)
+                found = sorted(glob.glob(pattern))
+                if not found:
+                    # Moonraker wouldn't start with this config
+                    return None
+                todo.extend(os.path.realpath(p) for p in found)
+    return False
+
+
 class LanetagWeb:
     def __init__(self, config):
         self.server = config.get_server()
+        self.config_dir = None
         self.sidebar_link = config.getboolean("sidebar_link", True)
         try:
             self.server.register_endpoint(
@@ -107,9 +156,55 @@ class LanetagWeb:
             self.sidebar_link = False
         try:
             config_dir = self.server.lookup_component("file_manager").get_directory("config")
+            self.config_dir = config_dir or None
             done = sidebar_entry(config_dir, self.sidebar_link) if config_dir else ""
             if done:
                 logging.info("%s %s", LOG, done)
+        except Exception as e:
+            logging.info("%s sidebar link: %s", LOG, e)
+        # Kiln OS stops Moonraker with SIGINT (S62moonraker stop). Moonraker
+        # then doesn't call close() and hangs until SIGKILL 10 s later, so
+        # the check runs when SIGINT arrives, before the handler that was
+        # there (asyncio's), which then does what it did.
+        self._prev_sigint = None
+        try:
+            self._prev_sigint = signal.signal(signal.SIGINT, self._on_sigint)
+        except (ValueError, OSError) as e:
+            # not the main thread
+            logging.info("%s no SIGINT check: %s", LOG, e)
+
+    def _on_sigint(self, signum, frame):
+        self._on_exit()
+        prev = self._prev_sigint
+        if callable(prev):
+            return prev(signum, frame)
+        if prev != signal.SIG_IGN:
+            # SIG_DFL (or not set from Python): the system's default, the end
+            signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
+
+    def close(self):
+        # Moonraker stops cleanly (SIGTERM, or a restart in the same process)
+        if self._prev_sigint is not None and \
+                signal.getsignal(signal.SIGINT) == self._on_sigint:
+            signal.signal(signal.SIGINT, self._prev_sigint)
+        self._on_exit()
+
+    def _on_exit(self):
+        """Moonraker stops. If its config no longer loads this component
+        (Kiln OS: the plugin disabled or removed; Kiln rewrites
+        moonraker-plugins.conf, then restarts Moonraker), nothing would take
+        the sidebar entry out again, so it goes now. Issue #6."""
+        if not self.config_dir or not self.sidebar_link:
+            return
+        try:
+            config_file = self.server.get_app_args().get("config_file")
+            if not config_file or section_configured(config_file) is not False:
+                return
+            done = sidebar_entry(self.config_dir, False)
+            if done:
+                logging.info("%s %s (no [%s] in Moonraker's config any more)",
+                             LOG, done, SECTION)
         except Exception as e:
             logging.info("%s sidebar link: %s", LOG, e)
 

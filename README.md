@@ -1234,7 +1234,9 @@ taken as the spool's weight). **Scale setup** sets the bridge's scale (load
 cell pins, Bluetooth scale by name or from the list of scales the bridge
 hears) and its reader chip; the bridge restarts with it, not while printing.
 `[lanetag_web] sidebar_link: False` in Moonraker's config takes the sidebar
-entry away.
+entry away. It also goes with the plugin: the uninstallers take it out, and
+on Kiln OS `DISABLE_PLUGIN` or `REMOVE_PLUGIN` does, when Kiln restarts
+Moonraker without the plugin.
 
 [LaneTag for HelixScreen](https://github.com/DIEHARDave/lanetag-helixscreen)
 has the same on the printer's screen (LaneTag page, **Weigh...**), and
